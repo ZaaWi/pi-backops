@@ -1,0 +1,3 @@
+kubectl create job --from=cronjob/iot-report iot-report-now-1
+
+kubectl logs -f -l job-name=iot-report-now-1
