@@ -3,68 +3,284 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LabOps Control Plane</title>
+  <meta name="theme-color" content="#101828">
+  <title>LabOps · Cluster operations</title>
   <style>
-    :root { color-scheme: light; --bg:#f5f7fb; --panel:#fff; --ink:#172033; --muted:#667085; --line:#e4e7ec; --ok:#067647; --warn:#b54708; --bad:#b42318; --accent:#364fc7; }
+    :root {
+      color-scheme: light;
+      --canvas: #f4f7fb;
+      --surface: #ffffff;
+      --surface-soft: #f8fafc;
+      --ink: #172033;
+      --muted: #667085;
+      --subtle: #98a2b3;
+      --line: #e4e7ec;
+      --line-strong: #d0d5dd;
+      --navy: #101828;
+      --navy-soft: #1d2939;
+      --accent: #5367e8;
+      --accent-soft: #eef0ff;
+      --ok: #067647;
+      --ok-soft: #ecfdf3;
+      --warn: #b54708;
+      --warn-soft: #fffaeb;
+      --bad: #b42318;
+      --bad-soft: #fef3f2;
+      --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 8px 24px rgba(16, 24, 40, .04);
+      --radius: 14px;
+    }
     * { box-sizing: border-box; }
-    body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
-    header { background:#111827; color:white; padding:22px max(20px, calc((100% - 1240px)/2)); display:flex; justify-content:space-between; gap:20px; align-items:center; }
-    header h1 { margin:0; font-size:22px; letter-spacing:.01em; }
-    header p { margin:4px 0 0; color:#c7d2fe; }
-    .badge { border:1px solid #818cf8; border-radius:999px; padding:6px 11px; color:#e0e7ff; white-space:nowrap; }
-    main { max-width:1240px; margin:0 auto; padding:24px 20px 48px; }
-    .toolbar { display:flex; justify-content:space-between; align-items:center; margin-bottom:18px; color:var(--muted); }
-    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:16px; }
-    section { background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:0 2px 5px #1018280a; overflow:hidden; }
-    section.wide { grid-column:1/-1; }
-    section h2 { font-size:16px; margin:0; padding:16px 18px; border-bottom:1px solid var(--line); }
-    .content { padding:16px 18px; }
-    .metric { display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid #f0f2f5; }
-    .metric:last-child { border-bottom:0; }
-    .status { font-weight:650; }
-    .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
-    table { width:100%; border-collapse:collapse; }
-    th,td { text-align:left; padding:9px 8px; border-bottom:1px solid #f0f2f5; vertical-align:top; }
-    th { color:var(--muted); font-size:12px; font-weight:650; }
-    td small { color:var(--muted); display:block; }
-    .empty { color:var(--muted); padding:8px 0; }
-    .warning { border-left:4px solid #f79009; padding:9px 12px; background:#fffaeb; margin:7px 0; }
-    code { font-size:12px; background:#f2f4f7; padding:2px 4px; border-radius:4px; }
-    @media (max-width:650px) { header { align-items:flex-start; flex-direction:column; } .toolbar { align-items:flex-start; flex-direction:column; gap:6px; } }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; background: var(--canvas); color: var(--ink); font: 14px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    a { color: inherit; text-decoration: none; }
+    :focus-visible { outline: 3px solid rgba(83, 103, 232, .35); outline-offset: 2px; }
+    .app-shell { min-height: 100vh; display: grid; grid-template-columns: 252px minmax(0, 1fr); }
+    .sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; background: var(--navy); color: #d0d5dd; padding: 22px 14px 16px; }
+    .brand { display: flex; align-items: center; gap: 11px; padding: 0 10px 28px; }
+    .brand-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; background: linear-gradient(135deg, #7183ff, #3b4dcc); color: #fff; font-weight: 800; letter-spacing: -.04em; box-shadow: 0 4px 12px rgba(83, 103, 232, .3); }
+    .brand-name { color: #fff; font-size: 16px; font-weight: 730; letter-spacing: -.01em; }
+    .brand-subtitle { display: block; margin-top: 1px; color: #98a2b3; font-size: 11px; }
+    .nav-label { padding: 0 11px 8px; color: #667085; font-size: 10px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
+    .nav { display: grid; gap: 4px; }
+    .nav a { display: flex; align-items: center; gap: 11px; padding: 10px 11px; border-radius: 9px; color: #98a2b3; transition: background .15s, color .15s; }
+    .nav a:hover, .nav a.active { background: var(--navy-soft); color: #fff; }
+    .nav-icon { width: 18px; text-align: center; color: currentColor; font-size: 15px; }
+    .sidebar-spacer { flex: 1; }
+    .safety-card { margin: 18px 4px 0; padding: 13px; border: 1px solid #344054; border-radius: 11px; background: rgba(29, 41, 57, .68); }
+    .safety-heading { display: flex; align-items: center; gap: 7px; color: #fff; font-size: 12px; font-weight: 700; }
+    .live-dot { width: 7px; height: 7px; border-radius: 50%; background: #32d583; box-shadow: 0 0 0 3px rgba(50, 213, 131, .12); }
+    .safety-card p { margin: 7px 0 0; color: #98a2b3; font-size: 11px; line-height: 1.45; }
+    .sidebar-footer { padding: 16px 10px 0; color: #667085; font-size: 11px; }
+    .main { min-width: 0; padding: 0 34px 56px; }
+    .topbar { min-height: 72px; display: flex; align-items: center; justify-content: space-between; gap: 18px; border-bottom: 1px solid var(--line); }
+    .breadcrumb { color: var(--muted); font-size: 12px; }
+    .breadcrumb strong { color: var(--ink); font-weight: 650; }
+    .top-actions { display: flex; align-items: center; gap: 10px; }
+    .connection { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid #b7ebd4; border-radius: 999px; background: var(--ok-soft); color: var(--ok); font-size: 11px; font-weight: 700; }
+    .connection.is-stale { border-color: #fedf89; background: var(--warn-soft); color: var(--warn); }
+    .connection.is-down { border-color: #fecdca; background: var(--bad-soft); color: var(--bad); }
+    .connection-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .refresh-button { display: inline-flex; align-items: center; gap: 7px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink); font-weight: 650; }
+    .refresh-button:hover { background: var(--surface-soft); border-color: #98a2b3; }
+    .refresh-button[aria-busy="true"] .refresh-icon { animation: spin .8s linear infinite; }
+    .refresh-icon { font-size: 16px; line-height: 1; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .content-wrap { max-width: 1440px; margin: 0 auto; }
+    .hero { display: flex; justify-content: space-between; align-items: end; gap: 24px; padding: 34px 0 26px; }
+    .eyebrow { margin: 0 0 7px; color: var(--accent); font-size: 11px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
+    h1 { margin: 0; color: var(--navy); font-size: clamp(28px, 3vw, 38px); letter-spacing: -.04em; line-height: 1.1; }
+    .hero-copy { max-width: 620px; margin: 10px 0 0; color: var(--muted); font-size: 15px; }
+    .hero-side { flex: 0 0 330px; display: grid; gap: 12px; }
+    .sync-summary { flex: 0 0 auto; color: var(--muted); font-size: 12px; text-align: right; }
+    .sync-summary strong { display: block; margin-bottom: 3px; color: var(--ink); font-size: 13px; }
+    .stats { display: grid; grid-template-columns: repeat(5, minmax(130px, 1fr)); gap: 12px; margin-bottom: 24px; }
+    .stat-card { min-height: 112px; padding: 17px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+    .stat-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; font-weight: 650; }
+    .stat-icon { color: var(--accent); font-size: 16px; }
+    .stat-value { margin-top: 10px; color: var(--navy); font-size: 28px; font-weight: 760; letter-spacing: -.04em; line-height: 1; }
+    .stat-note { margin-top: 7px; color: var(--subtle); font-size: 11px; }
+    .stat-card.alert .stat-value, .stat-card.alert .stat-icon { color: var(--warn); }
+    .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 30px 0 12px; }
+    .section-heading h2 { margin: 0; color: var(--navy); font-size: 17px; letter-spacing: -.02em; }
+    .section-heading p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+    .section-count { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .overview-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(300px, .8fr); gap: 16px; }
+    .panel { min-width: 0; margin-top: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); overflow: hidden; }
+    .overview-grid .panel { margin-top: 0; }
+    .panel-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--line); }
+    .panel-title { margin: 0; color: var(--navy); font-size: 14px; font-weight: 720; }
+    .panel-caption { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
+    .panel-body { padding: 0 18px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 12px 8px; border-bottom: 1px solid #f0f2f5; text-align: left; vertical-align: middle; }
+    th { color: var(--muted); font-size: 10px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
+    td { color: #344054; font-size: 12px; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover td { background: #fafbff; }
+    .primary-cell { color: var(--navy); font-weight: 680; }
+    .secondary-cell { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; font-weight: 400; }
+    .status-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+    .status-chip::before { width: 5px; height: 5px; border-radius: 50%; background: currentColor; content: ""; }
+    .status-chip.ok { background: var(--ok-soft); color: var(--ok); }
+    .status-chip.warn { background: var(--warn-soft); color: var(--warn); }
+    .status-chip.bad { background: var(--bad-soft); color: var(--bad); }
+    .status-chip.neutral { background: #f2f4f7; color: var(--muted); }
+    .empty { display: flex; align-items: center; gap: 9px; padding: 28px 0; color: var(--muted); font-size: 12px; }
+    .empty-icon { color: var(--subtle); font-size: 17px; }
+    .warning-list { display: grid; gap: 9px; padding: 16px 18px; }
+    .warning { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border: 1px solid #fedf89; border-radius: 9px; background: var(--warn-soft); color: #7a2e0b; font-size: 12px; }
+    .warning strong { display: block; margin-bottom: 2px; color: var(--warn); font-size: 11px; }
+    .warning-icon { color: var(--warn); font-size: 15px; line-height: 1.1; }
+    .runtime-fields { display: flex; flex-wrap: wrap; gap: 4px; max-width: 460px; }
+    code { padding: 3px 6px; border-radius: 5px; background: #f2f4f7; color: #475467; font: 11px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .stack { display: grid; gap: 3px; }
+    .truncate { display: block; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .search-wrap { position: relative; max-width: 420px; margin-bottom: 16px; }
+    .search-wrap span { position: absolute; top: 8px; left: 11px; color: var(--subtle); font-size: 15px; pointer-events: none; }
+    .search { width: 100%; padding: 8px 11px 8px 32px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink); outline: none; }
+    .search:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    .footer-note { margin-top: 30px; color: var(--subtle); font-size: 11px; text-align: center; }
+    @media (max-width: 1100px) { .app-shell { grid-template-columns: 210px minmax(0, 1fr); } .main { padding-right: 22px; padding-left: 22px; } .stats { grid-template-columns: repeat(3, 1fr); } .overview-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 760px) {
+      .app-shell { display: block; }
+      .sidebar { position: static; height: auto; padding: 12px 14px; }
+      .brand { padding: 0 4px 12px; }
+      .nav-label, .safety-card, .sidebar-footer { display: none; }
+      .nav { display: flex; gap: 2px; overflow-x: auto; padding-bottom: 2px; }
+      .nav a { flex: 0 0 auto; padding: 8px 10px; font-size: 12px; }
+      .nav-icon { display: none; }
+      .sidebar-spacer { display: none; }
+      .main { padding: 0 14px 40px; }
+      .topbar { min-height: 60px; }
+      .breadcrumb { display: none; }
+      .connection { padding: 5px 8px; font-size: 10px; }
+      .refresh-button { padding: 7px 9px; font-size: 12px; }
+      .hero { display: block; padding: 26px 0 20px; }
+      .hero-copy { font-size: 14px; }
+      .hero-side { width: 100%; margin-top: 16px; }
+      .sync-summary { margin-top: 16px; text-align: left; }
+      .stats { grid-template-columns: repeat(2, 1fr); gap: 9px; margin-bottom: 18px; }
+      .stat-card { min-height: 98px; padding: 13px; }
+      .stat-value { font-size: 24px; }
+      .section-heading { align-items: flex-start; flex-direction: column; margin-top: 24px; }
+      .panel-header { align-items: flex-start; flex-direction: column; }
+      .panel-body { padding: 0 10px; overflow-x: auto; }
+      .panel-body table { min-width: 580px; }
+      .warning-list { padding: 12px; }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }
   </style>
 </head>
 <body>
-  <header>
-    <div><h1>LabOps Control Plane</h1><p>Read-only view of the homelab cluster</p></div>
-    <div class="badge">READ ONLY · no Secret access</div>
-  </header>
-  <main>
-    <div class="toolbar"><span id="updated">Loading inventory…</span><span>First milestone · port-forward access</span></div>
-    <div class="grid">
-      <section><h2>Cluster nodes</h2><div class="content" id="nodes"></div></section>
-      <section><h2>Runtime configuration</h2><div class="content" id="runtime"></div></section>
-      <section class="wide"><h2>Workloads</h2><div class="content" id="workloads"></div></section>
-      <section><h2>Services</h2><div class="content" id="services"></div></section>
-      <section><h2>Automation</h2><div class="content" id="automation"></div></section>
-      <section class="wide"><h2>Warnings</h2><div class="content" id="warnings"></div></section>
-    </div>
-  </main>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <a class="brand" href="#overview" aria-label="LabOps home"><span class="brand-mark" aria-hidden="true">L</span><span><span class="brand-name">LabOps</span><span class="brand-subtitle">Cluster operations</span></span></a>
+      <div class="nav-label">Workspace</div>
+      <nav class="nav">
+        <a class="active" href="#overview"><span class="nav-icon" aria-hidden="true">⌂</span>Overview</a>
+        <a href="#workloads"><span class="nav-icon" aria-hidden="true">▦</span>Workloads</a>
+        <a href="#services"><span class="nav-icon" aria-hidden="true">◈</span>Services</a>
+        <a href="#automation"><span class="nav-icon" aria-hidden="true">◷</span>Automation</a>
+        <a href="#configuration"><span class="nav-icon" aria-hidden="true">⚙</span>Configuration</a>
+      </nav>
+      <div class="sidebar-spacer"></div>
+      <div class="safety-card"><div class="safety-heading"><span class="live-dot" aria-hidden="true"></span>Read-only mode</div><p>Inventory and health visibility only. No Secret access or cluster mutations are exposed here.</p></div>
+      <div class="sidebar-footer">LabOps MVP · local operator access</div>
+    </aside>
+
+    <main class="main" id="overview">
+      <div class="topbar"><div class="breadcrumb">LabOps <span aria-hidden="true">/</span> <strong>Overview</strong></div><div class="top-actions"><div id="connection" class="connection"><span class="connection-dot" aria-hidden="true"></span><span id="connectionText">Connecting</span></div><button id="refreshButton" class="refresh-button" type="button" aria-busy="false"><span class="refresh-icon" aria-hidden="true">↻</span>Refresh</button></div></div>
+      <div class="content-wrap">
+        <header class="hero"><div><p class="eyebrow">Operations overview</p><h1>Cluster at a glance</h1><p class="hero-copy">A calm, read-only view of the services, workloads, and automations running in your lab.</p></div><div class="hero-side"><div class="search-wrap"><span aria-hidden="true">⌕</span><label class="sr-only" for="searchInput">Filter inventory</label><input id="searchInput" class="search" type="search" placeholder="Filter by name, namespace, image…" autocomplete="off"></div><div class="sync-summary"><strong id="updated">Loading inventory…</strong><span id="syncDetail">Contacting the Kubernetes API</span></div></div></header>
+        <section class="stats" aria-label="Cluster summary">
+          <article class="stat-card"><div class="stat-label">Nodes <span class="stat-icon" aria-hidden="true">◇</span></div><div id="statNodes" class="stat-value">—</div><div id="statNodesNote" class="stat-note">Waiting for inventory</div></article>
+          <article class="stat-card"><div class="stat-label">Workloads <span class="stat-icon" aria-hidden="true">▦</span></div><div id="statWorkloads" class="stat-value">—</div><div id="statWorkloadsNote" class="stat-note">Deployments discovered</div></article>
+          <article class="stat-card"><div class="stat-label">Services <span class="stat-icon" aria-hidden="true">◈</span></div><div id="statServices" class="stat-value">—</div><div class="stat-note">Across reviewed namespaces</div></article>
+          <article class="stat-card"><div class="stat-label">Automations <span class="stat-icon" aria-hidden="true">◷</span></div><div id="statAutomation" class="stat-value">—</div><div id="statAutomationNote" class="stat-note">CronJobs in scope</div></article>
+          <article id="warningStat" class="stat-card"><div class="stat-label">Attention <span class="stat-icon" aria-hidden="true">!</span></div><div id="statWarnings" class="stat-value">—</div><div id="statWarningsNote" class="stat-note">Read/API warnings</div></article>
+        </section>
+        <div class="overview-grid">
+          <section class="panel" id="nodes"><div class="panel-header"><div><h2 class="panel-title">Cluster nodes</h2><p class="panel-caption">Control-plane and worker readiness</p></div><span id="nodeCount" class="section-count"></span></div><div id="nodesContent" class="panel-body"></div></section>
+          <section class="panel" id="warnings"><div class="panel-header"><div><h2 class="panel-title">Needs attention</h2><p class="panel-caption">Safe read/API warnings from the last sync</p></div></div><div id="warningsContent"></div></section>
+        </div>
+        <section class="panel" id="workloads"><div class="panel-header"><div><h2 class="panel-title">Workloads</h2><p class="panel-caption">Deployment readiness across the reviewed namespaces</p></div><span id="workloadCount" class="section-count"></span></div><div id="workloadsContent" class="panel-body"></div></section>
+        <div class="overview-grid">
+          <section class="panel" id="services"><div class="panel-header"><div><h2 class="panel-title">Services</h2><p class="panel-caption">Internal endpoints exposed by the lab</p></div><span id="serviceCount" class="section-count"></span></div><div id="servicesContent" class="panel-body"></div></section>
+          <section class="panel" id="automation"><div class="panel-header"><div><h2 class="panel-title">Automation</h2><p class="panel-caption">Scheduled jobs and suspension state</p></div><span id="automationCount" class="section-count"></span></div><div id="automationContent" class="panel-body"></div></section>
+        </div>
+        <section class="panel" id="configuration"><div class="panel-header"><div><h2 class="panel-title">Runtime configuration</h2><p class="panel-caption">Approved ConfigMap metadata only — values and Secrets stay private</p></div><span id="runtimeCount" class="section-count"></span></div><div id="runtimeContent" class="panel-body"></div></section>
+        <p class="footer-note">LabOps is intentionally read-only. For changes, use the reviewed deployment workflow and its audit trail.</p>
+      </div>
+    </main>
+  </div>
+
   <script>
     const $ = id => document.getElementById(id);
-    const cell = (row, value) => { const td = document.createElement('td'); td.textContent = value ?? ''; row.appendChild(td); return td; };
-    const table = (headers, rows) => { const t=document.createElement('table'); const h=document.createElement('tr'); headers.forEach(v=>cell(h,v)); const thead=document.createElement('thead'); thead.appendChild(h); t.appendChild(thead); const body=document.createElement('tbody'); rows.forEach(values=>{const r=document.createElement('tr'); values.forEach(v=>cell(r,v)); body.appendChild(r);}); t.appendChild(body); return t; };
-    const empty = text => { const p=document.createElement('div'); p.className='empty'; p.textContent=text; return p; };
-    function render(o) {
-      $('updated').textContent = `Updated ${new Date(o.generatedAt).toLocaleString()} · Kubernetes API read successful`;
-      $('nodes').replaceChildren(table(['Node','Ready','Version','Platform'], o.nodes.map(n=>[n.name,n.ready?'Ready':'NotReady',n.version,`${n.arch} / ${n.os}`])));
-      $('runtime').replaceChildren(o.runtime.length ? table(['Resource','Revision','Fields'],o.runtime.map(c=>[`${c.namespace}/${c.name}`,c.resourceVersion,c.fields.join(', ')])) : empty('No approved runtime ConfigMaps were readable.'));
-      $('workloads').replaceChildren(o.workloads.length ? table(['Namespace / workload','Desired','Ready','Available','Image'],o.workloads.map(w=>[`${w.namespace}/${w.name}`,`${w.desired}`,`${w.ready}`,`${w.available}`,w.images.join(', ')])) : empty('No workloads found.'));
-      $('services').replaceChildren(o.services.length ? table(['Namespace / service','Type','Cluster IP','Ports'],o.services.map(s=>[`${s.namespace}/${s.name}`,s.type,s.clusterIP,s.ports.join(', ')])) : empty('No services found.'));
-      $('automation').replaceChildren(o.automations.length ? table(['Namespace / CronJob','Schedule','State','Active'],o.automations.map(a=>[`${a.namespace}/${a.name}`,a.schedule,a.suspended?'Suspended':'Enabled',`${a.active}`])) : empty('No CronJobs in the reviewed namespaces.'));
-      const warningRoot=$('warnings'); warningRoot.replaceChildren(); if (!o.warnings.length) warningRoot.appendChild(empty('No read or API warnings.')); else o.warnings.forEach(w=>{const d=document.createElement('div'); d.className='warning'; d.textContent=`${w.namespace}: ${w.message}`; warningRoot.appendChild(d);});
+    let currentOverview = null;
+    let searchTerm = '';
+    let refreshInFlight = false;
+    const escapeText = value => String(value ?? '');
+    const cell = (row, value) => { const td = document.createElement('td'); if (value instanceof Node) td.appendChild(value); else td.textContent = escapeText(value); row.appendChild(td); return td; };
+    const headingCell = (name, detail) => { const wrap = document.createElement('div'); wrap.className = 'stack'; const strong = document.createElement('span'); strong.className = 'primary-cell'; strong.textContent = name; wrap.appendChild(strong); if (detail) { const small = document.createElement('span'); small.className = 'secondary-cell'; small.textContent = detail; wrap.appendChild(small); } return wrap; };
+    const chip = (label, tone = 'neutral') => { const span = document.createElement('span'); span.className = `status-chip ${tone}`; span.textContent = label; return span; };
+    const empty = (text, icon = '⌁') => { const p = document.createElement('div'); p.className = 'empty'; const i = document.createElement('span'); i.className = 'empty-icon'; i.setAttribute('aria-hidden', 'true'); i.textContent = icon; p.append(i, document.createTextNode(text)); return p; };
+    const table = (headers, rows) => { const t = document.createElement('table'); const thead = document.createElement('thead'); const h = document.createElement('tr'); headers.forEach(v => cell(h, v)); thead.appendChild(h); t.appendChild(thead); const body = document.createElement('tbody'); rows.forEach(values => { const r = document.createElement('tr'); values.forEach(v => cell(r, v)); body.appendChild(r); }); t.appendChild(body); return t; };
+    const filtered = (items, fields) => { if (!searchTerm) return items; const needle = searchTerm.toLowerCase(); return items.filter(item => fields(item).join(' ').toLowerCase().includes(needle)); };
+    const setText = (id, value) => { $(id).textContent = value; };
+    const createCode = value => { const code = document.createElement('code'); code.textContent = escapeText(value); return code; };
+    const createTruncated = value => { const span = document.createElement('span'); span.className = 'truncate'; span.title = escapeText(value); span.textContent = escapeText(value); return span; };
+
+    function renderNodes(items) {
+      const visible = filtered(items, n => [n.name, n.version, n.arch, n.os, n.ready ? 'ready' : 'not ready']);
+      setText('nodeCount', searchTerm ? `${visible.length} of ${items.length}` : `${items.length} node${items.length === 1 ? '' : 's'}`);
+      if (!visible.length) { $('nodesContent').replaceChildren(empty(searchTerm ? 'No nodes match this filter.' : 'No nodes returned from the Kubernetes API.')); return; }
+      const rows = visible.map(n => [headingCell(n.name, `${n.os} · ${n.arch}`), chip(n.ready ? 'Ready' : 'Not ready', n.ready ? 'ok' : 'bad'), n.version || '—']);
+      $('nodesContent').replaceChildren(table(['Node', 'Status', 'Kubernetes'], rows));
     }
-    async function refresh() { try { const r=await fetch('/api/overview',{cache:'no-store'}); if(!r.ok) throw new Error(`HTTP ${r.status}`); render(await r.json()); } catch(e) { $('updated').textContent=`Inventory unavailable: ${e.message}`; } }
-    refresh(); setInterval(refresh,10000);
+    function renderWorkloads(items) {
+      const visible = filtered(items, w => [w.namespace, w.name, ...(w.images || [])]);
+      setText('workloadCount', searchTerm ? `${visible.length} of ${items.length}` : `${items.length} workload${items.length === 1 ? '' : 's'}`);
+      if (!visible.length) { $('workloadsContent').replaceChildren(empty(searchTerm ? 'No workloads match this filter.' : 'No workloads found.')); return; }
+      const rows = visible.map(w => { const healthy = w.desired === w.ready && w.desired === w.available; const image = (w.images || []).join(', ') || 'No image reported'; return [headingCell(w.name, w.namespace), `${w.ready} / ${w.desired}`, chip(healthy ? 'Healthy' : 'Needs review', healthy ? 'ok' : 'warn'), createTruncated(image)]; });
+      $('workloadsContent').replaceChildren(table(['Workload', 'Ready', 'State', 'Container image'], rows));
+    }
+    function renderServices(items) {
+      const visible = filtered(items, s => [s.namespace, s.name, s.type, s.clusterIP, ...(s.ports || [])]);
+      setText('serviceCount', searchTerm ? `${visible.length} of ${items.length}` : `${items.length} service${items.length === 1 ? '' : 's'}`);
+      if (!visible.length) { $('servicesContent').replaceChildren(empty(searchTerm ? 'No services match this filter.' : 'No services found.')); return; }
+      const rows = visible.map(s => [headingCell(s.name, s.namespace), chip(s.type, s.type === 'ClusterIP' ? 'neutral' : 'warn'), s.clusterIP || 'None', (s.ports || []).join(', ') || '—']);
+      $('servicesContent').replaceChildren(table(['Service', 'Type', 'Cluster IP', 'Ports'], rows));
+    }
+    function renderAutomation(items) {
+      const visible = filtered(items, a => [a.namespace, a.name, a.schedule, a.suspended ? 'suspended' : 'enabled']);
+      setText('automationCount', searchTerm ? `${visible.length} of ${items.length}` : `${items.length} job${items.length === 1 ? '' : 's'}`);
+      if (!visible.length) { $('automationContent').replaceChildren(empty(searchTerm ? 'No automations match this filter.' : 'No CronJobs in the reviewed namespaces.')); return; }
+      const rows = visible.map(a => [headingCell(a.name, a.namespace), createCode(a.schedule), chip(a.suspended ? 'Suspended' : 'Enabled', a.suspended ? 'warn' : 'ok'), a.active]);
+      $('automationContent').replaceChildren(table(['CronJob', 'Schedule', 'State', 'Active'], rows));
+    }
+    function renderRuntime(items) {
+      const visible = filtered(items, c => [c.namespace, c.name, ...(c.fields || [])]);
+      setText('runtimeCount', searchTerm ? `${visible.length} of ${items.length}` : `${items.length} approved resource${items.length === 1 ? '' : 's'}`);
+      if (!visible.length) { $('runtimeContent').replaceChildren(empty(searchTerm ? 'No configuration matches this filter.' : 'No approved runtime ConfigMaps were readable.')); return; }
+      const rows = visible.map(c => { const fields = document.createElement('div'); fields.className = 'runtime-fields'; (c.fields || []).forEach(f => fields.appendChild(createCode(f))); return [headingCell(c.name, c.namespace), fields, c.resourceVersion || '—']; });
+      $('runtimeContent').replaceChildren(table(['Resource', 'Approved fields', 'Revision'], rows));
+    }
+    function renderWarnings(items) {
+      const root = $('warningsContent'); root.replaceChildren();
+      if (!items.length) { root.appendChild(empty(searchTerm ? 'No warnings match this filter.' : 'No read or API warnings. The last sync looks clean.', '✓')); return; }
+      const list = document.createElement('div'); list.className = 'warning-list';
+      items.forEach(w => { const d = document.createElement('div'); d.className = 'warning'; const icon = document.createElement('span'); icon.className = 'warning-icon'; icon.setAttribute('aria-hidden', 'true'); icon.textContent = '!'; const text = document.createElement('div'); const strong = document.createElement('strong'); strong.textContent = w.namespace; const message = document.createElement('span'); message.textContent = w.message; text.append(strong, message); d.append(icon, text); list.appendChild(d); });
+      root.appendChild(list);
+    }
+    function render(o) {
+      currentOverview = o;
+      const healthyNodes = o.nodes.filter(n => n.ready).length;
+      const healthyWorkloads = o.workloads.filter(w => w.desired === w.ready && w.desired === w.available).length;
+      const suspendedJobs = o.automations.filter(a => a.suspended).length;
+      setText('statNodes', o.nodes.length); setText('statNodesNote', `${healthyNodes} ready · ${o.nodes.length - healthyNodes} not ready`);
+      setText('statWorkloads', o.workloads.length); setText('statWorkloadsNote', `${healthyWorkloads} healthy · ${o.workloads.length - healthyWorkloads} need review`);
+      setText('statServices', o.services.length); setText('statAutomation', o.automations.length); setText('statAutomationNote', `${suspendedJobs} suspended`);
+      setText('statWarnings', o.warnings.length); setText('statWarningsNote', o.warnings.length ? 'Review before making changes' : 'No warnings reported');
+      $('warningStat').classList.toggle('alert', o.warnings.length > 0);
+      setText('updated', `Updated ${new Date(o.generatedAt).toLocaleString()}`); setText('syncDetail', 'Kubernetes API read successful'); setConnection('Connected', 'ok');
+      renderNodes(o.nodes); renderWarnings(o.warnings); renderWorkloads(o.workloads); renderServices(o.services); renderAutomation(o.automations); renderRuntime(o.runtime);
+    }
+    function setConnection(label, state) { const root = $('connection'); root.className = `connection ${state === 'ok' ? '' : state === 'stale' ? 'is-stale' : 'is-down'}`; setText('connectionText', label); }
+    async function refresh() {
+      if (refreshInFlight) return;
+      refreshInFlight = true; $('refreshButton').setAttribute('aria-busy', 'true'); setConnection('Syncing', 'stale');
+      try { const response = await fetch('/api/overview', { cache: 'no-store' }); if (!response.ok) throw new Error(`HTTP ${response.status}`); render(await response.json()); }
+      catch (error) { setConnection('Unavailable', 'down'); setText('updated', 'Inventory unavailable'); setText('syncDetail', error.message); if (!currentOverview) ['nodesContent', 'warningsContent', 'workloadsContent', 'servicesContent', 'automationContent', 'runtimeContent'].forEach(id => $(id).replaceChildren(empty('The inventory could not be loaded yet.'))); }
+      finally { refreshInFlight = false; $('refreshButton').setAttribute('aria-busy', 'false'); }
+    }
+    $('refreshButton').addEventListener('click', refresh);
+    $('searchInput').addEventListener('input', event => { searchTerm = event.target.value.trim(); if (currentOverview) { renderNodes(currentOverview.nodes); renderWarnings(filtered(currentOverview.warnings, w => [w.namespace, w.message])); renderWorkloads(currentOverview.workloads); renderServices(currentOverview.services); renderAutomation(currentOverview.automations); renderRuntime(currentOverview.runtime); } });
+    document.querySelectorAll('.nav a').forEach(link => link.addEventListener('click', () => document.querySelectorAll('.nav a').forEach(item => item.classList.toggle('active', item === link))));
+    refresh();
+    setInterval(refresh, 15000);
   </script>
 </body>
 </html>

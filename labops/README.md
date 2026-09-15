@@ -2,7 +2,9 @@
 
 This is the first replacement for the legacy Agent UI. It is deliberately
 read-only: the HTTP server exposes no mutating endpoint, the ServiceAccount has
-no Secret permission, and the Service is ClusterIP-only.
+no Secret permission, and the Service is ClusterIP-only. The dashboard is
+organized as an operations overview: health summary, searchable inventories,
+explicit warning states, and responsive tables for smaller screens.
 
 ## Local test
 
@@ -17,8 +19,8 @@ The current lab image is loaded directly into the-bear's K3s containerd and is
 not published to a registry yet:
 
 ```bash
-docker build --platform linux/amd64 -t docker.io/mhmdzawi/labops:20260916 .
-docker save docker.io/mhmdzawi/labops:20260916 \
+docker build --platform linux/arm64 -t docker.io/mhmdzawi/labops:20260916-ui1 .
+docker save docker.io/mhmdzawi/labops:20260916-ui1 \
   | ssh the-bear 'sudo -n k3s ctr images import -'
 ```
 
