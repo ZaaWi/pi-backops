@@ -428,3 +428,6 @@ The cleaned platform is not complete until all of these pass:
   root-only pre-change datastore recovery snapshot. LabOps still has no Secret
   RBAC; credential rotation remains gated on the durable Sealed Secret/external
   provider decision and operator authentication.
+- 2026-09-16: Removed client-side-apply annotations from all 37 Secret objects
+  without changing data. Service-specific credential rotation remains a
+  separate, outage-aware task.

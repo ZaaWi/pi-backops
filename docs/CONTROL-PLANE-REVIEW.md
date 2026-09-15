@@ -46,6 +46,11 @@ in the `labops` namespace on `the-bear`:
   `/var/backups/k3s-pre-secrets-encryption-20260916/state-db.tgz`. Retain it
   until an off-host encrypted backup is available; it contains the former
   unencrypted datastore and must not be exposed or committed.
+- [x] Remove `kubectl.kubernetes.io/last-applied-configuration` from all 37
+  Secret objects. This changed metadata only and prevents client-side-apply
+  annotations from retaining plaintext Secret manifests.
+- [ ] Rotate credentials that may have existed in previously exposed
+  manifests, one dependency at a time, with service-specific verification.
 - [ ] Remove the legacy Agent UI only after a migration check and an explicit
   rollback window.
 
@@ -149,13 +154,16 @@ The UI should make credentials easy to manage without making them visible:
 K3s Secret encryption is now enabled with the default AES-CBC provider and
 existing Secret rows have been re-encrypted. The LabOps ServiceAccount still
 has no Secret permission, and the Sealed Secrets controller is healthy but no
-provider credential resources have been introduced. Before implementing
-write-only rotation, remove `kubectl.kubernetes.io/last-applied-configuration`
-annotations from credential Secrets and decide whether Sealed Secrets or an
-external provider will be the durable source of truth. K3s documents that
+provider credential resources have been introduced. The write-only rotation
+workflow still needs an explicit Sealed Secrets versus external-provider
+decision for its durable source of truth. K3s documents that
 encryption requires a server restart; Kubernetes likewise recommends
 encryption at rest, least-privilege Secret RBAC, and considering an external
 Secret store.
+
+The annotation cleanup is complete. Credential rotation is intentionally not
+automatic: changing database, Signal, Argo, or integration credentials without
+their dependent rollout and recovery checks could cause an avoidable outage.
 ([K3s Secret encryption](https://docs.k3s.io/security/secrets-encryption),
 [Kubernetes Secret guidance](https://kubernetes.io/docs/concepts/configuration/secret/))
 
