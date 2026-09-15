@@ -1,0 +1,323 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: signal-bot
+  labels:
+    app.kubernetes.io/name: signal-bot
+    app.kubernetes.io/component: chat-bot
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: signal-bot-config
+  labels:
+    app.kubernetes.io/name: signal-bot
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["signal-bot-config"]
+    verbs: ["get", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: signal-bot-config
+  labels:
+    app.kubernetes.io/name: signal-bot
+subjects:
+  - kind: ServiceAccount
+    name: signal-bot
+    namespace: integrations
+roleRef:
+  kind: Role
+  name: signal-bot-config
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: signal-bot-config
+  labels:
+    app.kubernetes.io/name: signal-bot
+data:
+  # Live configuration, watched by the bot every CONFIG_REFRESH_SECONDS.
+  # The Agent UI reads and patches this map (get/update/patch on this name).
+  mode: single
+  backend: ollama
+  self-talk: "true"
+  max-context: "8"
+  idle-nap-seconds: "300"
+  # Raw Signal content is excluded from the audit stream unless explicitly enabled.
+  audit-content: "false"
+  # Sender identities are supplied by the signal-bot-runtime Secret.
+  allowed-numbers: ""
+  system-prompt: >-
+    You are a concise, helpful assistant running on the user's homelab
+    cluster. Answer simply and directly; keep replies short unless the
+    question needs more detail.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: signal-bot
+  labels:
+    app.kubernetes.io/name: signal-bot
+    app.kubernetes.io/component: chat-bot
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: signal-bot
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: signal-bot
+        app.kubernetes.io/component: chat-bot
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "9000"
+    spec:
+      serviceAccountName: signal-bot
+      automountServiceAccountToken: true
+      nodeSelector:
+        kubernetes.io/hostname: vaio-server
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: signal-bot
+          image: python:3.13-alpine
+          imagePullPolicy: IfNotPresent
+          command:
+            - python
+            - -u
+            - /app/bot.py
+          env:
+            - name: PORT
+              value: "9000"
+            - name: BOT_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: BOT_CONFIGMAP
+              value: signal-bot-config
+            - name: SIGNAL_API_URL
+              value: http://signal-api.integrations.svc.cluster.local:8080
+            - name: SIGNAL_ACCOUNT
+              valueFrom:
+                secretKeyRef:
+                  name: signal-bot-runtime
+                  key: signal-account
+            - name: OPENCODE_URL
+              value: http://opencode.opencode.svc.cluster.local:4096
+            - name: OPENCODE_USERNAME
+              value: opencode
+            - name: OPENCODE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: signal-bot-runtime
+                  key: opencode-password
+                  optional: true
+            - name: OLLAMA_URL
+              value: http://ollama.llms.svc.cluster.local:11434
+            - name: OLLAMA_MODEL
+              value: qwen2.5-coder:1.5b
+            - name: IOT_API_URL
+              value: http://api-server.iot.svc.cluster.local:8080
+            - name: KNOWLEDGE_REPORT_LIMIT
+              value: "2"
+            - name: KNOWLEDGE_MAX_CHARS
+              value: "5000"
+            - name: LLM_DEPLOYMENT
+              value: ollama
+            - name: LLM_NAMESPACE
+              value: llms
+            - name: LLM_MANAGE_SCALING
+              value: "false"
+            - name: REDIS_HOST
+              value: redis.database.svc.cluster.local
+            - name: REDIS_PORT
+              value: "6379"
+            - name: REDIS_STREAM
+              value: integrations:signal:events
+            - name: REDIS_STREAM_MAXLEN
+              value: "5000"
+            - name: CONVERSATION_TTL_SECONDS
+              value: "86400"
+            - name: MESSAGE_QUEUE_SIZE
+              value: "32"
+            - name: MAX_INPUT_CHARS
+              value: "4000"
+            - name: OLLAMA_MAX_TOKENS
+              value: "256"
+            - name: OLLAMA_TEMPERATURE
+              value: "0.2"
+            - name: REDIS_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: integrations-runtime
+                  key: redis-username
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: integrations-runtime
+                  key: redis-password
+            - name: ALLOWED_NUMBERS
+              valueFrom:
+                secretKeyRef:
+                  # Optional: merge extra whitelisted senders into the ConfigMap list.
+                  name: signal-bot-runtime
+                  key: allowed-numbers
+                  optional: true
+          ports:
+            - name: http
+              containerPort: 9000
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            failureThreshold: 30
+            periodSeconds: 5
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 25m
+              memory: 48Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: code
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: code
+          configMap:
+            name: signal-bot-code
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: signal-bot
+  labels:
+    app.kubernetes.io/name: signal-bot
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: signal-bot
+  ports:
+    - name: http
+      port: 9000
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: signal-bot-egress
+  labels:
+    app.kubernetes.io/name: signal-bot
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: signal-bot
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: integrations
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: signal-api
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: llms
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ollama
+      ports:
+        - protocol: TCP
+          port: 11434
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opencode
+          podSelector:
+            matchLabels:
+              app: opencode
+      ports:
+        - protocol: TCP
+          port: 4096
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: database
+          podSelector:
+            matchLabels:
+              app: redis
+      ports:
+        - protocol: TCP
+          port: 6379
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: iot
+          podSelector:
+            matchLabels:
+              app: api-server
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 192.168.10.189/32
+      ports:
+        - protocol: TCP
+          port: 6443
+    - to:
+        - ipBlock:
+            cidr: 10.43.0.1/32
+      ports:
+        - protocol: TCP
+          port: 443

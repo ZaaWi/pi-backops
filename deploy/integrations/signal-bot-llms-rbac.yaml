@@ -1,0 +1,30 @@
+# This cross-namespace RBAC is applied separately from the integrations
+# kustomization. Its namespace transformer would otherwise move these objects
+# from llms into integrations and prevent the bot from waking the model.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: signal-bot-llms
+  namespace: llms
+  labels:
+    app.kubernetes.io/name: signal-bot
+# The canonical Ollama server stays available and unloads model memory after
+# inactivity. Keep the binding temporarily during migration, but grant no
+# cross-namespace permissions. This object can be deleted in the legacy cleanup.
+rules: []
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: signal-bot-llms
+  namespace: llms
+  labels:
+    app.kubernetes.io/name: signal-bot
+subjects:
+  - kind: ServiceAccount
+    name: signal-bot
+    namespace: integrations
+roleRef:
+  kind: Role
+  name: signal-bot-llms
+  apiGroup: rbac.authorization.k8s.io

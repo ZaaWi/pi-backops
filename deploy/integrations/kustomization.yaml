@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: integrations
+resources:
+  - namespace.yaml
+  - signal.yaml
+  - trello.yaml
+  - signal-bot.yaml
+configMapGenerator:
+  - name: integrations-receiver-code
+    files:
+      - receiver.py
+  - name: signal-bot-code
+    files:
+      - bot.py
+generatorOptions:
+  # Stable names let normal `kubectl apply` update code in place without
+  # accumulating an orphaned ConfigMap for every revision. Deployments are
+  # restarted explicitly after a code update.
+  disableNameSuffixHash: true
+  labels:
+    app.kubernetes.io/part-of: integrations

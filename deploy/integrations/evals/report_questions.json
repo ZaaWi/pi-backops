@@ -1,0 +1,15 @@
+[
+  {"query": "What is the current room temperature?", "route": "direct", "contains": "24.9°C"},
+  {"query": "Temperature now", "route": "direct", "contains": "24.9°C"},
+  {"query": "What is the humidity?", "route": "direct", "contains": "38%"},
+  {"query": "Current light reading", "route": "direct", "contains": "218 analog"},
+  {"query": "Sensor status", "route": "direct", "contains": "Fresh sensors"},
+  {"query": "Is MQTT connected?", "route": "direct", "contains": "MQTT is connected"},
+  {"query": "Show the latest report", "route": "direct", "contains": "Connection was stable"},
+  {"query": "Latest internet report", "route": "direct", "contains": "No packet loss"},
+  {"query": "Summarize the latest reports", "route": "model"},
+  {"query": "Compare the humidity reports", "route": "model"},
+  {"query": "What was the temperature two hours ago?", "route": "model"},
+  {"query": "Explain how temperature sensors work", "route": "model"},
+  {"query": "What is the capital of Japan?", "route": "model"}
+]
