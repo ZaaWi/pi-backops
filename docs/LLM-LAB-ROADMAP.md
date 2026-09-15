@@ -402,6 +402,8 @@ The cleaned platform is not complete until all of these pass:
 - Which installed local models are actually worth retaining after benchmarks?
 - Is automatic cloud fallback acceptable, or should callers explicitly opt in?
 - Which data classes are never allowed to leave the lab?
+- What authentication boundary will LabOps use before it is exposed: a
+  port-forward-only MVP or an authenticated Ingress/identity provider?
 - Is the Go proxy primarily a learning exercise or intended to become a supported
   component eventually?
 - Does OpenCode provide enough value to keep running continuously?
