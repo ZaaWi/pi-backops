@@ -86,6 +86,9 @@ This milestone is complete. The old Jobs remain untouched as audit evidence.
   permission, and passed all 56 integration tests.
 - Deployed pinned LiteLLM with two local-only aliases, restricted network
   policy, authenticated model listing, and a successful end-to-end completion.
+- Deployed the read-only LabOps Control Plane MVP in parallel with the legacy
+  Agent UI; it is ClusterIP-only, port-forward accessed, and denied Secret and
+  mutation permissions.
 - Suspended both reporters, disabled the Agent UI trigger, and removed the UI's
   Job create/delete permissions.
 - Removed personal phone numbers from repository files and moved live Signal
@@ -418,3 +421,5 @@ The cleaned platform is not complete until all of these pass:
 - 2026-09-16: Completed the freeze, canonical local Ollama deployment, local
   LiteLLM gateway, Signal migration, Agent UI trigger removal, source
   consolidation, and validation checkpoint. Cloud routing remains gated.
+- 2026-09-16: Deployed the first read-only LabOps Control Plane in parallel
+  with the legacy Agent UI; credential and mutating workflows remain gated.

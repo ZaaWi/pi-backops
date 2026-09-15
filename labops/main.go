@@ -1,0 +1,437 @@
+// LabOps is the read-only operations surface for the homelab.
+//
+// The first milestone deliberately has no mutating HTTP endpoint and no
+// Kubernetes Secret permission. It is a typed inventory adapter, not a generic
+// Kubernetes proxy.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	serviceAccountToken = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	serviceAccountCA    = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+	kubernetesURL       = "https://kubernetes.default.svc"
+	cacheTTL            = 5 * time.Second
+)
+
+//go:embed index.html
+var indexHTML embed.FS
+
+var overviewNamespaces = []string{"llms", "gateway", "integrations", "iot", "agent-ui", "opencode"}
+
+type kubeReader interface {
+	Get(context.Context, string, any) error
+}
+
+type kubeClient struct {
+	baseURL string
+	token   string
+	client  *http.Client
+}
+
+func newKubeClient() (*kubeClient, error) {
+	tokenBytes, err := os.ReadFile(serviceAccountToken)
+	if err != nil {
+		return nil, fmt.Errorf("read service-account token: %w", err)
+	}
+	caBytes, err := os.ReadFile(serviceAccountCA)
+	if err != nil {
+		return nil, fmt.Errorf("read service-account CA: %w", err)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(caBytes) {
+		return nil, errors.New("append service-account CA: no certificate found")
+	}
+	return &kubeClient{
+		baseURL: kubernetesURL,
+		token:   strings.TrimSpace(string(tokenBytes)),
+		client: &http.Client{Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		}, Timeout: 8 * time.Second},
+	}, nil
+}
+
+func (k *kubeClient) Get(ctx context.Context, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, k.baseURL+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+k.token)
+	resp, err := k.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("kubernetes GET %s: status=%d: %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out); err != nil {
+		return fmt.Errorf("decode kubernetes GET %s: %w", path, err)
+	}
+	return nil
+}
+
+type metadata struct {
+	Name            string `json:"name"`
+	Namespace       string `json:"namespace"`
+	ResourceVersion string `json:"resourceVersion"`
+}
+
+type nodeList struct {
+	Items []struct {
+		Metadata metadata `json:"metadata"`
+		Status   struct {
+			NodeInfo struct {
+				KubeletVersion  string `json:"kubeletVersion"`
+				Architecture    string `json:"architecture"`
+				OperatingSystem string `json:"operatingSystem"`
+			} `json:"nodeInfo"`
+			Conditions []struct {
+				Type   string `json:"type"`
+				Status string `json:"status"`
+			} `json:"conditions"`
+			Capacity map[string]string `json:"capacity"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+type containerSpec struct {
+	Name  string `json:"name"`
+	Image string `json:"image"`
+}
+
+type deploymentList struct {
+	Items []struct {
+		Metadata metadata `json:"metadata"`
+		Spec     struct {
+			Replicas *int `json:"replicas"`
+			Template struct {
+				Spec struct {
+					Containers []containerSpec `json:"containers"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+		Status struct {
+			Replicas          int `json:"replicas"`
+			UpdatedReplicas   int `json:"updatedReplicas"`
+			AvailableReplicas int `json:"availableReplicas"`
+			ReadyReplicas     int `json:"readyReplicas"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+type podList struct {
+	Items []struct {
+		Metadata metadata `json:"metadata"`
+		Status   struct {
+			Phase             string `json:"phase"`
+			ContainerStatuses []struct {
+				Ready        bool `json:"ready"`
+				RestartCount int  `json:"restartCount"`
+			} `json:"containerStatuses"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+type serviceList struct {
+	Items []struct {
+		Metadata metadata `json:"metadata"`
+		Spec     struct {
+			Type      string `json:"type"`
+			ClusterIP string `json:"clusterIP"`
+			Ports     []struct {
+				Name       string `json:"name"`
+				Port       int    `json:"port"`
+				TargetPort any    `json:"targetPort"`
+			} `json:"ports"`
+		} `json:"spec"`
+	} `json:"items"`
+}
+
+type cronJobList struct {
+	Items []struct {
+		Metadata metadata `json:"metadata"`
+		Spec     struct {
+			Schedule string `json:"schedule"`
+			Suspend  *bool  `json:"suspend"`
+		} `json:"spec"`
+		Status struct {
+			Active           []any  `json:"active"`
+			LastScheduleTime string `json:"lastScheduleTime"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+type configMap struct {
+	Metadata metadata          `json:"metadata"`
+	Data     map[string]string `json:"data"`
+}
+
+type nodeSummary struct {
+	Name     string            `json:"name"`
+	Ready    bool              `json:"ready"`
+	Version  string            `json:"version"`
+	Arch     string            `json:"arch"`
+	OS       string            `json:"os"`
+	Capacity map[string]string `json:"capacity"`
+}
+
+type workloadSummary struct {
+	Namespace string   `json:"namespace"`
+	Name      string   `json:"name"`
+	Desired   int      `json:"desired"`
+	Ready     int      `json:"ready"`
+	Available int      `json:"available"`
+	Updated   int      `json:"updated"`
+	Images    []string `json:"images"`
+}
+
+type serviceSummary struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	ClusterIP string `json:"clusterIP"`
+	Ports     []int  `json:"ports"`
+}
+
+type automationSummary struct {
+	Namespace        string `json:"namespace"`
+	Name             string `json:"name"`
+	Schedule         string `json:"schedule"`
+	Suspended        bool   `json:"suspended"`
+	Active           int    `json:"active"`
+	LastScheduleTime string `json:"lastScheduleTime,omitempty"`
+}
+
+type runtimeSummary struct {
+	Namespace       string   `json:"namespace"`
+	Name            string   `json:"name"`
+	ResourceVersion string   `json:"resourceVersion"`
+	Fields          []string `json:"fields"`
+}
+
+type warningSummary struct {
+	Namespace string `json:"namespace"`
+	Message   string `json:"message"`
+}
+
+type overview struct {
+	GeneratedAt time.Time           `json:"generatedAt"`
+	ReadOnly    bool                `json:"readOnly"`
+	Nodes       []nodeSummary       `json:"nodes"`
+	Workloads   []workloadSummary   `json:"workloads"`
+	Services    []serviceSummary    `json:"services"`
+	Automations []automationSummary `json:"automations"`
+	Runtime     []runtimeSummary    `json:"runtime"`
+	Warnings    []warningSummary    `json:"warnings"`
+}
+
+type server struct {
+	api     kubeReader
+	mu      sync.Mutex
+	cached  overview
+	cacheAt time.Time
+}
+
+func (s *server) collect(ctx context.Context) overview {
+	s.mu.Lock()
+	if time.Since(s.cacheAt) < cacheTTL && !s.cacheAt.IsZero() {
+		cached := s.cached
+		s.mu.Unlock()
+		return cached
+	}
+	s.mu.Unlock()
+
+	o := overview{GeneratedAt: time.Now().UTC(), ReadOnly: true}
+	var nodes nodeList
+	if err := s.api.Get(ctx, "/api/v1/nodes", &nodes); err != nil {
+		o.Warnings = append(o.Warnings, warningSummary{Namespace: "cluster", Message: "nodes: " + safeError(err)})
+	} else {
+		for _, n := range nodes.Items {
+			ready := false
+			for _, condition := range n.Status.Conditions {
+				if condition.Type == "Ready" {
+					ready = condition.Status == "True"
+				}
+			}
+			o.Nodes = append(o.Nodes, nodeSummary{Name: n.Metadata.Name, Ready: ready, Version: n.Status.NodeInfo.KubeletVersion, Arch: n.Status.NodeInfo.Architecture, OS: n.Status.NodeInfo.OperatingSystem, Capacity: n.Status.Capacity})
+		}
+	}
+
+	for _, namespace := range overviewNamespaces {
+		s.collectNamespace(ctx, &o, namespace)
+	}
+	s.collectConfigSummary(ctx, &o, "integrations", "signal-bot-config")
+	s.collectConfigSummary(ctx, &o, "gateway", "litellm-config")
+	sort.Slice(o.Nodes, func(i, j int) bool { return o.Nodes[i].Name < o.Nodes[j].Name })
+	sort.Slice(o.Workloads, func(i, j int) bool {
+		return o.Workloads[i].Namespace+o.Workloads[i].Name < o.Workloads[j].Namespace+o.Workloads[j].Name
+	})
+	sort.Slice(o.Services, func(i, j int) bool {
+		return o.Services[i].Namespace+o.Services[i].Name < o.Services[j].Namespace+o.Services[j].Name
+	})
+	sort.Slice(o.Automations, func(i, j int) bool {
+		return o.Automations[i].Namespace+o.Automations[i].Name < o.Automations[j].Namespace+o.Automations[j].Name
+	})
+
+	s.mu.Lock()
+	s.cached, s.cacheAt = o, time.Now()
+	s.mu.Unlock()
+	return o
+}
+
+func (s *server) collectNamespace(ctx context.Context, o *overview, namespace string) {
+	var deployments deploymentList
+	path := "/apis/apps/v1/namespaces/" + namespace + "/deployments"
+	if err := s.api.Get(ctx, path, &deployments); err != nil {
+		o.Warnings = append(o.Warnings, warningSummary{Namespace: namespace, Message: "deployments: " + safeError(err)})
+	} else {
+		for _, d := range deployments.Items {
+			desired := 0
+			if d.Spec.Replicas != nil {
+				desired = *d.Spec.Replicas
+			}
+			images := make([]string, 0, len(d.Spec.Template.Spec.Containers))
+			for _, c := range d.Spec.Template.Spec.Containers {
+				images = append(images, c.Image)
+			}
+			o.Workloads = append(o.Workloads, workloadSummary{Namespace: namespace, Name: d.Metadata.Name, Desired: desired, Ready: d.Status.ReadyReplicas, Available: d.Status.AvailableReplicas, Updated: d.Status.UpdatedReplicas, Images: images})
+		}
+	}
+
+	var services serviceList
+	if err := s.api.Get(ctx, "/api/v1/namespaces/"+namespace+"/services", &services); err == nil {
+		for _, svc := range services.Items {
+			ports := make([]int, 0, len(svc.Spec.Ports))
+			for _, port := range svc.Spec.Ports {
+				ports = append(ports, port.Port)
+			}
+			o.Services = append(o.Services, serviceSummary{Namespace: namespace, Name: svc.Metadata.Name, Type: svc.Spec.Type, ClusterIP: svc.Spec.ClusterIP, Ports: ports})
+		}
+	} else {
+		o.Warnings = append(o.Warnings, warningSummary{Namespace: namespace, Message: "services: " + safeError(err)})
+	}
+
+	var jobs cronJobList
+	if err := s.api.Get(ctx, "/apis/batch/v1/namespaces/"+namespace+"/cronjobs", &jobs); err == nil {
+		for _, job := range jobs.Items {
+			suspended := false
+			if job.Spec.Suspend != nil {
+				suspended = *job.Spec.Suspend
+			}
+			o.Automations = append(o.Automations, automationSummary{Namespace: namespace, Name: job.Metadata.Name, Schedule: job.Spec.Schedule, Suspended: suspended, Active: len(job.Status.Active), LastScheduleTime: job.Status.LastScheduleTime})
+		}
+	} else if namespace == "iot" || namespace == "opencode" {
+		o.Warnings = append(o.Warnings, warningSummary{Namespace: namespace, Message: "cronjobs: " + safeError(err)})
+	}
+}
+
+func (s *server) collectConfigSummary(ctx context.Context, o *overview, namespace, name string) {
+	var cm configMap
+	if err := s.api.Get(ctx, "/api/v1/namespaces/"+namespace+"/configmaps/"+name, &cm); err != nil {
+		o.Warnings = append(o.Warnings, warningSummary{Namespace: namespace, Message: name + ": " + safeError(err)})
+		return
+	}
+	fields := make([]string, 0, len(cm.Data))
+	for key := range cm.Data {
+		fields = append(fields, key)
+	}
+	sort.Strings(fields)
+	o.Runtime = append(o.Runtime, runtimeSummary{Namespace: namespace, Name: name, ResourceVersion: cm.Metadata.ResourceVersion, Fields: fields})
+}
+
+func safeError(err error) string {
+	message := err.Error()
+	if len(message) > 240 {
+		message = message[:240] + "…"
+	}
+	return message
+}
+
+func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, `{"status":"ok","read_only":true}`)
+}
+
+func (s *server) overview(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "read-only endpoint")
+		return
+	}
+	o := s.collect(r.Context())
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(o)
+}
+
+func (s *server) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", s.healthz)
+	mux.HandleFunc("/readyz", s.healthz)
+	mux.HandleFunc("/api/overview", s.overview)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" || r.Method != http.MethodGet {
+			writeJSONError(w, http.StatusNotFound, "not found")
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		data, err := indexHTML.ReadFile("index.html")
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "embedded UI unavailable")
+			return
+		}
+		_, _ = w.Write(data)
+	})
+	return http.MaxBytesHandler(mux, 1<<20)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+func main() {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	api, err := newKubeClient()
+	if err != nil {
+		log.Fatal(err)
+	}
+	s := &server{api: api}
+	httpServer := &http.Server{
+		Addr:              ":" + port,
+		Handler:           s.handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	log.Printf("LabOps read-only control plane listening on :%s", port)
+	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}

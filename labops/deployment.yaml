@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: labops
+  namespace: labops
+  labels:
+    app.kubernetes.io/name: labops
+    app.kubernetes.io/part-of: labops
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: labops
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: labops
+        app.kubernetes.io/part-of: labops
+    spec:
+      serviceAccountName: labops
+      automountServiceAccountToken: true
+      nodeSelector:
+        kubernetes.io/hostname: the-bear
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: labops
+          # This image is loaded into the-bear's K3s containerd by tag until a
+          # registry workflow is selected. Never pulls from the network.
+          image: docker.io/mhmdzawi/labops:20260916
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

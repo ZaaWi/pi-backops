@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LabOps Control Plane</title>
+  <style>
+    :root { color-scheme: light; --bg:#f5f7fb; --panel:#fff; --ink:#172033; --muted:#667085; --line:#e4e7ec; --ok:#067647; --warn:#b54708; --bad:#b42318; --accent:#364fc7; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+    header { background:#111827; color:white; padding:22px max(20px, calc((100% - 1240px)/2)); display:flex; justify-content:space-between; gap:20px; align-items:center; }
+    header h1 { margin:0; font-size:22px; letter-spacing:.01em; }
+    header p { margin:4px 0 0; color:#c7d2fe; }
+    .badge { border:1px solid #818cf8; border-radius:999px; padding:6px 11px; color:#e0e7ff; white-space:nowrap; }
+    main { max-width:1240px; margin:0 auto; padding:24px 20px 48px; }
+    .toolbar { display:flex; justify-content:space-between; align-items:center; margin-bottom:18px; color:var(--muted); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:16px; }
+    section { background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:0 2px 5px #1018280a; overflow:hidden; }
+    section.wide { grid-column:1/-1; }
+    section h2 { font-size:16px; margin:0; padding:16px 18px; border-bottom:1px solid var(--line); }
+    .content { padding:16px 18px; }
+    .metric { display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid #f0f2f5; }
+    .metric:last-child { border-bottom:0; }
+    .status { font-weight:650; }
+    .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+    table { width:100%; border-collapse:collapse; }
+    th,td { text-align:left; padding:9px 8px; border-bottom:1px solid #f0f2f5; vertical-align:top; }
+    th { color:var(--muted); font-size:12px; font-weight:650; }
+    td small { color:var(--muted); display:block; }
+    .empty { color:var(--muted); padding:8px 0; }
+    .warning { border-left:4px solid #f79009; padding:9px 12px; background:#fffaeb; margin:7px 0; }
+    code { font-size:12px; background:#f2f4f7; padding:2px 4px; border-radius:4px; }
+    @media (max-width:650px) { header { align-items:flex-start; flex-direction:column; } .toolbar { align-items:flex-start; flex-direction:column; gap:6px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div><h1>LabOps Control Plane</h1><p>Read-only view of the homelab cluster</p></div>
+    <div class="badge">READ ONLY · no Secret access</div>
+  </header>
+  <main>
+    <div class="toolbar"><span id="updated">Loading inventory…</span><span>First milestone · port-forward access</span></div>
+    <div class="grid">
+      <section><h2>Cluster nodes</h2><div class="content" id="nodes"></div></section>
+      <section><h2>Runtime configuration</h2><div class="content" id="runtime"></div></section>
+      <section class="wide"><h2>Workloads</h2><div class="content" id="workloads"></div></section>
+      <section><h2>Services</h2><div class="content" id="services"></div></section>
+      <section><h2>Automation</h2><div class="content" id="automation"></div></section>
+      <section class="wide"><h2>Warnings</h2><div class="content" id="warnings"></div></section>
+    </div>
+  </main>
+  <script>
+    const $ = id => document.getElementById(id);
+    const cell = (row, value) => { const td = document.createElement('td'); td.textContent = value ?? ''; row.appendChild(td); return td; };
+    const table = (headers, rows) => { const t=document.createElement('table'); const h=document.createElement('tr'); headers.forEach(v=>cell(h,v)); const thead=document.createElement('thead'); thead.appendChild(h); t.appendChild(thead); const body=document.createElement('tbody'); rows.forEach(values=>{const r=document.createElement('tr'); values.forEach(v=>cell(r,v)); body.appendChild(r);}); t.appendChild(body); return t; };
+    const empty = text => { const p=document.createElement('div'); p.className='empty'; p.textContent=text; return p; };
+    function render(o) {
+      $('updated').textContent = `Updated ${new Date(o.generatedAt).toLocaleString()} · Kubernetes API read successful`;
+      $('nodes').replaceChildren(table(['Node','Ready','Version','Platform'], o.nodes.map(n=>[n.name,n.ready?'Ready':'NotReady',n.version,`${n.arch} / ${n.os}`])));
+      $('runtime').replaceChildren(o.runtime.length ? table(['Resource','Revision','Fields'],o.runtime.map(c=>[`${c.namespace}/${c.name}`,c.resourceVersion,c.fields.join(', ')])) : empty('No approved runtime ConfigMaps were readable.'));
+      $('workloads').replaceChildren(o.workloads.length ? table(['Namespace / workload','Desired','Ready','Available','Image'],o.workloads.map(w=>[`${w.namespace}/${w.name}`,`${w.desired}`,`${w.ready}`,`${w.available}`,w.images.join(', ')])) : empty('No workloads found.'));
+      $('services').replaceChildren(o.services.length ? table(['Namespace / service','Type','Cluster IP','Ports'],o.services.map(s=>[`${s.namespace}/${s.name}`,s.type,s.clusterIP,s.ports.join(', ')])) : empty('No services found.'));
+      $('automation').replaceChildren(o.automations.length ? table(['Namespace / CronJob','Schedule','State','Active'],o.automations.map(a=>[`${a.namespace}/${a.name}`,a.schedule,a.suspended?'Suspended':'Enabled',`${a.active}`])) : empty('No CronJobs in the reviewed namespaces.'));
+      const warningRoot=$('warnings'); warningRoot.replaceChildren(); if (!o.warnings.length) warningRoot.appendChild(empty('No read or API warnings.')); else o.warnings.forEach(w=>{const d=document.createElement('div'); d.className='warning'; d.textContent=`${w.namespace}: ${w.message}`; warningRoot.appendChild(d);});
+    }
+    async function refresh() { try { const r=await fetch('/api/overview',{cache:'no-store'}); if(!r.ok) throw new Error(`HTTP ${r.status}`); render(await r.json()); } catch(e) { $('updated').textContent=`Inventory unavailable: ${e.message}`; } }
+    refresh(); setInterval(refresh,10000);
+  </script>
+</body>
+</html>

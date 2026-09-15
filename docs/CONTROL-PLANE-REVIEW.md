@@ -12,6 +12,23 @@ making the panel sound like an autonomous reporting agent.
 Do not turn the panel into a generic Kubernetes dashboard or YAML editor. It
 should expose a small, typed set of safe operations for this lab.
 
+## MVP delivered
+
+The first read-only implementation now lives under `labops/` and is deployed
+in the `labops` namespace on `the-bear`:
+
+- ClusterIP only; access with `kubectl -n labops port-forward service/labops 8080:8080`.
+- Static embedded UI plus a typed `/api/overview` endpoint.
+- Reports nodes, selected workloads/services, CronJob suspension, approved
+  non-secret ConfigMap metadata, and safe read warnings.
+- No HTTP mutation methods, no Secret RBAC, no NodePort, no Ingress, and no
+  arbitrary Kubernetes API proxy.
+- Image is locally loaded and pinned by deployment tag/digest until a registry
+  workflow is selected.
+
+The old Agent UI remains available as a rollback fallback and has not been
+removed yet.
+
 ## What the audit found
 
 ### Current Agent UI
