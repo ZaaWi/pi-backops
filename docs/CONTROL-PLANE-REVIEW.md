@@ -26,6 +26,23 @@ in the `labops` namespace on `the-bear`:
 - Image is locally loaded and pinned by deployment tag/digest until a registry
   workflow is selected.
 
+### Implementation checkpoint
+
+- [x] Replace the flat MVP page with the LabOps operations console: health
+  summary, status chips, warning states, responsive tables, navigation, and
+  inventory filtering.
+- [x] Add explicit loading, refresh, API-failure, and empty states; keep the
+  read-only boundary visible in the page chrome.
+- [x] Add embedded-UI contract tests and JavaScript syntax checks.
+- [x] Add `scripts/labops-tunnel.sh`, which selects free local/remote ports and
+  supports SSH wrappers through `LABOPS_SSH_COMMAND`.
+- [ ] Select and document the operator authentication boundary before adding
+  any write endpoint. Port-forward remains the safe default for now.
+- [ ] Enable and verify K3s Secret encryption at rest before implementing
+  write-only credential rotation.
+- [ ] Remove the legacy Agent UI only after a migration check and an explicit
+  rollback window.
+
 The old Agent UI remains available as a rollback fallback and has not been
 removed yet.
 

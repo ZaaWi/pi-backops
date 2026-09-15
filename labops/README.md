@@ -41,6 +41,19 @@ kubectl -n labops port-forward service/labops 8080:8080
 
 Open `http://127.0.0.1:8080`. There is no NodePort or Ingress yet.
 
+To avoid collisions with stale remote port-forwards, use the repository helper;
+it selects an available local and remote port automatically:
+
+```bash
+./scripts/labops-tunnel.sh
+```
+
+If the local environment uses a wrapper around SSH, set it explicitly:
+
+```bash
+LABOPS_SSH_COMMAND='cluster ssh' ./scripts/labops-tunnel.sh
+```
+
 ## Scope
 
 The dashboard shows nodes, selected workloads, services, CronJob suspension,
