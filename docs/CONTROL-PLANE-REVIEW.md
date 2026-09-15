@@ -38,8 +38,14 @@ in the `labops` namespace on `the-bear`:
   supports SSH wrappers through `LABOPS_SSH_COMMAND`.
 - [ ] Select and document the operator authentication boundary before adding
   any write endpoint. Port-forward remains the safe default for now.
-- [ ] Enable and verify K3s Secret encryption at rest before implementing
-  write-only credential rotation.
+- [x] Enable and verify K3s Secret encryption at rest before implementing
+  write-only credential rotation. On 2026-09-16, the single K3s server was
+  restarted with encryption enabled, existing Secrets were re-encrypted, and
+  status reached `Enabled / reencrypt_finished` with matching hashes.
+- [x] Create a root-only pre-change recovery snapshot at
+  `/var/backups/k3s-pre-secrets-encryption-20260916/state-db.tgz`. Retain it
+  until an off-host encrypted backup is available; it contains the former
+  unencrypted datastore and must not be exposed or committed.
 - [ ] Remove the legacy Agent UI only after a migration check and an explicit
   rollback window.
 
@@ -140,11 +146,16 @@ The UI should make credentials easy to manage without making them visible:
 - rotation reports whether the dependent workload reloaded successfully;
 - the UI cannot list arbitrary Secrets and cannot read the Secret it writes.
 
-Before implementing this, enable and verify K3s Secret encryption at rest and
-remove `kubectl.kubernetes.io/last-applied-configuration` annotations from
-credential Secrets. K3s documents that encryption is disabled by default and
-requires a server restart; Kubernetes likewise recommends encryption at rest,
-least-privilege Secret RBAC, and considering an external Secret store.
+K3s Secret encryption is now enabled with the default AES-CBC provider and
+existing Secret rows have been re-encrypted. The LabOps ServiceAccount still
+has no Secret permission, and the Sealed Secrets controller is healthy but no
+provider credential resources have been introduced. Before implementing
+write-only rotation, remove `kubectl.kubernetes.io/last-applied-configuration`
+annotations from credential Secrets and decide whether Sealed Secrets or an
+external provider will be the durable source of truth. K3s documents that
+encryption requires a server restart; Kubernetes likewise recommends
+encryption at rest, least-privilege Secret RBAC, and considering an external
+Secret store.
 ([K3s Secret encryption](https://docs.k3s.io/security/secrets-encryption),
 [Kubernetes Secret guidance](https://kubernetes.io/docs/concepts/configuration/secret/))
 

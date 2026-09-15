@@ -423,3 +423,8 @@ The cleaned platform is not complete until all of these pass:
   consolidation, and validation checkpoint. Cloud routing remains gated.
 - 2026-09-16: Deployed the first read-only LabOps Control Plane in parallel
   with the legacy Agent UI; credential and mutating workflows remain gated.
+- 2026-09-16: Enabled K3s Secret encryption at rest on `the-bear`, re-encrypted
+  existing Secrets, verified both nodes and LabOps health, and retained a
+  root-only pre-change datastore recovery snapshot. LabOps still has no Secret
+  RBAC; credential rotation remains gated on the durable Sealed Secret/external
+  provider decision and operator authentication.
