@@ -431,3 +431,6 @@ The cleaned platform is not complete until all of these pass:
 - 2026-09-16: Removed client-side-apply annotations from all 37 Secret objects
   without changing data. Service-specific credential rotation remains a
   separate, outage-aware task.
+- 2026-09-16: Closed the legacy Agent UI NodePort and retained its Deployment
+  behind ClusterIP as a rollback fallback; LabOps is now the supported operator
+  surface.

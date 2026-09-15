@@ -51,6 +51,9 @@ in the `labops` namespace on `the-bear`:
   annotations from retaining plaintext Secret manifests.
 - [ ] Rotate credentials that may have existed in previously exposed
   manifests, one dependency at a time, with service-specific verification.
+- [x] Close the legacy Agent UI NodePort. Its Deployment remains available
+  behind an internal ClusterIP as a rollback fallback; LabOps is the only
+  supported operator surface.
 - [ ] Remove the legacy Agent UI only after a migration check and an explicit
   rollback window.
 
