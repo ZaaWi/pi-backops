@@ -6,3 +6,10 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
+  - ingress.yaml
+secretGenerator:
+  - name: labops-auth-secret
+    files:
+      - users
+generatorOptions:
+  disableNameSuffixHash: true

@@ -1,0 +1,29 @@
+apiVersion: traefik.containo.us/v1alpha1
+kind: Middleware
+metadata:
+  name: labops-auth
+  namespace: labops
+spec:
+  basicAuth:
+    secret: labops-auth-secret
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: labops
+  namespace: labops
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: labops-labops-auth@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: labops.pi
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: labops
+                port:
+                  number: 8080
