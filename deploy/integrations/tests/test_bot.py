@@ -854,6 +854,34 @@ class OpenCodeGatewayModelTests(unittest.TestCase):
         session_posts = [call for call in calls if call[1] == "/session"]
         self.assertEqual(len(session_posts), 3)
 
+    def test_structured_provider_error_is_reported(self):
+        backend, _ = self._backend(
+            {"backend": "opencode", "mode": "single"},
+            [
+                {"id": "s-1"},
+                {
+                    "info": {
+                        "role": "assistant",
+                        "error": {
+                            "name": "APIError",
+                            "data": {
+                                "message": "provider authentication failed\nstatus 401",
+                                "responseHeaders": {"authorization": "secret"},
+                            },
+                        },
+                    },
+                    "parts": [],
+                },
+            ],
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError, "provider authentication failed status 401"
+        ) as raised:
+            backend._ask("sender", "hello")
+        self.assertNotIn("authorization", str(raised.exception))
+        self.assertNotIn("secret", str(raised.exception))
+
 
 if __name__ == "__main__":
     import unittest

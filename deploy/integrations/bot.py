@@ -1631,6 +1631,24 @@ class OpenCodeBackend(Backend):
             },
         )
 
+    @staticmethod
+    def _message_error(message: dict) -> str | None:
+        """Extract OpenCode's structured provider failure, if present."""
+
+        info = message.get("info") if isinstance(message.get("info"), dict) else {}
+        error = info.get("error") or message.get("error")
+        if not error:
+            return None
+        if not isinstance(error, dict):
+            return str(error)[:500]
+        data = error.get("data") if isinstance(error.get("data"), dict) else {}
+        detail = data.get("message") or error.get("message") or error.get("name")
+        if not detail:
+            detail = json.dumps(error, ensure_ascii=False, separators=(",", ":"))
+        # Provider messages can contain multiline nested responses. Keep logs
+        # useful and bounded without copying response headers or bodies.
+        return " ".join(str(detail).split())[:500]
+
     def _ask(self, source: str, text: str) -> str:
         config = self.runtime.config
         mode = config["mode"]
@@ -1676,6 +1694,9 @@ class OpenCodeBackend(Backend):
                 self._remember_session(source, session_id)
             history = self.conversations.load(source, int(config["max-context"]))
             message = self._send_message(session_id, text, history)
+        error = self._message_error(message)
+        if error:
+            raise RuntimeError(f"opencode model failed: {error}")
         texts = [
             part.get("text", "")
             for part in message.get("parts", [])
