@@ -91,27 +91,33 @@ Python service (stdlib only) that:
 - skips report API calls for unrelated general-knowledge questions
 - persists bounded multi-turn history in Redis for 24 hours by default
 - exposes dependency-free Prometheus metrics at `/metrics`
+- handles `/help`, `/status` and `/reset` locally, without spending an LLM
+  request (`/reset` clears both Redis history and the live OpenCode session)
 - answers unambiguous current temperature, humidity, light, sensor-health,
   MQTT-status and latest-report questions directly from the API without waking
   the model; historical, explanatory and synthesis questions still use the LLM
 
 ### Configuration (`signal-bot-config`)
 
-| key                | meaning                                                        | default                     |
-|--------------------|----------------------------------------------------------------|-----------------------------|
-| `mode`             | `single` one-shot turn or `multi` persistent conversation      | `single`                    |
-| `backend`          | `ollama` (local Qwen) or the optional `opencode` agent server       | `ollama`
-| `self-talk`        | answer `syncMessage` echoes destined back to this account      | `false`                     |
-| `system-prompt`    | system prompt for the model                                    | concise homelab assistant   |
-| `max-context`      | max conversational turns kept for `multi` mode (ints, >= 1)    | `8`                         |
-| `idle-nap-seconds` | slumber delay for the `ollama` backend (>= 30)                 | `300`                       |
-| `audit-content`    | retain raw Signal text/replies in Redis audit events           | `false`                     |
-| `allowed-numbers`  | comma/newline separated whitelist of senders                   | *(empty - no one answered)* |
+| key                | meaning                                                           | default                     |
+|--------------------|-------------------------------------------------------------------|-----------------------------|
+| `mode`             | `single` one-shot turn or `multi` persistent conversation         | `single`                    |
+| `backend`          | `ollama` (local Qwen) or the optional `opencode` agent server      | `ollama`                    |
+| `gateway-model`    | gateway model alias pinned on newly created OpenCode sessions      | *(OpenCode server default)* |
+| `self-talk`        | answer `syncMessage` echoes destined back to this account         | `false`                     |
+| `system-prompt`    | system prompt for the model                                       | concise homelab assistant   |
+| `max-context`      | max conversational turns kept for `multi` mode (integer, >= 1)    | `8`                         |
+| `idle-nap-seconds` | slumber delay when legacy Ollama replica scaling is enabled (>=30) | `300`                       |
+| `audit-content`    | retain raw Signal text/replies in Redis audit events              | `false`                     |
+| `allowed-numbers`  | comma/newline separated whitelist of senders                      | *(empty - no one answered)* |
 
 The `signal-bot` service account may read this ConfigMap in its own namespace;
 the Agent UI patches it (see below). Messages from any number not in
 `allowed-numbers` (merged with the optional `ALLOWED_NUMBERS` environment
 variable) are dropped.
+Numbers are canonicalized to E.164 form, so `+1 (555) 000-0001` and
+`+15550000001` match the same sender. Invalid entries and annotated text are
+ignored rather than partially matched.
 
 **Self-talk**: with `self-talk: true`, messages the account sends to itself are
 answered too. Sending to yourself is surfaced through a `syncMessage` echo;
@@ -139,8 +145,14 @@ ordinary chat continues without the report context.
 
 Multi-turn conversations use hashed sender IDs as Redis keys, are limited by
 `max-context`, and expire after `CONVERSATION_TTL_SECONDS` (24 hours by
-default). Audit events contain only the hashed sender ID, character counts,
-latency, backend and request ID unless `audit-content` is explicitly enabled.
+default). Conversation and deduplication keys do not contain phone numbers.
+Audit events contain only the hashed sender ID, character counts, latency,
+backend and request ID unless `audit-content` is explicitly enabled.
+
+OpenCode sessions are cached per sender in `multi` mode. The cache is bounded
+to 64 recently used senders, is invalidated when the conversation mode or
+gateway model changes, and recreates a session once if an OpenCode restart
+causes the cached session to return HTTP 404.
 
 The `integrations-runtime` Secret supplies the Redis credentials for the event
 audit stream. Egress is restricted to signal-api, the opencode server, the
@@ -156,8 +168,13 @@ sudo kubectl -n integrations get pods -l app.kubernetes.io/name=signal-bot
 sudo kubectl -n integrations port-forward \
   service/signal-bot 19000:9000 &
 curl http://127.0.0.1:19000/healthz
+curl http://127.0.0.1:19000/readyz
 curl http://127.0.0.1:19000/metrics
 ```
+
+`/livez` and `/healthz` report process health. `/readyz` returns `200` only
+while the Signal receive WebSocket is connected (otherwise `503`), and is the
+endpoint used by the Kubernetes readiness probe.
 
 The routing regression set is stored in `evals/report_questions.json` and runs
 as part of `make test-integrations`. Add representative questions there before

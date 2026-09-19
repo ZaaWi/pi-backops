@@ -5,6 +5,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -40,12 +41,22 @@ class RuntimeConfigTests(unittest.TestCase):
 
     def test_allowed_numbers_parsing(self):
         numbers = list(
-            bot.parse_allowed_numbers("+15550000001,\n+15550000002 ; 15550000004")
+            bot.parse_allowed_numbers(
+                "+15550000001,\n+1 (555) 000-0002 ; 15550000004"
+            )
         )
         self.assertIn("+15550000001", numbers)
         self.assertIn("+15550000002", numbers)
-        self.assertIn("15550000004", numbers)
+        self.assertIn("+15550000004", numbers)
         self.assertNotIn("", numbers)
+
+    def test_allowed_numbers_reject_annotations_and_invalid_lengths(self):
+        numbers = list(
+            bot.parse_allowed_numbers(
+                "call +15550000001; +1234567; +1234567890123456"
+            )
+        )
+        self.assertEqual(numbers, [])
 
     def test_privacy_setting_normalises_to_bool(self):
         self.assertTrue(bot.load_runtime_config({"audit-content": "yes"})["audit-content"])
@@ -188,6 +199,61 @@ class WebSocketFrameTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bot.parse_frame(b"\x81\x7d\x00\x06")
 
+    def test_secure_websocket_wraps_tls_and_closes_socket(self):
+        class FakeSocket:
+            def __init__(self):
+                self.request = b""
+                self.responded = False
+                self.closed = False
+
+            def settimeout(self, _timeout):
+                pass
+
+            def sendall(self, data):
+                self.request += data
+
+            def recv(self, _size):
+                if self.responded:
+                    return b""
+                self.responded = True
+                request = self.request.decode("iso-8859-1")
+                key_line = next(
+                    line for line in request.splitlines()
+                    if line.lower().startswith("sec-websocket-key:")
+                )
+                key = key_line.split(":", 1)[1].strip()
+                accept = bot.base64.b64encode(
+                    bot.hashlib.sha1((key + bot.WS_GUID).encode()).digest()
+                ).decode()
+                return (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                ).encode("iso-8859-1")
+
+            def close(self):
+                self.closed = True
+
+        class FakeContext:
+            def __init__(self):
+                self.server_hostname = None
+
+            def wrap_socket(self, connection, server_hostname):
+                self.server_hostname = server_hostname
+                return connection
+
+        connection = FakeSocket()
+        context = FakeContext()
+        with (
+            mock.patch.object(bot.socket, "create_connection", return_value=connection),
+            mock.patch.object(bot.ssl, "create_default_context", return_value=context),
+        ):
+            websocket = bot.WebSocket("wss://signal.example.test/receive")
+            websocket.connect()
+            websocket.close()
+
+        self.assertEqual(context.server_hostname, "signal.example.test")
+        self.assertTrue(connection.closed)
+
 
 class RedisWireTests(unittest.TestCase):
     def test_command_encoding(self):
@@ -240,6 +306,31 @@ class ConversationStoreTests(unittest.TestCase):
         store = bot.ConversationStore(None, ttl_seconds=600)
         store.append("sender", "hello", "hi", max_turns=2)
         self.assertEqual(len(store.load("sender", max_turns=2)), 2)
+
+    def test_clear_forgets_memory_and_persisted_history(self):
+        redis = self.FakeRedis()
+        store = bot.ConversationStore(redis, ttl_seconds=600)
+        store.append("sender", "hello", "hi", max_turns=2)
+        store.clear("sender")
+
+        self.assertEqual(store.load("sender", max_turns=2), [])
+        set_commands = [command for command in redis.commands if command[0] == "SET"]
+        self.assertEqual(set_commands[-1][2], "[]")
+
+    def test_failed_persistent_clear_does_not_resurrect_old_history(self):
+        class FailingClearRedis(self.FakeRedis):
+            def execute(self, *parts):
+                if parts[0] == "SET" and parts[2] == "[]":
+                    self.commands.append(parts)
+                    raise OSError("redis unavailable")
+                return super().execute(*parts)
+
+        redis = FailingClearRedis()
+        store = bot.ConversationStore(redis, ttl_seconds=600)
+        store.append("sender", "old question", "old answer", max_turns=2)
+        store.clear("sender")
+
+        self.assertEqual(store.load("sender", max_turns=2), [])
 
 
 class ChunkTests(unittest.TestCase):
@@ -527,6 +618,120 @@ class SettingsTests(unittest.TestCase):
             configured.metrics.snapshot()["signal_messages_dropped_total"], 1
         )
 
+    def test_local_commands_do_not_require_a_backend(self):
+        configured = bot.Bot(bot.Settings(signal_account="+15550000001"))
+        config = bot.load_runtime_config(
+            {
+                "backend": "opencode",
+                "gateway-model": "hybrid-general",
+                "mode": "multi",
+            }
+        )
+
+        name, help_reply = configured._command_reply("sender", "/help", config)
+        self.assertEqual(name, "/help")
+        self.assertIn("/reset", help_reply)
+        name, status_reply = configured._command_reply("sender", "/status", config)
+        self.assertEqual(name, "/status")
+        self.assertIn("opencode via hybrid-general", status_reply)
+        self.assertIsNone(configured._backend)
+
+    def test_reset_clears_history_and_live_backend_session(self):
+        configured = bot.Bot(bot.Settings(signal_account="+15550000001"))
+        configured.conversations = bot.ConversationStore(None, ttl_seconds=600)
+        configured.conversations.append("sender", "hello", "hi", max_turns=2)
+
+        class RecordingBackend:
+            def __init__(self):
+                self.discarded = []
+
+            def discard_session(self, source):
+                self.discarded.append(source)
+
+        backend = RecordingBackend()
+        configured._backend = backend
+        name, reply = configured._command_reply(
+            "sender", "/reset", bot.load_runtime_config({})
+        )
+
+        self.assertEqual(name, "/reset")
+        self.assertIn("starts fresh", reply)
+        self.assertEqual(configured.conversations.load("sender", 2), [])
+        self.assertEqual(backend.discarded, ["sender"])
+
+    def test_dedupe_key_does_not_contain_phone_number(self):
+        configured = bot.Bot(bot.Settings(signal_account="+15550000001"))
+        keys = []
+
+        class RecordingRedis:
+            def dedupe(self, key):
+                keys.append(key)
+                return False
+
+        configured.redis = RecordingRedis()
+        with configured.runtime._lock:
+            configured.runtime._config["allowed"] = ["+15550000002"]
+        configured.process_envelope(
+            json.dumps(
+                {
+                    "envelope": {
+                        "sourceNumber": "+15550000002",
+                        "timestamp": 123,
+                        "dataMessage": {"message": "hello"},
+                    }
+                }
+            )
+        )
+
+        self.assertEqual(len(keys), 1)
+        self.assertNotIn("15550000002", keys[0])
+
+    def test_unauthorized_sender_is_silently_dropped(self):
+        configured = bot.Bot(bot.Settings(signal_account="+15550000001"))
+        audits = []
+
+        class RecordingRedis:
+            def dedupe(self, _key):
+                return True
+
+            def audit(self, events):
+                audits.extend(events)
+
+        configured.redis = RecordingRedis()
+        raw = json.dumps(
+            {
+                "envelope": {
+                    "sourceNumber": "+15550000002",
+                    "timestamp": 123,
+                    "dataMessage": {"message": "hello"},
+                }
+            }
+        )
+        with mock.patch.object(
+            bot, "signal_send", side_effect=AssertionError("must not reply")
+        ):
+            configured.process_envelope(raw)
+
+        self.assertEqual(audits[0]["event"], "denied")
+        self.assertEqual(
+            configured.metrics.snapshot()["signal_messages_denied_total"], 1
+        )
+
+    def test_ready_endpoint_follows_websocket_connection(self):
+        configured = bot.Bot(bot.Settings(signal_account="+15550000001"))
+        handler = object.__new__(bot.HealthHandler)
+        handler.bot = configured
+        handler.path = "/readyz"
+        responses = []
+        handler._json = lambda status, payload: responses.append((status, payload))
+
+        handler.do_GET()
+        configured._ws_connected.set()
+        handler.do_GET()
+
+        self.assertEqual(responses[0], (503, {"ok": False, "ws": False}))
+        self.assertEqual(responses[1], (200, {"ok": True, "ws": True}))
+
 
 class OpenCodeGatewayModelTests(unittest.TestCase):
     def test_gateway_model_defaults_to_empty(self):
@@ -547,7 +752,10 @@ class OpenCodeGatewayModelTests(unittest.TestCase):
         class RecordingBackend(bot.OpenCodeBackend):
             def _request(self, method, path, data=None):
                 calls.append((method, path, data))
-                return dict(responses.pop(0))
+                response = responses.pop(0)
+                if isinstance(response, Exception):
+                    raise response
+                return dict(response)
 
         backend = RecordingBackend(
             bot.Settings(signal_account="+15550000001"),
@@ -606,6 +814,45 @@ class OpenCodeGatewayModelTests(unittest.TestCase):
         self.assertEqual(
             session_posts[1][2]["model"], {"providerID": "gateway", "id": "test-1"}
         )
+
+    def test_missing_cached_session_is_recreated_once(self):
+        backend, calls = self._backend(
+            {"backend": "opencode", "mode": "multi"},
+            [
+                {"id": "s-1"},
+                {"parts": [{"type": "text", "text": "first"}]},
+                bot.OpenCodeRequestError(404, "session not found"),
+                {"id": "s-2"},
+                {"parts": [{"type": "text", "text": "second"}]},
+            ],
+        )
+
+        self.assertEqual(backend._ask("sender", "one"), "first")
+        self.assertEqual(backend._ask("sender", "two"), "second")
+        session_posts = [call for call in calls if call[1] == "/session"]
+        self.assertEqual(len(session_posts), 2)
+
+    def test_switching_conversation_mode_discards_cached_sessions(self):
+        backend, calls = self._backend(
+            {"backend": "opencode", "mode": "multi"},
+            [
+                {"id": "multi-1"},
+                {"parts": [{"type": "text", "text": "first"}]},
+                {"id": "single-1"},
+                {"parts": [{"type": "text", "text": "second"}]},
+                {"id": "multi-2"},
+                {"parts": [{"type": "text", "text": "third"}]},
+            ],
+        )
+
+        backend._ask("sender", "one")
+        backend.runtime.config["mode"] = "single"
+        backend._ask("sender", "two")
+        backend.runtime.config["mode"] = "multi"
+        backend._ask("sender", "three")
+
+        session_posts = [call for call in calls if call[1] == "/session"]
+        self.assertEqual(len(session_posts), 3)
 
 
 if __name__ == "__main__":

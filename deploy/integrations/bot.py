@@ -6,9 +6,8 @@ answers each one using an LLM backend:
 
   * ``opencode`` - talks to the optional OpenCode agent server. The bot does
     not manage that service's model or scaling lifecycle.
-  * ``ollama`` - talks to the local ``ollama-qwen25-coder`` deployment and
-    takes care of the scale-to-zero lifecycle itself (wakes the deployment
-    before answering, naps it back to zero after an idle period).
+  * ``ollama`` - talks to the local Ollama deployment. Optional legacy
+    scale-to-zero support can be enabled with ``LLM_MANAGE_SCALING``.
 
 Behaviour is read LIVE from the ConfigMap ``signal-bot-config`` in the pod's
 own namespace (mode: single-turn vs multi-turn, backend choice, prompt,
@@ -47,6 +46,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -69,7 +69,7 @@ SCALE_READY_TIMEOUT_SECONDS = 150
 OLLAMA_REQUEST_TIMEOUT_SECONDS = 300
 CONFIG_REFRESH_SECONDS = 10
 NAP_TICK_SECONDS = 30
-READY_DEADLINE_SECONDS = 30
+RECONNECT_MAX_SECONDS = 60
 KNOWLEDGE_CACHE_SECONDS = 15
 KNOWLEDGE_REPORT_LIMIT = 2
 KNOWLEDGE_MAX_CHARS = 5000
@@ -228,14 +228,28 @@ def load_runtime_config(data: dict[str, str]) -> dict:
     return raw
 
 
-def parse_allowed_numbers(raw: str) -> list[str]:
-    """Split a comma/newline separated list and normalise E.164 numbers."""
+def normalize_phone_number(value: object) -> str | None:
+    """Return a canonical E.164-like number, or ``None`` when invalid.
 
-    pattern = re.compile(r"\+?\d{8,15}")
-    for chunk in raw.replace(";", ",").split(","):
-        match = pattern.search(chunk)
-        if match:
-            yield match.group(0)
+    Signal supplies numbers with a leading ``+``. Accepting the common spaces,
+    dashes and parentheses in configuration keeps the whitelist convenient,
+    while a full match prevents an annotation or a longer number from being
+    silently accepted as a substring.
+    """
+
+    compact = re.sub(r"[\s()-]", "", str(value or "").strip())
+    if not re.fullmatch(r"\+?\d{8,15}", compact):
+        return None
+    return "+" + compact.lstrip("+")
+
+
+def parse_allowed_numbers(raw: str) -> Iterator[str]:
+    """Yield canonical numbers from a comma, semicolon or newline list."""
+
+    for chunk in re.split(r"[,;\n]", raw):
+        number = normalize_phone_number(chunk)
+        if number:
+            yield number
 
 
 # --------------------------------------------------------------------------- #
@@ -387,6 +401,7 @@ class ConversationStore:
         self.redis = redis
         self.ttl_seconds = ttl_seconds
         self._memory: dict[str, list[dict[str, str]]] = {}
+        self._cleared: set[str] = set()
         self._lock = threading.Lock()
 
     @staticmethod
@@ -414,6 +429,11 @@ class ConversationStore:
         key = self._key(source)
         with self._lock:
             memory = list(self._memory.get(key, []))
+            locally_cleared = key in self._cleared
+        # If clearing Redis failed, do not resurrect its older value. A later
+        # successful append replaces the remote value and removes this marker.
+        if locally_cleared:
+            return memory[-2 * max_turns :]
         if self.redis is None:
             return memory[-2 * max_turns :]
         try:
@@ -450,8 +470,30 @@ class ConversationStore:
                 "EX",
                 self.ttl_seconds,
             )
+            with self._lock:
+                self._cleared.discard(key)
         except (RedisError, OSError) as exc:
             LOG.warning("Conversation history write failed; retained in memory: %s", exc)
+
+    def clear(self, source: str) -> None:
+        """Forget one sender's history locally and in Redis.
+
+        Writing an empty history uses the Redis ``SET`` permission already
+        required by the bot, so reset does not broaden the production ACL.
+        """
+
+        key = self._key(source)
+        with self._lock:
+            self._memory.pop(key, None)
+            self._cleared.add(key)
+        if self.redis is None:
+            return
+        try:
+            self.redis.execute("SET", key, "[]", "EX", self.ttl_seconds)
+            with self._lock:
+                self._cleared.discard(key)
+        except (RedisError, OSError) as exc:
+            LOG.warning("Conversation history reset failed in Redis: %s", exc)
 
 
 # --------------------------------------------------------------------------- #
@@ -1079,15 +1121,24 @@ class WebSocket:
 
     def connect(self, timeout: float = 15.0) -> None:
         parsed = urlsplit(self.url)
-        if parsed.scheme != "ws":
+        if parsed.scheme not in ("ws", "wss"):
             raise ValueError(f"unsupported websocket scheme: {parsed.scheme!r}")
         host = parsed.hostname or "localhost"
-        port = parsed.port or 80
+        port = parsed.port or (443 if parsed.scheme == "wss" else 80)
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
 
-        self.sock = socket.create_connection((host, port), timeout=timeout)
+        connection = socket.create_connection((host, port), timeout=timeout)
+        if parsed.scheme == "wss":
+            try:
+                connection = ssl.create_default_context().wrap_socket(
+                    connection, server_hostname=host
+                )
+            except Exception:
+                connection.close()
+                raise
+        self.sock = connection
         self.sock.settimeout(timeout)
         key = base64.b64encode(os.urandom(16)).decode()
         lines = [
@@ -1137,6 +1188,11 @@ class WebSocket:
             self._send_frame(0x8, payload)
         except (OSError, WebSocketClosed):
             pass
+        finally:
+            if self.sock is not None:
+                self.sock.close()
+            self.sock = None
+            self.buffer = None
 
     def read_message(self, timeout: float = 30.0) -> str:
         """Read one complete message, replying to pings along the way."""
@@ -1361,13 +1417,6 @@ class ScaleController:
         except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
             LOG.warning("Failed to nap LLM deployment: %s", exc)
 
-    def nap_loop(self, runtime: "RuntimeConfig") -> None:
-        while True:
-            idle = int(runtime.config["idle-nap-seconds"])
-            self.maybe_nap(idle)
-            time.sleep(NAP_TICK_SECONDS)
-
-
 class Backend:
     """Common per-sender conversation state and reply plumbing."""
 
@@ -1426,6 +1475,9 @@ class Backend:
         self.history(source, text, reply)
         return reply
 
+    def discard_session(self, _source: str) -> None:
+        """Forget backend-specific live state for one sender, if any."""
+
     def _ask(self, source: str, text: str) -> str:  # pragma: no cover - interface
         raise NotImplementedError
 
@@ -1480,6 +1532,14 @@ class OllamaBackend(Backend):
         return str(choices[0].get("message", {}).get("content", "")).strip()
 
 
+class OpenCodeRequestError(RuntimeError):
+    """An OpenCode HTTP request failed with a known response status."""
+
+    def __init__(self, status: int, detail: str):
+        self.status = status
+        super().__init__(f"opencode request failed: HTTP {status}: {detail}")
+
+
 class OpenCodeBackend(Backend):
     """Talk to the optional OpenCode agent server."""
 
@@ -1495,7 +1555,7 @@ class OpenCodeBackend(Backend):
         self._auth = None
         self._sessions: dict[str, str] = {}
         self._session_lock = threading.Lock()
-        self._model_alias: str | None = None
+        self._session_config: tuple[str, str | None] | None = None
 
     def _authorization(self) -> str:
         if self._auth is None:
@@ -1520,7 +1580,7 @@ class OpenCodeBackend(Backend):
                 return json.loads(response.read())
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode(errors="replace")[:300]
-            raise RuntimeError(f"opencode request failed: HTTP {exc.code}: {detail}") from exc
+            raise OpenCodeRequestError(exc.code, detail) from exc
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise RuntimeError(f"opencode request failed: {exc}") from exc
 
@@ -1539,31 +1599,26 @@ class OpenCodeBackend(Backend):
             raise RuntimeError("opencode did not return a session id")
         return str(session_id)
 
-    def _ask(self, source: str, text: str) -> str:
-        model_alias = str(self.runtime.config.get("gateway-model") or "").strip() or None
-        new_session = False
-        if self.runtime.config["mode"] == "multi":
-            with self._session_lock:
-                if model_alias != self._model_alias:
-                    self._sessions.clear()
-                    self._model_alias = model_alias
-                session_id = self._sessions.get(source)
-                if session_id is None:
-                    session_id = self._new_session(model_alias)
-                    new_session = True
-                self._sessions[source] = session_id
-                if len(self._sessions) > 64:
-                    evict = next(iter(self._sessions))
-                    self._sessions.pop(evict, None)
-        else:
-            session_id = self._new_session(model_alias)
+    def discard_session(self, source: str) -> None:
+        with self._session_lock:
+            self._sessions.pop(source, None)
 
-        history = None
-        if new_session:
-            history = self.conversations.load(
-                source, int(self.runtime.config["max-context"])
-            )
-        message = self._request(
+    def _remember_session(self, source: str, session_id: str) -> None:
+        """Store a session and evict the least recently used sender."""
+
+        self._sessions.pop(source, None)
+        self._sessions[source] = session_id
+        if len(self._sessions) > 64:
+            oldest = next(iter(self._sessions))
+            self._sessions.pop(oldest, None)
+
+    def _send_message(
+        self,
+        session_id: str,
+        text: str,
+        history: list[dict[str, str]] | None,
+    ) -> dict:
+        return self._request(
             "POST",
             f"/session/{session_id}/message",
             {
@@ -1575,6 +1630,52 @@ class OpenCodeBackend(Backend):
                 ]
             },
         )
+
+    def _ask(self, source: str, text: str) -> str:
+        config = self.runtime.config
+        mode = config["mode"]
+        model_alias = str(config.get("gateway-model") or "").strip() or None
+        new_session = False
+        if mode == "multi":
+            with self._session_lock:
+                session_config = (mode, model_alias)
+                if session_config != self._session_config:
+                    self._sessions.clear()
+                    self._session_config = session_config
+                # Pop and reinsert below so dict order is an LRU order.
+                session_id = self._sessions.pop(source, None)
+                if session_id is None:
+                    session_id = self._new_session(model_alias)
+                    new_session = True
+                self._remember_session(source, session_id)
+        else:
+            with self._session_lock:
+                session_config = (mode, model_alias)
+                if session_config != self._session_config:
+                    self._sessions.clear()
+                    self._session_config = session_config
+            session_id = self._new_session(model_alias)
+
+        history = None
+        if new_session:
+            history = self.conversations.load(
+                source, int(config["max-context"])
+            )
+        try:
+            message = self._send_message(session_id, text, history)
+        except OpenCodeRequestError as exc:
+            # OpenCode loses its in-memory sessions when it restarts. A cached
+            # multi-turn session then returns 404 forever unless the bot heals
+            # it. Recreate only on 404; retrying other failures could repeat an
+            # agent action whose outcome is unknown.
+            if mode != "multi" or new_session or exc.status != 404:
+                raise
+            with self._session_lock:
+                self._sessions.pop(source, None)
+                session_id = self._new_session(model_alias)
+                self._remember_session(source, session_id)
+            history = self.conversations.load(source, int(config["max-context"]))
+            message = self._send_message(session_id, text, history)
         texts = [
             part.get("text", "")
             for part in message.get("parts", [])
@@ -1619,6 +1720,7 @@ class BotMetrics:
         "signal_messages_denied_total",
         "signal_messages_dropped_total",
         "signal_direct_answers_total",
+        "signal_commands_total",
         "signal_backend_errors_total",
         "signal_send_errors_total",
     )
@@ -1736,6 +1838,44 @@ class Bot:
     def _sender_id(source: str) -> str:
         return hashlib.sha256(source.encode()).hexdigest()[:12]
 
+    def _command_reply(
+        self, source: str, text: str, config: dict
+    ) -> tuple[str, str] | None:
+        """Handle local slash commands without spending an inference request."""
+
+        if not text.startswith("/"):
+            return None
+        command = text.split(maxsplit=1)[0].lower().split("@", 1)[0]
+        if command == "/help":
+            return (
+                command,
+                "Available commands:\n"
+                "/status — show the active backend and conversation mode\n"
+                "/reset — forget your saved conversation and agent session\n"
+                "/help — show this message",
+            )
+        if command == "/status":
+            route = ""
+            if config["backend"] == "opencode" and config.get("gateway-model"):
+                route = f" via {config['gateway-model']}"
+            return (
+                command,
+                f"Signal bot is online. Backend: {config['backend']}{route}. "
+                f"Conversation mode: {config['mode']}. "
+                f"Queue: {self._message_queue.qsize()}/{self.settings.message_queue_size}.",
+            )
+        if command == "/reset":
+            self.conversations.clear(source)
+            with self._backend_lock:
+                backend = self._backend
+            if backend is not None:
+                backend.discard_session(source)
+            return (command, "Conversation reset. Your next message starts fresh.")
+        return (
+            "unknown",
+            f"Unknown command: {command}. Send /help to see the available commands.",
+        )
+
     def process_envelope(self, raw: str) -> None:
         event = parse_envelope(raw, self.settings.signal_account)
         if event is None:
@@ -1756,23 +1896,18 @@ class Bot:
             LOG.info("Self-talk disabled, ignoring self message")
             return
 
-        dedupe_key = f"dedupe:signal:{event['source']}:{event['timestamp']}"
+        # Use a content-derived fallback for malformed events without a
+        # timestamp, and never expose the sender's phone number in Redis keys.
+        event_identity = event["timestamp"] or hashlib.sha256(raw.encode()).hexdigest()[:16]
+        dedupe_key = f"dedupe:signal:{self._sender_id(event['source'])}:{event_identity}"
         if not self.redis.dedupe(dedupe_key):
             return
 
         is_self = event["self"] and config.get("self-talk")
         allowed = config["allowed"]
-        if not is_self and event["source"] not in allowed:
+        source_number = normalize_phone_number(event["source"])
+        if not is_self and source_number not in allowed:
             self.metrics.increment("signal_messages_denied_total")
-            if isinstance(event["text"], str) and event["text"].strip():
-                greeting = (
-                    "Your number is not allowed to talk to this assistant. "
-                    "Add it to the signal-bot-config allowed-numbers list first."
-                )
-                try:
-                    self._record_outbound(signal_send(self.settings, event["source"], greeting))
-                except RuntimeError as exc:
-                    LOG.warning("Greeting send failed: %s", exc)
             self.redis.audit(
                 [
                     {
@@ -1797,7 +1932,16 @@ class Bot:
             len(event["text"]),
         )
         try:
-            if len(event["text"]) > self.settings.max_input_chars:
+            command_result = self._command_reply(
+                event["source"], event["text"], config
+            )
+            audit_event = "chat"
+            command_name = None
+            if command_result is not None:
+                command_name, reply = command_result
+                audit_event = "command"
+                self.metrics.increment("signal_commands_total")
+            elif len(event["text"]) > self.settings.max_input_chars:
                 reply = (
                     f"That message is too long. Please keep it under "
                     f"{self.settings.max_input_chars} characters."
@@ -1844,7 +1988,7 @@ class Bot:
             audit = {
                 "sender_id": sender_id,
                 "request_id": request_id,
-                "event": "chat",
+                "event": audit_event,
                 "mode": config["mode"],
                 "backend": config["backend"],
                 "text_chars": len(event["text"]),
@@ -1852,6 +1996,8 @@ class Bot:
                 "duration_ms": int((time.monotonic() - started) * 1000),
                 "timestamp": int(time.time()),
             }
+            if command_name is not None:
+                audit["command"] = command_name
             if config.get("audit-content"):
                 audit.update({"source": event["source"], "text": event["text"], "reply": reply})
             self.redis.audit([audit])
@@ -1889,14 +2035,18 @@ class Bot:
                 self._message_queue.task_done()
 
     def run_receiver(self) -> None:
+        reconnect_delay = 1
         while True:
             ws = WebSocket(self.receive_url(), self.ws_headers())
+            received_message = False
             try:
                 ws.connect(timeout=self.settings.http_timeout)
                 LOG.info("Connected to Signal receive WebSocket: %s", self.receive_url())
                 self._ws_connected.set()
                 while True:
                     raw = ws.read_message(timeout=25)
+                    received_message = True
+                    reconnect_delay = 1
                     self.enqueue_envelope(raw)
             except WebSocketClosed as exc:
                 LOG.info("Receive WebSocket closed: %s", exc)
@@ -1908,7 +2058,14 @@ class Bot:
                     ws.close()
                 except Exception:
                     pass
-                time.sleep(min(60, 5))
+                # Back off repeated failures, but reconnect quickly after a
+                # connection that was healthy enough to receive a message.
+                delay = 1 if received_message else reconnect_delay
+                time.sleep(delay)
+                if not received_message:
+                    reconnect_delay = min(
+                        RECONNECT_MAX_SECONDS, reconnect_delay * 2
+                    )
 
     def run_napper(self) -> None:
         """Nap the local model only when the ollama backend is active."""
@@ -1955,6 +2112,12 @@ class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/livez":
             self._json(200, {"ok": True})
+        elif self.path == "/readyz":
+            connected = self.bot._ws_connected.is_set()
+            self._json(
+                200 if connected else 503,
+                {"ok": connected, "ws": connected},
+            )
         elif self.path == "/healthz":
             config = self.bot.runtime.config
             self._json(
