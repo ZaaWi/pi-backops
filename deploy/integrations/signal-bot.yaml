@@ -43,12 +43,10 @@ data:
   # Live configuration, watched by the bot every CONFIG_REFRESH_SECONDS.
   # The Agent UI reads and patches this map (get/update/patch on this name).
   mode: single
-  # Direct Ollama is the reliable low-latency default. OpenCode remains
-  # available for agentic sessions when its selected gateway route is healthy.
-  backend: ollama
+  backend: opencode
   # Gateway alias the opencode sessions route through (managed by LabOps;
   # validated against the live gateway at session creation).
-  gateway-model: local-fast
+  gateway-model: hybrid-general
   self-talk: "true"
   max-context: "8"
   idle-nap-seconds: "300"

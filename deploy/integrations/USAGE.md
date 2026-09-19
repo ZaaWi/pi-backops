@@ -155,8 +155,7 @@ gateway model changes, and recreates a session once if an OpenCode restart
 causes the cached session to return HTTP 404. Structured OpenCode/provider
 errors are retained in bounded server logs while Signal receives the generic
 failure reply, so expired credentials can be diagnosed without leaking details
-to chat users. The checked-in deployment uses direct `ollama` by default;
-switch to `opencode` only when the selected gateway route is healthy.
+to chat users.
 
 The `integrations-runtime` Secret supplies the Redis credentials for the event
 audit stream. Egress is restricted to signal-api, the opencode server, the
