@@ -528,6 +528,86 @@ class SettingsTests(unittest.TestCase):
         )
 
 
+class OpenCodeGatewayModelTests(unittest.TestCase):
+    def test_gateway_model_defaults_to_empty(self):
+        self.assertEqual(bot.load_runtime_config({})["gateway-model"], "")
+
+    def test_gateway_model_override_flows_through_config(self):
+        config = bot.load_runtime_config({"gateway-model": "hybrid-general"})
+        self.assertEqual(config["gateway-model"], "hybrid-general")
+
+    def _backend(self, config_overrides, responses):
+        class FakeKnowledge:
+            def context(self, _query):
+                return ""
+
+        calls = []
+        config = bot.load_runtime_config(config_overrides)
+
+        class RecordingBackend(bot.OpenCodeBackend):
+            def _request(self, method, path, data=None):
+                calls.append((method, path, data))
+                return dict(responses.pop(0))
+
+        backend = RecordingBackend(
+            bot.Settings(signal_account="+15550000001"),
+            type("Runtime", (), {"config": config})(),
+            None,
+            FakeKnowledge(),
+        )
+        return backend, calls
+
+    def test_session_body_omits_model_by_default(self):
+        backend, _ = self._backend({}, [{"id": "s-1"}])
+        self.assertEqual(backend._session_body(None), {"title": "signal-bot"})
+
+    def test_session_body_pins_gateway_alias_when_configured(self):
+        backend, _ = self._backend({}, [{"id": "s-1"}])
+        self.assertEqual(
+            backend._session_body("hybrid-general"),
+            {"title": "signal-bot", "model": {"providerID": "gateway", "id": "hybrid-general"}},
+        )
+
+    def test_ask_creates_session_with_gateway_model(self):
+        backend, calls = self._backend(
+            {"backend": "opencode", "gateway-model": "hybrid-general", "mode": "single"},
+            [{"id": "s-1"}, {"parts": [{"type": "text", "text": "hi"}]}],
+        )
+        reply = backend._ask("sender", "hello")
+        session_call = calls[0]
+        self.assertEqual(session_call[1], "/session")
+        self.assertEqual(
+            session_call[2]["model"], {"providerID": "gateway", "id": "hybrid-general"}
+        )
+        self.assertEqual(reply, "hi")
+
+    def test_ask_reuses_sessions_until_gateway_model_changes(self):
+        backend, calls = self._backend(
+            {"backend": "opencode", "gateway-model": "hybrid-general", "mode": "multi"},
+            [
+                {"id": "s-1"},
+                {"parts": [{"type": "text", "text": "first"}]},
+            ],
+        )
+        backend._ask("sender", "one")
+
+        def record(self, method, path, data=None):
+            calls.append((method, path, data))
+            return {"id": "s-reused", "parts": [{"type": "text", "text": "two"}]}
+
+        backend._request = lambda *a, **k: record(None, *a, **k)
+        backend._ask("sender", "two")
+        session_posts = [c for c in calls if c[1] == "/session"]
+        self.assertEqual(len(session_posts), 1)
+        backend.runtime.config["gateway-model"] = "test-1"
+        backend._ask("sender", "three")
+        session_posts = [c for c in calls if c[1] == "/session"]
+        self.assertEqual(len(session_posts), 2)
+        self.assertEqual(
+            session_posts[1][2]["model"], {"providerID": "gateway", "id": "test-1"}
+        )
+
+
 if __name__ == "__main__":
     import unittest
 

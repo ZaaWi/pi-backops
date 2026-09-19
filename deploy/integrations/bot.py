@@ -186,6 +186,7 @@ class Settings:
 CONFIG_DEFAULTS = {
     "mode": "single",
     "backend": "ollama",
+    "gateway-model": "",
     "self-talk": "false",
     "system-prompt": (
         "You are a concise, helpful assistant running on the user's homelab "
@@ -1494,6 +1495,7 @@ class OpenCodeBackend(Backend):
         self._auth = None
         self._sessions: dict[str, str] = {}
         self._session_lock = threading.Lock()
+        self._model_alias: str | None = None
 
     def _authorization(self) -> str:
         if self._auth is None:
@@ -1522,27 +1524,39 @@ class OpenCodeBackend(Backend):
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise RuntimeError(f"opencode request failed: {exc}") from exc
 
-    def _new_session(self) -> str:
-        session = self._request("POST", "/session", {"title": "signal-bot"})
+    def _session_body(self, model_alias: str | None) -> dict:
+        body = {"title": "signal-bot"}
+        if model_alias:
+            body["model"] = {"providerID": "gateway", "id": model_alias}
+        return body
+
+    def _new_session(self, model_alias: str | None = None) -> str:
+        session = self._request(
+            "POST", "/session", self._session_body(model_alias)
+        )
         session_id = session.get("id")
         if not session_id:
             raise RuntimeError("opencode did not return a session id")
         return str(session_id)
 
     def _ask(self, source: str, text: str) -> str:
+        model_alias = str(self.runtime.config.get("gateway-model") or "").strip() or None
         new_session = False
         if self.runtime.config["mode"] == "multi":
             with self._session_lock:
+                if model_alias != self._model_alias:
+                    self._sessions.clear()
+                    self._model_alias = model_alias
                 session_id = self._sessions.get(source)
                 if session_id is None:
-                    session_id = self._new_session()
+                    session_id = self._new_session(model_alias)
                     new_session = True
                 self._sessions[source] = session_id
                 if len(self._sessions) > 64:
                     evict = next(iter(self._sessions))
                     self._sessions.pop(evict, None)
         else:
-            session_id = self._new_session()
+            session_id = self._new_session(model_alias)
 
         history = None
         if new_session:

@@ -4,7 +4,7 @@ The `integrations` namespace contains:
 
 - `signal-api`: `signal-cli-rest-api` in persistent JSON-RPC mode. It stays connected to Signal, exposes the normal REST send API, and exposes live incoming messages over WebSocket at `/v1/receive/<number>`.
 - `integrations-receiver`: accepts Trello webhooks, deduplicates Trello retries for seven days, and appends events to the `integrations:events` Redis Stream.
-- `signal-bot`: listens on the Signal receive WebSocket and answers each message with an LLM backend (the local `ollama` deployment by default, or `opencode`). Replies are chunked at 1999 characters and every exchange is audited to the `integrations:signal:events` Redis Stream.
+- `signal-bot`: listens on the Signal receive WebSocket and answers each message with an LLM backend (the local `ollama` deployment, or `opencode` running agentic chat against the LabOps-managed gateway via the `gateway-model` alias). Replies are chunked at 1999 characters and every exchange is audited to the `integrations:signal:events` Redis Stream.
 
 The Signal API intentionally has no Ingress because the upstream API has no built-in authentication. Reach it with a port-forward:
 
