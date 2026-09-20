@@ -265,8 +265,12 @@ func (s *server) writeKey(w http.ResponseWriter, r *http.Request, d scopeDefinit
 	if !verifyOK {
 		rollbackOK := s.restoreSecret(r.Context(), d, data)
 		_ = s.auditSecretChange(r.Context(), d.Name, actor, reason, entry)
+		message := "secret write verification failed; previous value restored: " + safeError(err)
+		if !rollbackOK {
+			message = "secret write verification failed and automatic rollback failed; manual recovery required: " + safeError(err)
+		}
 		writeJSON(w, http.StatusInternalServerError, controlResult{Scope: d.Name, Applied: false,
-			Rollback: rollbackOK, Message: "secret write verification failed; previous value restored: " + safeError(err)})
+			Rollback: rollbackOK, Message: message})
 		return
 	}
 
@@ -280,17 +284,26 @@ func (s *server) writeKey(w http.ResponseWriter, r *http.Request, d scopeDefinit
 				rollbackOK = s.activateGatewayCredential(r.Context()) == nil
 			}
 			_ = s.auditSecretChange(r.Context(), d.Name, actor, reason, entry)
+			message := "gateway activation failed; previous credential restored and reactivated: " + safeError(err)
+			if !rollbackOK {
+				message = "gateway activation failed and automatic rollback could not be verified; manual recovery required: " + safeError(err)
+			}
 			writeJSON(w, http.StatusInternalServerError, controlResult{Scope: d.Name, Applied: false,
-				Rollback: rollbackOK, Message: "gateway activation failed; previous credential restored: " + safeError(err)})
+				Rollback: rollbackOK, Message: message})
 			return
 		}
 	}
-	_ = s.auditSecretChange(r.Context(), d.Name, actor, reason, entry)
+	auditRows := 1
+	auditErr := s.auditSecretChange(r.Context(), d.Name, actor, reason, entry)
 	message := "secret updated and verified; the bot will pick it up on its next live refresh"
 	if d.Secret.Namespace == "gateway" {
 		message = "key updated and activated by a verified gateway rollout"
 	}
-	writeJSON(w, http.StatusOK, controlResult{Scope: d.Name, Applied: true, AuditRows: 1,
+	if auditErr != nil {
+		auditRows = 0
+		message += "; WARNING: audit write failed: " + safeError(auditErr)
+	}
+	writeJSON(w, http.StatusOK, controlResult{Scope: d.Name, Applied: true, AuditRows: auditRows,
 		Message: message + " (value masked; checksum " + checksumOf([]byte(value)) + ")"})
 }
 
