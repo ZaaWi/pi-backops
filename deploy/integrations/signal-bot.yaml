@@ -17,6 +17,10 @@ rules:
     resources: ["configmaps"]
     resourceNames: ["signal-bot-config"]
     verbs: ["get", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["signal-bot-runtime"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -41,7 +45,7 @@ metadata:
     app.kubernetes.io/name: signal-bot
 data:
   # Live configuration, watched by the bot every CONFIG_REFRESH_SECONDS.
-  # The Agent UI reads and patches this map (get/update/patch on this name).
+  # LabOps validates and patches catalogued fields on this map.
   mode: single
   backend: opencode
   # Gateway alias the opencode sessions route through (managed by LabOps;
@@ -52,7 +56,8 @@ data:
   idle-nap-seconds: "300"
   # Raw Signal content is excluded from the audit stream unless explicitly enabled.
   audit-content: "false"
-  # Sender identities are supplied by the signal-bot-runtime Secret.
+  # Legacy compatibility only; LabOps stores sender identities write-only in
+  # signal-bot-runtime, which the bot hot-refreshes alongside this ConfigMap.
   allowed-numbers: ""
   system-prompt: >-
     You are a concise, helpful assistant running on the user's homelab
@@ -109,6 +114,8 @@ spec:
                   fieldPath: metadata.namespace
             - name: BOT_CONFIGMAP
               value: signal-bot-config
+            - name: BOT_SECRET
+              value: signal-bot-runtime
             - name: SIGNAL_API_URL
               value: http://signal-api.integrations.svc.cluster.local:8080
             - name: SIGNAL_ACCOUNT

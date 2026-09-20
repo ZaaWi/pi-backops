@@ -102,19 +102,21 @@ Python service (stdlib only) that:
 | key                | meaning                                                           | default                     |
 |--------------------|-------------------------------------------------------------------|-----------------------------|
 | `mode`             | `single` one-shot turn or `multi` persistent conversation         | `single`                    |
-| `backend`          | `ollama` (local Qwen) or the optional `opencode` agent server      | `ollama`                    |
-| `gateway-model`    | gateway model alias pinned on newly created OpenCode sessions      | *(OpenCode server default)* |
+| `backend`          | `opencode` governed gateway route or explicit local `ollama`        | `opencode`                  |
+| `gateway-model`    | gateway model alias pinned on newly created OpenCode sessions      | `hybrid-general`            |
 | `self-talk`        | answer `syncMessage` echoes destined back to this account         | `false`                     |
 | `system-prompt`    | system prompt for the model                                       | concise homelab assistant   |
 | `max-context`      | max conversational turns kept for `multi` mode (integer, >= 1)    | `8`                         |
 | `idle-nap-seconds` | slumber delay when legacy Ollama replica scaling is enabled (>=30) | `300`                       |
 | `audit-content`    | retain raw Signal text/replies in Redis audit events              | `false`                     |
-| `allowed-numbers`  | comma/newline separated whitelist of senders                      | *(empty - no one answered)* |
 
 The `signal-bot` service account may read this ConfigMap in its own namespace;
-the Agent UI patches it (see below). Messages from any number not in
-`allowed-numbers` (merged with the optional `ALLOWED_NUMBERS` environment
-variable) are dropped.
+LabOps validates and patches its catalogued fields. Messages from any number
+not in the write-only `allowed-numbers` entry of the `signal-bot-runtime`
+Secret are dropped. The bot refreshes that Secret alongside the ConfigMap, so
+both behavior and access changes take effect within about 10 seconds without a
+restart. The legacy ConfigMap `allowed-numbers` field is still merged during
+transition but is not exposed by LabOps.
 Numbers are canonicalized to E.164 form, so `+1 (555) 000-0001` and
 `+15550000001` match the same sender. Invalid entries and annotated text are
 ignored rather than partially matched.
@@ -160,9 +162,10 @@ to chat users.
 The `integrations-runtime` Secret supplies the Redis credentials for the event
 audit stream. Egress is restricted to signal-api, the opencode server, the
 ollama pod, Redis, the IoT API, cluster DNS and the Kubernetes API server.
-The optional OpenCode backend reads `opencode-password` from the separately
-managed `signal-bot-runtime` Secret; the repository intentionally does not
-contain or replace that credential.
+The OpenCode backend reads `opencode-password` from the separately managed
+`signal-bot-runtime` Secret; the repository intentionally does not contain or
+replace that credential. LabOps only has field-scoped workflows for values it
+owns, including the masked Signal allowlist; it never returns Secret values.
 
 Test the health endpoint:
 

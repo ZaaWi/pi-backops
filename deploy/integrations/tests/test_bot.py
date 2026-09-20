@@ -16,7 +16,8 @@ class RuntimeConfigTests(unittest.TestCase):
     def test_defaults_when_configmap_is_empty(self):
         config = bot.load_runtime_config({})
         self.assertEqual(config["mode"], "single")
-        self.assertEqual(config["backend"], "ollama")
+        self.assertEqual(config["backend"], "opencode")
+        self.assertEqual(config["gateway-model"], "hybrid-general")
         self.assertIn("system-prompt", config)
         self.assertEqual(config["max-context"], 8)
         self.assertEqual(config["idle-nap-seconds"], 300)
@@ -35,7 +36,7 @@ class RuntimeConfigTests(unittest.TestCase):
             {"mode": "warp", "backend": "quantum", "max-context": "-3", "idle-nap-seconds": "1"}
         )
         self.assertEqual(config["mode"], "single")
-        self.assertEqual(config["backend"], "ollama")
+        self.assertEqual(config["backend"], "opencode")
         self.assertEqual(config["max-context"], 1)
         self.assertEqual(config["idle-nap-seconds"], 30)
 
@@ -61,6 +62,44 @@ class RuntimeConfigTests(unittest.TestCase):
     def test_privacy_setting_normalises_to_bool(self):
         self.assertTrue(bot.load_runtime_config({"audit-content": "yes"})["audit-content"])
         self.assertFalse(bot.load_runtime_config({"audit-content": "no"})["audit-content"])
+
+    def test_refresh_reads_allowlist_from_secret_without_restart(self):
+        runtime = bot.RuntimeConfig(bot.Settings(signal_account="+15550000001"))
+        runtime._token = "test-token"
+
+        def fake_request(_token, _context, _method, path, **_kwargs):
+            if path.endswith("/configmaps/signal-bot-config"):
+                return {"data": {"backend": "opencode"}}
+            if path.endswith("/secrets/signal-bot-runtime"):
+                encoded = bot.base64.b64encode(b"+15550000002,+15550000003").decode()
+                return {"data": {"allowed-numbers": encoded}}
+            raise AssertionError(path)
+
+        with mock.patch.object(bot.os.path, "exists", return_value=True), mock.patch.object(
+            bot, "k8s_request", side_effect=fake_request
+        ):
+            runtime.refresh()
+
+        self.assertEqual(runtime.config["allowed"], ["+15550000002", "+15550000003"])
+        self.assertEqual(runtime.revision, 1)
+
+    def test_refresh_retains_last_allowlist_on_transient_secret_error(self):
+        runtime = bot.RuntimeConfig(
+            bot.Settings(signal_account="+15550000001", allowed_numbers_extra="+15550000002")
+        )
+        runtime._token = "test-token"
+
+        def fake_request(_token, _context, _method, path, **_kwargs):
+            if "/configmaps/" in path:
+                return {"data": {}}
+            raise bot.urllib.error.URLError("temporary failure")
+
+        with mock.patch.object(bot.os.path, "exists", return_value=True), mock.patch.object(
+            bot, "k8s_request", side_effect=fake_request
+        ):
+            runtime.refresh()
+
+        self.assertEqual(runtime.config["allowed"], ["+15550000002"])
 
 
 class EnvelopeTests(unittest.TestCase):
@@ -734,8 +773,8 @@ class SettingsTests(unittest.TestCase):
 
 
 class OpenCodeGatewayModelTests(unittest.TestCase):
-    def test_gateway_model_defaults_to_empty(self):
-        self.assertEqual(bot.load_runtime_config({})["gateway-model"], "")
+    def test_gateway_model_defaults_to_governed_alias(self):
+        self.assertEqual(bot.load_runtime_config({})["gateway-model"], "hybrid-general")
 
     def test_gateway_model_override_flows_through_config(self):
         config = bot.load_runtime_config({"gateway-model": "hybrid-general"})

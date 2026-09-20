@@ -92,6 +92,7 @@ class Settings:
     port: int = 9000
     bot_namespace: str = "integrations"
     bot_configmap: str = "signal-bot-config"
+    bot_secret: str = "signal-bot-runtime"
     signal_api_url: str = "http://signal-api.integrations.svc.cluster.local:8080"
     signal_account: str = ""
     allowed_numbers_extra: str = ""
@@ -125,6 +126,7 @@ class Settings:
             port=int(os.environ.get("PORT", "9000")),
             bot_namespace=os.environ.get("BOT_NAMESPACE", cls.bot_namespace),
             bot_configmap=os.environ.get("BOT_CONFIGMAP", cls.bot_configmap),
+            bot_secret=os.environ.get("BOT_SECRET", cls.bot_secret),
             signal_api_url=os.environ.get("SIGNAL_API_URL", cls.signal_api_url),
             signal_account=os.environ.get("SIGNAL_ACCOUNT", ""),
             allowed_numbers_extra=os.environ.get("ALLOWED_NUMBERS", ""),
@@ -175,8 +177,8 @@ class Settings:
     def validate(self) -> None:
         if not self.signal_account:
             raise ValueError("SIGNAL_ACCOUNT must be configured")
-        if not self.bot_namespace or not self.bot_configmap:
-            raise ValueError("BOT_NAMESPACE and BOT_CONFIGMAP must be configured")
+        if not self.bot_namespace or not self.bot_configmap or not self.bot_secret:
+            raise ValueError("BOT_NAMESPACE, BOT_CONFIGMAP and BOT_SECRET must be configured")
         if self.knowledge_report_limit > 10:
             raise ValueError("KNOWLEDGE_REPORT_LIMIT must not exceed 10")
         if self.message_queue_size > 256:
@@ -185,8 +187,8 @@ class Settings:
 
 CONFIG_DEFAULTS = {
     "mode": "single",
-    "backend": "ollama",
-    "gateway-model": "",
+    "backend": "opencode",
+    "gateway-model": "hybrid-general",
     "self-talk": "false",
     "system-prompt": (
         "You are a concise, helpful assistant running on the user's homelab "
@@ -925,6 +927,7 @@ class RuntimeConfig:
         self._revision = 0
         self._token: str | None = None
         self._context: ssl.SSLContext | None = None
+        self._allowed_secret = settings.allowed_numbers_extra
 
     @property
     def config(self) -> dict:
@@ -959,8 +962,21 @@ class RuntimeConfig:
         except (urllib.error.URLError, OSError, ValueError) as exc:
             LOG.warning("ConfigMap refresh failed: %s", exc)
             return
+
+        secret_path = (
+            f"/api/v1/namespaces/{self.settings.bot_namespace}"
+            f"/secrets/{self.settings.bot_secret}"
+        )
+        try:
+            secret = k8s_request(self._token, self._context, "GET", secret_path)
+            encoded = (secret.get("data") or {}).get("allowed-numbers", "")
+            self._allowed_secret = base64.b64decode(encoded, validate=True).decode() if encoded else ""
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as exc:
+            # Retain the last valid allowlist. A transient Kubernetes read must
+            # never accidentally revoke every sender or broaden access.
+            LOG.warning("Signal allowlist Secret refresh failed; retaining previous value: %s", exc)
         merged = load_runtime_config(payload.get("data") or {})
-        allowed_env = parse_allowed_numbers(self.settings.allowed_numbers_extra)
+        allowed_env = parse_allowed_numbers(self._allowed_secret)
         allowed_cm = parse_allowed_numbers(merged["allowed-numbers"])
         merged["allowed"] = list(dict.fromkeys([*allowed_env, *allowed_cm]))
         with self._lock:
@@ -2062,7 +2078,9 @@ class Bot:
             received_message = False
             try:
                 ws.connect(timeout=self.settings.http_timeout)
-                LOG.info("Connected to Signal receive WebSocket: %s", self.receive_url())
+                # The receive URL contains the account phone number. Keep
+                # operational logs useful without emitting that identifier.
+                LOG.info("Connected to Signal receive WebSocket")
                 self._ws_connected.set()
                 while True:
                     raw = ws.read_message(timeout=25)
@@ -2186,7 +2204,7 @@ def main() -> None:
     threading.Thread(target=bot.run_napper, name="model-napper", daemon=True).start()
 
     httpd = ThreadingHTTPServer(("0.0.0.0", settings.port), HealthHandler)
-    LOG.info("signal-bot listening on :%d for account %s", settings.port, settings.signal_account)
+    LOG.info("signal-bot listening on :%d (account configured)", settings.port)
     httpd.serve_forever()
 
 
