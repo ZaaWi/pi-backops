@@ -1,0 +1,154 @@
+// Types matching the Go API surface.
+
+export interface Overview {
+  generatedAt: string;
+  readOnly: boolean;
+  nodes: NodeSummary[];
+  workloads: WorkloadSummary[];
+  services: ServiceSummary[];
+  automations: AutomationSummary[];
+  runtime: RuntimeSummary[];
+  warnings: WarningSummary[];
+}
+
+export interface NodeSummary {
+  name: string;
+  ready: boolean;
+  version: string;
+  arch: string;
+  os: string;
+  capacity: Record<string, string>;
+}
+
+export interface WorkloadSummary {
+  namespace: string;
+  name: string;
+  desired: number;
+  ready: number;
+  available: number;
+  updated: number;
+  images: string[];
+}
+
+export interface ServiceSummary {
+  namespace: string;
+  name: string;
+  type: string;
+  clusterIP: string;
+  ports: number[];
+}
+
+export interface AutomationSummary {
+  namespace: string;
+  name: string;
+  schedule: string;
+  suspended: boolean;
+  active: number;
+  lastScheduleTime?: string;
+}
+
+export interface RuntimeSummary {
+  namespace: string;
+  name: string;
+  resourceVersion: string;
+  fields: string[];
+}
+
+export interface WarningSummary {
+  namespace: string;
+  message: string;
+}
+
+// Control panel types.
+
+export interface ControlCatalog {
+  readOnly: boolean;
+  mutations: boolean;
+  actor: string;
+  scopes: ScopeView[];
+}
+
+export interface ScopeView {
+  name: string;
+  title: string;
+  help: string;
+  section?: 'signal' | 'gateway';
+  applyMode?: 'hot-reload' | 'rolling-restart';
+  aliasSchema?: boolean;
+  masked: boolean;
+  secret?: SecretRef;
+  configMap?: ConfigMapRef;
+  fields: FieldView[];
+}
+
+export interface FieldView {
+  name: string;
+  label: string;
+  help?: string;
+  type: 'enum' | 'text' | 'longtext' | 'number' | 'bool';
+  options?: string[];
+  unit?: string;
+  class?: string;
+  default?: any;
+  required?: boolean;
+  min?: number;
+  max?: number;
+}
+
+export interface SecretRef {
+  namespace: string;
+  name: string;
+  key: string;
+}
+
+export interface ConfigMapRef {
+  namespace: string;
+  name: string;
+}
+
+export interface ScopeState {
+  scope: string;
+  masked: boolean;
+  secret?: SecretRef;
+  readOnly: boolean;
+  version: number;
+  source: string;
+  doc?: Record<string, any> & { aliases?: Record<string, AliasDescriptor>; router_budget_daily_usd?: number };
+  set?: boolean;
+  checksum?: string;
+  last4?: string;
+  note?: string;
+}
+
+export interface AliasDescriptor {
+  direction: 'local' | 'cloud' | 'off';
+  provider: 'ollama' | 'openrouter' | 'nvidia';
+  model: string;
+  data_class: 'A' | 'B' | 'C';
+  fallback: { enabled: boolean; provider?: string; model?: string };
+  budget_daily_usd: number;
+}
+
+export interface ControlResult {
+  scope: string;
+  version?: number;
+  applied: boolean;
+  auditRows: number;
+  rollback?: boolean;
+  message?: string;
+}
+
+export interface AuditRow {
+  id: number;
+  ts: string;
+  actor: string;
+  scope: string;
+  field: string;
+  before: string;
+  after: string;
+  reason: string;
+}
+
+export interface AuditResponse {
+  items: AuditRow[];
+}

@@ -28,10 +28,13 @@ const (
 	serviceAccountCA    = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 	kubernetesURL       = "https://kubernetes.default.svc"
 	cacheTTL            = 5 * time.Second
+	// uiVersion is reported as X-LabOps-Build on every response so a browser
+	// can never silently pin an old UI shell (no-cache forces revalidation).
+	uiVersion = "2026-09-20-signal1"
 )
 
-//go:embed index.html
-var indexHTML embed.FS
+//go:embed ui/dist/index.html ui/dist/assets/*
+var staticFiles embed.FS
 
 var overviewNamespaces = []string{"llms", "gateway", "integrations", "iot", "agent-ui", "opencode"}
 
@@ -247,10 +250,30 @@ type overview struct {
 }
 
 type server struct {
-	api     kubeReader
-	mu      sync.Mutex
-	cached  overview
-	cacheAt time.Time
+	api       kubeReader
+	writer    kubeWriter
+	st        *store
+	reg       *registry
+	mutations bool
+	mu        sync.Mutex
+	cached    overview
+	cacheAt   time.Time
+}
+
+func (s *server) operator() string {
+	return env("LABOPS_OPERATOR", "operator")
+}
+
+func initControl(api kubeReader) (*server, error) {
+	kube, ok := api.(*kubeClient)
+	server := &server{api: api, st: newStore(), reg: newRegistry()}
+	if ok {
+		// Reads remain available in read-only mode; every mutation is still
+		// rejected by writeScope unless the explicit feature flag is enabled.
+		server.writer = kube
+		server.mutations = envBool("LABOPS_MUTATIONS")
+	}
+	return server, nil
 }
 
 func (s *server) collect(ctx context.Context) overview {
@@ -262,7 +285,10 @@ func (s *server) collect(ctx context.Context) overview {
 	}
 	s.mu.Unlock()
 
-	o := overview{GeneratedAt: time.Now().UTC(), ReadOnly: true}
+	o := overview{GeneratedAt: time.Now().UTC(), ReadOnly: !s.mutations,
+		Nodes: []nodeSummary{}, Workloads: []workloadSummary{},
+		Services: []serviceSummary{}, Automations: []automationSummary{},
+		Runtime: []runtimeSummary{}, Warnings: []warningSummary{}}
 	var nodes nodeList
 	if err := s.api.Get(ctx, "/api/v1/nodes", &nodes); err != nil {
 		o.Warnings = append(o.Warnings, warningSummary{Namespace: "cluster", Message: "nodes: " + safeError(err)})
@@ -371,7 +397,7 @@ func safeError(err error) string {
 func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, `{"status":"ok","read_only":true}`)
+	_, _ = fmt.Fprintf(w, `{"status":"ok","read_only":%t,"mutations":%t}`, !s.mutations, s.mutations)
 }
 
 func (s *server) overview(w http.ResponseWriter, r *http.Request) {
@@ -390,20 +416,50 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/healthz", s.healthz)
 	mux.HandleFunc("/readyz", s.healthz)
 	mux.HandleFunc("/api/overview", s.overview)
+	mux.HandleFunc("/api/control", s.controlCatalogHandler)
+	mux.HandleFunc("/api/control/audit", s.controlAuditHandler)
+	mux.HandleFunc("/api/control/{scope}", s.controlScopeHandler)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" || r.Method != http.MethodGet {
+		hostPath := strings.TrimPrefix(r.URL.Path, "/")
+		if hostPath == "" {
+			hostPath = "index.html"
+		}
+		if hostPath != "index.html" && !strings.HasPrefix(hostPath, "assets/") {
 			writeJSONError(w, http.StatusNotFound, "not found")
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		data, err := indexHTML.ReadFile("index.html")
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "embedded UI unavailable")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeJSONError(w, http.StatusNotFound, "not found")
 			return
+		}
+		data, err := staticFiles.ReadFile("ui/dist/" + hostPath)
+		if err != nil {
+			writeJSONError(w, http.StatusNotFound, "not found")
+			return
+		}
+		switch {
+		case strings.HasSuffix(hostPath, ".js"):
+			w.Header().Set("Content-Type", "application/javascript")
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		case strings.HasSuffix(hostPath, ".css"):
+			w.Header().Set("Content-Type", "text/css")
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			// The shell must never be pinned stale: hashed assets force a new
+			// bundle on every deploy, and no-cache lets revalidation pick it up.
+			w.Header().Set("Cache-Control", "no-cache")
 		}
 		_, _ = w.Write(data)
 	})
-	return http.MaxBytesHandler(mux, 1<<20)
+	return withBuildHeader(http.MaxBytesHandler(mux, 1<<20))
+}
+
+func withBuildHeader(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-LabOps-Build", uiVersion)
+		next.ServeHTTP(w, r)
+	})
 }
 
 func writeJSONError(w http.ResponseWriter, status int, message string) {
@@ -421,17 +477,45 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := &server{api: api}
+	s, err := initControl(api)
+	if err != nil {
+		log.Fatal(err)
+	}
+	mode := "read-only"
+	if s.mutations {
+		mode = "operator (mutations enabled)"
+	}
 	httpServer := &http.Server{
 		Addr:              ":" + port,
 		Handler:           s.handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      15 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		// A governed credential rotation can include a Kubernetes rollout and
+		// verification. Keep the connection alive long enough to return its
+		// actual result instead of a misleading client-side timeout.
+		WriteTimeout: 3 * time.Minute,
+		IdleTimeout:  60 * time.Second,
 	}
-	log.Printf("LabOps read-only control plane listening on :%s", port)
+	log.Printf("LabOps control plane listening on :%s (%s)", port, mode)
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
+	}
+}
+
+// env returns the environment variable value or the default.
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// envBool reads a boolean feature flag: "1", "true", "yes" enable it.
+func envBool(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
 	}
 }

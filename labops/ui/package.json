@@ -1,0 +1,19 @@
+{
+  "name": "labops-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "preact": "^10.25.4",
+    "@preact/signals": "^1.3.2"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.9.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

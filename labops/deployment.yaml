@@ -35,11 +35,19 @@ spec:
         - name: labops
           # This image is loaded into the-bear's K3s containerd by tag until a
           # registry workflow is selected. Never pulls from the network.
-          image: docker.io/mhmdzawi/labops:20260916-ui1
+          image: docker.io/mhmdzawi/labops:20260920-signal1
           imagePullPolicy: Never
           ports:
             - name: http
               containerPort: 8080
+          env:
+            - name: LABOPS_MUTATIONS
+              value: "1"
+            - name: PORT
+              value: "8080"
+          envFrom:
+            - secretRef:
+                name: labops-db-credentials
           readinessProbe:
             httpGet:
               path: /readyz

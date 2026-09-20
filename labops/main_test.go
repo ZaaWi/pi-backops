@@ -2,15 +2,38 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
 
 type fakeReader struct{}
+
+type emptyReader struct{}
+
+func (emptyReader) Get(_ context.Context, _ string, _ any) error { return nil }
+
+func TestOverviewCollectionsAreAlwaysArrays(t *testing.T) {
+	for _, reader := range []kubeReader{emptyReader{}, fakeReader{}} {
+		s := &server{api: reader}
+		rec := httptest.NewRecorder()
+		s.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{"nodes", "workloads", "services", "automations", "runtime", "warnings"} {
+			if _, ok := body[field].([]any); !ok {
+				t.Errorf("%s must be an array, got %T", field, body[field])
+			}
+		}
+	}
+}
 
 func (fakeReader) Get(_ context.Context, path string, out any) error {
 	return errors.New("not configured: " + path)
@@ -39,25 +62,123 @@ func TestMutationsAreNotExposed(t *testing.T) {
 }
 
 func TestEmbeddedUIExposesSafeOperatorSurface(t *testing.T) {
-	page, err := indexHTML.ReadFile("index.html")
+	entry, err := staticFiles.ReadFile("ui/dist/index.html")
 	if err != nil {
-		t.Fatalf("read embedded UI: %v", err)
+		t.Fatalf("read embedded UI shell: %v", err)
 	}
-	content := string(page)
+	content := string(entry)
+	for _, marker := range []string{
+		`<div id="app"></div>`,
+		`src="/assets/`,
+	} {
+		if !strings.Contains(content, marker) {
+			t.Errorf("embedded UI shell is missing marker %q", marker)
+		}
+	}
+
+	var bundle string
+	entries, err := staticFiles.ReadDir("ui/dist/assets")
+	if err != nil {
+		t.Fatalf("read embedded UI assets: %v", err)
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".js") {
+			continue
+		}
+		data, err := staticFiles.ReadFile("ui/dist/assets/" + e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		bundle += string(data)
+	}
 	for _, marker := range []string{
 		"Cluster at a glance",
 		"Read-only mode",
-		"id=\"searchInput\"",
-		"id=\"refreshButton\"",
+		"Operator mode",
+		"searchInput",
+		"refreshButton",
 		"/api/overview",
-		"No Secret access",
+		"/api/control",
+		"masked reads only",
+		"A change reason is always required.",
 	} {
-		if !strings.Contains(content, marker) {
-			t.Errorf("embedded UI is missing marker %q", marker)
+		if !strings.Contains(bundle, marker) {
+			t.Errorf("embedded UI bundle is missing marker %q", marker)
 		}
 	}
-	if strings.Contains(content, "method=\"post\"") || strings.Contains(content, "method=\"put\"") {
+	if strings.Contains(content, "method=\"post\"") || strings.Contains(content, "method=\"put\"") || strings.Contains(bundle, "method=\"post\"") || strings.Contains(bundle, "<form") {
 		t.Error("embedded UI must not advertise mutating forms")
+	}
+}
+
+func TestInnerServerServesEmbeddedSPAAndAssets(t *testing.T) {
+	s := &server{api: fakeReader{}}
+	h := s.handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("GET / content-type = %q, want text/html", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("GET / cache-control = %q, want no-cache (avoid stale UI shells)", cc)
+	}
+	if build := rec.Header().Get("X-LabOps-Build"); build == "" {
+		t.Error("GET / missing X-LabOps-Build header")
+	}
+	shell := rec.Body.String()
+	for _, marker := range []string{`<div id="app"></div>`, `src="/assets/`} {
+		if !strings.Contains(shell, marker) {
+			t.Errorf("served shell missing %q", marker)
+		}
+	}
+
+	type asset struct{ href string }
+	var assets []asset
+	re := regexp.MustCompile(`(?:src|href)="(/assets/[^"]+)"`)
+	for _, m := range re.FindAllStringSubmatch(shell, -1) {
+		assets = append(assets, asset{href: m[1]})
+	}
+	if len(assets) == 0 {
+		t.Fatal("served shell references no assets")
+	}
+	for _, a := range assets {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, a.href, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200", a.href, rec.Code)
+		}
+		if len(rec.Body.Bytes()) == 0 {
+			t.Errorf("GET %s served empty body", a.href)
+		}
+		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+			t.Errorf("GET %s cache-control = %q, want immutable", a.href, cc)
+		}
+		if rec.Header().Get("X-LabOps-Build") == "" {
+			t.Errorf("GET %s missing X-LabOps-Build header", a.href)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("POST / = %d, want 404 (UI shell must not accept mutations)", rec.Code)
+	}
+}
+
+func TestEmbeddedUIHasHashedAssetsOnly(t *testing.T) {
+	entry, err := staticFiles.ReadFile("ui/dist/index.html")
+	if err != nil {
+		t.Fatalf("read embedded UI shell: %v", err)
+	}
+	content := string(entry)
+	for _, token := range []string{`/src/main.tsx`, `/assets/index.css`} {
+		if strings.Contains(content, token) {
+			t.Errorf("embedded UI shell must not reference dev-time asset %q", token)
+		}
 	}
 }
 
@@ -72,5 +193,16 @@ func TestHealthResponseHasNoBodyLeak(t *testing.T) {
 	}
 	if strings.Contains(string(body), "token") || strings.Contains(string(body), "secret") {
 		t.Fatalf("health response contains sensitive marker: %q", body)
+	}
+}
+
+func TestWriteJSONNeverSilentlyDropsEncodeError(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeJSON(rec, 200, map[string]any{"val": json.RawMessage("")})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("writeJSON with empty RawMessage should 500, got %d (likely empty 200 body)", rec.Code)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "encoding error") {
+		t.Fatalf("writeJSON error body = %q, want encoding error", body)
 	}
 }

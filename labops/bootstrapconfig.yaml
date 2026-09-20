@@ -1,0 +1,37 @@
+# Gateway policy. Two layers, per GOVERNANCE-POLICY-2026-09-16.md:
+#
+#   - Git bootstrap (this file): the reviewed, versioned starting point.
+#     Local-only aliases. A fresh apply with an empty runtime store must yield
+#     a working local-only gateway.
+#   - Runtime store: LabOps keeps desired aliases/budgets/keys in gateway_config
+#     (appdb) and renders this config file (bootstrap + runtime overrides) into
+#     the litellm-config ConfigMap, then restarts the proxy. The rendered
+#     ConfigMap -- not LiteLLM's own database -- carries the runtime state.
+
+model_list:
+  - model_name: local-private
+    litellm_params:
+      model: ollama/qwen2.5-coder:1.5b
+      api_base: http://ollama.llms.svc.cluster.local:11434
+      timeout: 300
+      stream_timeout: 300
+  - model_name: local-fast
+    litellm_params:
+      model: ollama/qwen2.5-coder:1.5b
+      api_base: http://ollama.llms.svc.cluster.local:11434
+      timeout: 300
+      stream_timeout: 300
+
+litellm_settings:
+  drop_params: true
+  set_verbose: false
+
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 0
+  request_timeout: 300
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  disable_spend_logs: true
+  disable_master_key_return: true
