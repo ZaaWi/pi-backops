@@ -202,6 +202,8 @@ CONFIG_DEFAULTS = {
     "allowed": [],
 }
 
+ALLOWED_SENDERS_SECRET_KEY = "allowed-senders.json"
+
 
 def load_runtime_config(data: dict[str, str]) -> dict:
     """Merge ConfigMap data over the built-in defaults and normalise values."""
@@ -252,6 +254,33 @@ def parse_allowed_numbers(raw: str) -> Iterator[str]:
         number = normalize_phone_number(chunk)
         if number:
             yield number
+
+
+def parse_allowed_senders_document(raw: str) -> list[str]:
+    """Return enabled E.164 senders from the versioned Secret document.
+
+    LabOps stores labels and stable row identifiers next to each number so the
+    UI can manage entries individually.  The bot deliberately consumes only
+    ``number`` and ``enabled``; malformed rows fail closed instead of widening
+    access.  The legacy CSV key remains readable during the migration.
+    """
+
+    if not str(raw or "").strip():
+        return []
+    decoded = json.loads(raw)
+    if not isinstance(decoded, dict) or decoded.get("version") != 1:
+        raise ValueError("unsupported allowed senders document")
+    rows = decoded.get("senders")
+    if not isinstance(rows, list):
+        raise ValueError("allowed senders must be a list")
+    numbers: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("enabled", True) is not True:
+            continue
+        number = normalize_phone_number(row.get("number"))
+        if number:
+            numbers.append(number)
+    return list(dict.fromkeys(numbers))
 
 
 # --------------------------------------------------------------------------- #
@@ -928,6 +957,8 @@ class RuntimeConfig:
         self._token: str | None = None
         self._context: ssl.SSLContext | None = None
         self._allowed_secret = settings.allowed_numbers_extra
+        self._allowed_document = ""
+        self._signal_account = settings.signal_account
 
     @property
     def config(self) -> dict:
@@ -938,6 +969,13 @@ class RuntimeConfig:
     def revision(self) -> int:
         with self._lock:
             return self._revision
+
+    @property
+    def signal_account(self) -> str:
+        """The active Signal identity, refreshed atomically from the Secret."""
+
+        with self._lock:
+            return self._signal_account
 
     def refresh(self) -> None:
         """Fetch the ConfigMap from the Kubernetes API and merge it in."""
@@ -969,19 +1007,47 @@ class RuntimeConfig:
         )
         try:
             secret = k8s_request(self._token, self._context, "GET", secret_path)
-            encoded = (secret.get("data") or {}).get("allowed-numbers", "")
-            self._allowed_secret = base64.b64decode(encoded, validate=True).decode() if encoded else ""
+            secret_data = secret.get("data") or {}
+            encoded = secret_data.get("allowed-numbers", "")
+            allowed_secret = base64.b64decode(encoded, validate=True).decode() if encoded else ""
+            document_encoded = secret_data.get(ALLOWED_SENDERS_SECRET_KEY, "")
+            allowed_document = (
+                base64.b64decode(document_encoded, validate=True).decode()
+                if document_encoded
+                else ""
+            )
+            # Parse before publishing either value. A truncated Secret update
+            # must retain the last known-good access policy.
+            document_numbers = parse_allowed_senders_document(allowed_document)
+            account_encoded = secret_data.get("signal-account", "")
+            account_raw = (
+                base64.b64decode(account_encoded, validate=True).decode().strip()
+                if account_encoded
+                else ""
+            )
+            account = normalize_phone_number(account_raw)
+            if account_raw and account is None:
+                raise ValueError("signal-account is not a valid E.164 number")
+            self._allowed_secret = allowed_secret
+            self._allowed_document = allowed_document
         except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as exc:
             # Retain the last valid allowlist. A transient Kubernetes read must
             # never accidentally revoke every sender or broaden access.
             LOG.warning("Signal allowlist Secret refresh failed; retaining previous value: %s", exc)
+            document_numbers = parse_allowed_senders_document(self._allowed_document)
+            account = self.signal_account
         merged = load_runtime_config(payload.get("data") or {})
         allowed_env = parse_allowed_numbers(self._allowed_secret)
         allowed_cm = parse_allowed_numbers(merged["allowed-numbers"])
-        merged["allowed"] = list(dict.fromkeys([*allowed_env, *allowed_cm]))
+        merged["allowed"] = list(
+            dict.fromkeys([*document_numbers, *allowed_env, *allowed_cm])
+        )
         with self._lock:
-            if merged != self._config:
+            changed = merged != self._config or (account and account != self._signal_account)
+            if changed:
                 self._config = merged
+                if account:
+                    self._signal_account = account
                 self._revision += 1
                 LOG.info("Runtime configuration updated (revision=%d)", self._revision)
 
@@ -1004,7 +1070,11 @@ def chunk_text(text: str, size: int = MAX_REPLY_CHARS) -> list[str]:
 
 
 def signal_send(
-    settings: Settings, recipient: str, text: str, timeout: int = 30
+    settings: Settings,
+    recipient: str,
+    text: str,
+    timeout: int = 30,
+    account: str | None = None,
 ) -> list[int]:
     """Send a text message over the Signal REST API, chunked if too long.
 
@@ -1013,11 +1083,14 @@ def signal_send(
     """
 
     timestamps: list[int] = []
+    sender = account or settings.signal_account
+    if not sender:
+        raise RuntimeError("signal send failed: no active Signal account")
     if not text:
         return timestamps
     for chunk in chunk_text(text):
         body = json.dumps(
-            {"message": chunk, "number": settings.signal_account, "recipients": [recipient]}
+            {"message": chunk, "number": sender, "recipients": [recipient]}
         ).encode()
         request = urllib.request.Request(
             settings.signal_api_url + "/v2/send",
@@ -1869,7 +1942,10 @@ class Bot:
             base = "wss://" + base[len("https://") :]
         elif base.startswith("http://"):
             base = "ws://" + base[len("http://") :]
-        return f"{base}/v1/receive/{self.settings.signal_account}"
+        account = self.runtime.signal_account
+        if not account:
+            raise ValueError("no active Signal account")
+        return f"{base}/v1/receive/{account}"
 
     @staticmethod
     def _sender_id(source: str) -> str:
@@ -1914,7 +1990,8 @@ class Bot:
         )
 
     def process_envelope(self, raw: str) -> None:
-        event = parse_envelope(raw, self.settings.signal_account)
+        account = self.runtime.signal_account
+        event = parse_envelope(raw, account)
         if event is None:
             LOG.warning("Unparseable Signal message dropped")
             return
@@ -2014,7 +2091,9 @@ class Bot:
                         f"Reference: {request_id}"
                     )
             try:
-                timestamps = signal_send(self.settings, event["source"], reply)
+                timestamps = signal_send(
+                    self.settings, event["source"], reply, account=account
+                )
                 self._record_outbound(timestamps)
                 self.metrics.increment("signal_messages_answered_total")
             except RuntimeError as exc:
@@ -2074,6 +2153,7 @@ class Bot:
     def run_receiver(self) -> None:
         reconnect_delay = 1
         while True:
+            account = self.runtime.signal_account
             ws = WebSocket(self.receive_url(), self.ws_headers())
             received_message = False
             try:
@@ -2087,6 +2167,9 @@ class Bot:
                     received_message = True
                     reconnect_delay = 1
                     self.enqueue_envelope(raw)
+                    if self.runtime.signal_account != account:
+                        LOG.info("Signal account changed; reconnecting receive transport")
+                        break
             except WebSocketClosed as exc:
                 LOG.info("Receive WebSocket closed: %s", exc)
             except (OSError, ValueError) as exc:
@@ -2168,6 +2251,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                     "backend": config["backend"],
                     "self-talk": bool(config.get("self-talk", False)),
                     "allowed": len(config["allowed"]),
+                    "account_set": bool(self.bot.runtime.signal_account),
                     "configmap": self.bot.settings.bot_configmap,
                     "queue_depth": self.bot._message_queue.qsize(),
                     "queue_capacity": self.bot.settings.message_queue_size,

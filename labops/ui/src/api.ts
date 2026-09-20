@@ -4,6 +4,9 @@ import type {
   ControlResult,
   Overview,
   ScopeState,
+  SignalAccountsResponse,
+  SignalSendersResponse,
+  ProviderStatus,
 } from './types';
 
 export class ApiError extends Error {
@@ -37,6 +40,20 @@ async function putJSON<T>(url: string, body: Record<string, unknown>): Promise<T
   return response.json() as Promise<T>;
 }
 
+async function mutateJSON<T>(method: 'POST' | 'PUT' | 'DELETE', url: string, body: Record<string, unknown>): Promise<T> {
+  const response = await fetch(url, {
+    method,
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new ApiError(response.status, (data && (data.error || data.message)) || `HTTP ${response.status}`);
+  }
+  return response.json() as Promise<T>;
+}
+
 export const api = {
   overview: () => getJSON<Overview>('/api/overview'),
   control: () => getJSON<ControlCatalog>('/api/control'),
@@ -44,4 +61,11 @@ export const api = {
   audit: () => getJSON<AuditResponse>('/api/control/audit'),
   put: (name: string, body: Record<string, unknown>) =>
     putJSON<ControlResult>(`/api/control/${encodeURIComponent(name)}`, body),
+  signalSenders: () => getJSON<SignalSendersResponse>('/api/signal/senders'),
+  addSignalSender: (body: Record<string, unknown>) => mutateJSON<Record<string, unknown>>('POST', '/api/signal/senders', body),
+  updateSignalSender: (id: string, body: Record<string, unknown>) => mutateJSON<Record<string, unknown>>('PUT', `/api/signal/senders/${encodeURIComponent(id)}`, body),
+  removeSignalSender: (id: string, reason: string) => mutateJSON<Record<string, unknown>>('DELETE', `/api/signal/senders/${encodeURIComponent(id)}`, { reason }),
+  signalAccounts: () => getJSON<SignalAccountsResponse>('/api/signal/account'),
+  activateSignalAccount: (accountId: string, reason: string) => mutateJSON<Record<string, unknown>>('PUT', '/api/signal/account/activate', { accountId, reason }),
+  openRouterStatus: () => getJSON<ProviderStatus>('/api/providers/openrouter'),
 };

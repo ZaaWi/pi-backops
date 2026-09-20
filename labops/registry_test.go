@@ -235,11 +235,11 @@ func TestFlattenDocValuesAreCanonical(t *testing.T) {
 func TestRegistryOrderAndUniqueness(t *testing.T) {
 	r := newRegistry()
 	list := r.list()
-	if len(list) != 5 {
-		t.Fatalf("catalog should have 5 scopes, got %d", len(list))
+	if len(list) != 4 {
+		t.Fatalf("catalog should have 4 scopes, got %d", len(list))
 	}
-	if list[0].Name != "signal-bot" || list[2].Name != "litellm" || list[4].Name != "keys.nvidia" {
-		t.Errorf("unexpected scope order: %v", []string{list[0].Name, list[1].Name, list[2].Name, list[3].Name, list[4].Name})
+	if list[0].Name != "signal-bot" || list[1].Name != "litellm" || list[3].Name != "keys.nvidia" {
+		t.Errorf("unexpected scope order: %v", []string{list[0].Name, list[1].Name, list[2].Name, list[3].Name})
 	}
 	for _, d := range list {
 		if d.Name == "litellm" {

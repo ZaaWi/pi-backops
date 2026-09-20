@@ -14,6 +14,10 @@ RUN CGO_ENABLED=0 go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags="-s
 
 FROM scratch
 COPY --from=build /labops /labops
+# HTTPS provider validation needs the system trust store. A scratch image has
+# none, so copy the build stage's CA bundle without adding a shell or package
+# manager to the runtime image.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/labops"]

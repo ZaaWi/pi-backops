@@ -240,6 +240,10 @@ func (s *server) writeKey(w http.ResponseWriter, r *http.Request, d scopeDefinit
 		writeJSONError(w, http.StatusServiceUnavailable, "store or writer not configured")
 		return
 	}
+	if d.Name == "keys.openrouter" {
+		s.writeOpenRouterKey(w, r, d, value, actor, reason)
+		return
+	}
 	data, _, err := s.writer.GetSecret(r.Context(), d.Secret.Namespace, d.Secret.Name)
 	if err != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "secret read failed: "+safeError(err))
@@ -367,15 +371,19 @@ func (s *server) writeDocumentScope(w http.ResponseWriter, r *http.Request, d sc
 
 	if (len(beforePayload) > 0 || d.ConfigMap != nil) && len(entries) == 0 {
 		if d.Name == "litellm" {
-			if err := s.syncOpenCodeProvider(r.Context()); err != nil {
-				// The store is already current; a reconcile failure must not turn
-				// a no-op write into a rollback, but it is worth surfacing.
-				log.Printf("control[%s]: opencode reconcile on no-op write: %v", d.Name, err)
+			// A Git/bootstrap apply may have replaced the rendered ConfigMap
+			// while the runtime store remained correct. Reconcile desired state
+			// even on a document no-op; applyDocument is idempotent and skips a
+			// rollout when the rendered gateway config already matches.
+			if err := s.applyDocument(r.Context(), d, next); err != nil {
+				writeJSON(w, http.StatusBadGateway, controlResult{Scope: d.Name, Applied: false,
+					Message: "stored document is current, but live reconciliation failed: " + safeError(err)})
+				return
 			}
 		}
 		writeJSON(w, http.StatusOK, controlResult{
 			Scope: d.Name, Version: beforeVersion, Applied: true,
-			Message: "no change (document already current)"})
+			Message: "no document change; live desired state is reconciled"})
 		return
 	}
 
@@ -427,6 +435,9 @@ func (s *server) applyDocument(ctx context.Context, d scopeDefinition, doc map[s
 	current, _, err := s.writer.GetConfigMap(ctx, "gateway", "litellm-config")
 	if err != nil {
 		return fmt.Errorf("configmap read: %w", err)
+	}
+	if current["config.yaml"] == string(rendered) {
+		return s.syncOpenCodeProvider(ctx)
 	}
 	next := map[string]string{}
 	for k, v := range current {

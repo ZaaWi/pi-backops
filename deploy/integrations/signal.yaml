@@ -37,8 +37,11 @@ spec:
         kubernetes.io/hostname: vaio-server
       containers:
         - name: signal-api
-          image: bbernhard/signal-cli-rest-api:latest
-          imagePullPolicy: Always
+          # Pin the exact audited runtime. Account state lives on the retained
+          # PVC; image upgrades are deliberate and tested instead of silently
+          # arriving through the mutable `latest` tag.
+          image: bbernhard/signal-cli-rest-api@sha256:2399d449123cdad56c4d859277e3b9127e1a00c4d2ab4601c239882609286cf8
+          imagePullPolicy: IfNotPresent
           env:
             - name: MODE
               value: json-rpc

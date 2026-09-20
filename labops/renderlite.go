@@ -29,12 +29,17 @@ const (
 	ollamaBase        = "http://ollama.llms.svc.cluster.local:11434"
 	runtimeMarker     = "runtime-managed"
 	runtimeMarkerHead = "rendered by LabOps (runtime store)"
+	fallbackSuffix    = "--fallback"
 )
 
 // providerEnv maps a cloud lane provider to the Secret key holding its key.
 var providerEnv = map[string]string{
 	"openrouter": "OPENROUTER_API_KEY",
 	"nvidia":     "NVIDIA_NIM_API_KEY",
+}
+
+var providerCredential = map[string]string{
+	"openrouter": "openrouter-labops",
 }
 
 func renderGatewayConfig(bootstrap []byte, doc map[string]any) ([]byte, error) {
@@ -51,6 +56,7 @@ func renderGatewayConfig(bootstrap []byte, doc map[string]any) ([]byte, error) {
 	replaceRuntimeModels(ensureSequence(mapping, "model_list"), aliases)
 
 	active := activeAliases(aliases)
+	routerSettings := ensureMapping(mapping, "router_settings")
 	if len(active) > 0 {
 		names := make([]string, 0, len(active))
 		for name := range active {
@@ -65,11 +71,16 @@ func renderGatewayConfig(bootstrap []byte, doc map[string]any) ([]byte, error) {
 	} else {
 		deleteKey(mapping, "model_group_alias")
 	}
+	if fallbacks := routerFallbacks(active); len(fallbacks.Content) > 0 {
+		addOrReplaceNode(routerSettings, "fallbacks", fallbacks)
+	} else {
+		deleteKey(routerSettings, "fallbacks")
+	}
 
 	if budget := routerBudget(doc); budget > 0 {
-		setOrReplaceFloat(ensureMapping(mapping, "router_settings"), "max_budget", budget)
-	} else if rs, ok := keyNode(mapping, "router_settings"); ok && rs.Kind == yaml.MappingNode {
-		deleteKey(rs, "max_budget")
+		setOrReplaceFloat(routerSettings, "max_budget", budget)
+	} else {
+		deleteKey(routerSettings, "max_budget")
 	}
 
 	var out bytes.Buffer
@@ -141,6 +152,11 @@ func replaceRuntimeModels(modelList *yaml.Node, aliases map[string]any) {
 		entry := runtimeModelEntry(name, active[name])
 		entry.HeadComment = runtimeMarkerHead
 		modelList.Content = append(modelList.Content, entry)
+		if fb, ok := active[name]["fallback"].(map[string]any); ok && fb["enabled"] == true {
+			fallback := fallbackModelEntry(name+fallbackSuffix, fb)
+			fallback.HeadComment = runtimeMarkerHead
+			modelList.Content = append(modelList.Content, fallback)
+		}
 	}
 }
 
@@ -174,7 +190,9 @@ func runtimeModelEntry(name string, a map[string]any) *yaml.Node {
 		// stores the bare upstream slug (e.g. "nvidia/x:free" under
 		// provider "openrouter" must route as "openrouter/nvidia/x:free").
 		addString(params, "model", qualifyCloudModel(provider, model))
-		if envKey := providerEnv[provider]; envKey != "" {
+		if credential := providerCredential[provider]; credential != "" {
+			addString(params, "litellm_credential_name", credential)
+		} else if envKey := providerEnv[provider]; envKey != "" {
 			addString(params, "api_key", "os.environ/"+envKey)
 		}
 	}
@@ -184,28 +202,55 @@ func runtimeModelEntry(name string, a map[string]any) *yaml.Node {
 		addString(params, "max_budget", fmt.Sprintf("%v", f))
 	}
 	addNode(entry, "litellm_params", params)
-	if fb, ok := a["fallback"].(map[string]any); ok && fb["enabled"] == true {
-		addNode(entry, "fallbacks", fallbackList(fb))
-	}
 	return entry
 }
 
-func fallbackList(fb map[string]any) *yaml.Node {
-	seq := &yaml.Node{Kind: yaml.SequenceNode}
-	item := &yaml.Node{Kind: yaml.MappingNode}
-	addString(item, "model", qualifyCloudModel(str(fb["provider"], ""), str(fb["model"], "")))
+func fallbackModelEntry(name string, fb map[string]any) *yaml.Node {
+	entry := &yaml.Node{Kind: yaml.MappingNode}
+	addString(entry, "model_name", name)
+	params := &yaml.Node{Kind: yaml.MappingNode}
+	addString(params, "model", qualifyCloudModel(str(fb["provider"], ""), str(fb["model"], "")))
 	provider := str(fb["provider"], "")
 	switch provider {
 	case "ollama":
 		// The gateway pod is not an Ollama host; pin the canonical lane or the
 		// fallback would try localhost inside the proxy.
-		addString(item, "api_base", ollamaBase)
+		addString(params, "api_base", ollamaBase)
 	default:
-		if envKey := providerEnv[provider]; envKey != "" {
-			addString(item, "api_key", "os.environ/"+envKey)
+		if credential := providerCredential[provider]; credential != "" {
+			addString(params, "litellm_credential_name", credential)
+		} else if envKey := providerEnv[provider]; envKey != "" {
+			addString(params, "api_key", "os.environ/"+envKey)
 		}
 	}
-	seq.Content = append(seq.Content, item)
+	addString(params, "timeout", "300")
+	addString(params, "stream_timeout", "300")
+	addNode(entry, "litellm_params", params)
+	return entry
+}
+
+// LiteLLM fallbacks are router-level model-group mappings. Each configured
+// fallback therefore gets an internal model group and the public alias points
+// to it here. Keeping this out of litellm_params is critical: an entry-local
+// `fallbacks` key is ignored by the proxy.
+func routerFallbacks(active map[string]map[string]any) *yaml.Node {
+	seq := &yaml.Node{Kind: yaml.SequenceNode}
+	names := make([]string, 0, len(active))
+	for name := range active {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		fb, ok := active[name]["fallback"].(map[string]any)
+		if !ok || fb["enabled"] != true {
+			continue
+		}
+		item := &yaml.Node{Kind: yaml.MappingNode}
+		targets := &yaml.Node{Kind: yaml.SequenceNode}
+		targets.Content = append(targets.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name + fallbackSuffix})
+		addNode(item, name, targets)
+		seq.Content = append(seq.Content, item)
+	}
 	return seq
 }
 
@@ -264,6 +309,14 @@ func addOrReplaceMapping(mapping *yaml.Node, key string, values map[string]strin
 		vNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: values[k]}
 		node.Content = append(node.Content, kNode, vNode)
 	}
+}
+
+func addOrReplaceNode(mapping *yaml.Node, key string, node *yaml.Node) {
+	if existing, ok := keyNode(mapping, key); ok {
+		*existing = *node
+		return
+	}
+	addNode(mapping, key, node)
 }
 
 func setOrReplaceFloat(mapping *yaml.Node, key string, value float64) {
@@ -328,7 +381,7 @@ func gatewayModelNames(merged []byte) ([]string, error) {
 	}
 	seen := map[string]struct{}{}
 	for _, e := range cfg.ModelList {
-		if e.ModelName != "" {
+		if e.ModelName != "" && !strings.HasSuffix(e.ModelName, fallbackSuffix) {
 			seen[e.ModelName] = struct{}{}
 		}
 	}

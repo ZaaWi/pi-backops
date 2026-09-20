@@ -84,9 +84,6 @@ type registry struct {
 func newRegistry() *registry {
 	r := &registry{scopes: map[string]scopeDefinition{}}
 	r.add(signalBotScope())
-	r.add(keysScope("signal.allowed-numbers", "Allowed Signal numbers",
-		"Phone numbers permitted to use the bot. Stored write-only in integrations/signal-bot-runtime and picked up by the bot without a restart.",
-		SecretRef{Namespace: "integrations", Name: "signal-bot-runtime", Key: "allowed-numbers"}, "signal"))
 	r.add(litellmScope())
 	r.add(keysScope("keys.openrouter", "OpenRouter API key",
 		"Keystone route for class B/C cloud traffic. Stored masked in gateway/litellm-keys.",
@@ -155,7 +152,7 @@ func litellmScope() scopeDefinition {
 
 func keysScope(name, title, help string, ref SecretRef, section string) scopeDefinition {
 	applyMode := "hot-reload"
-	if ref.Namespace == "gateway" {
+	if ref.Namespace == "gateway" && name != "keys.openrouter" {
 		applyMode = "rolling-restart"
 	}
 	return scopeDefinition{

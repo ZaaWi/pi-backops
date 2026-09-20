@@ -152,3 +152,39 @@ export interface AuditRow {
 export interface AuditResponse {
   items: AuditRow[];
 }
+
+export interface SignalSender {
+  id: string;
+  label: string;
+  masked: string;
+  enabled: boolean;
+}
+
+export interface SignalSendersResponse {
+  items: SignalSender[];
+  readOnly: boolean;
+}
+
+export interface SignalAccount {
+  id: string;
+  masked: string;
+  active: boolean;
+}
+
+export interface SignalAccountsResponse {
+  items: SignalAccount[];
+  readOnly: boolean;
+}
+
+export interface ProviderStatus {
+  state: 'healthy' | 'expired' | 'invalid' | 'rate_limited' | 'provider_error' | 'unreachable' | 'not_configured' | 'unknown';
+  checkedAt: string;
+  expiresAt?: string;
+  limit?: number;
+  limitRemaining?: number;
+  usageDaily?: number;
+  usageWeekly?: number;
+  usageMonthly?: number;
+  freeTier: boolean;
+  message: string;
+}

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { catalog, catalogError, mutationBusy, submitScope, scopeErrors, scopes, auditItems, auditError, overview } from '../src/store';
 import type { AliasDescriptor, ScopeState, ScopeView } from './types';
 import { Code, EmptyState, PaginationBar, StatusChip } from './Shared';
+import { api } from './api';
+import type { SignalAccount, SignalSender } from './types';
 
 function validAliasName(name: string): boolean {
   return /^[a-z0-9][a-z0-9._-]{0,62}$/.test(name);
@@ -212,6 +214,15 @@ function KeyEditor({ def, st }: KeyEditorProps) {
   const [result, setResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const readOnly = !!(catalog.value && catalog.value.readOnly);
   const isAllowlist = def.name === 'signal.allowed-numbers';
+  const isOpenRouter = def.name === 'keys.openrouter';
+  const [providerStatus, setProviderStatus] = useState<import('./types').ProviderStatus | null>(null);
+
+  const refreshProviderStatus = async () => {
+    if (!isOpenRouter) return;
+    try { setProviderStatus(await api.openRouterStatus()); }
+    catch (error) { setProviderStatus({ state: 'unknown', checkedAt: '', freeTier: false, message: error instanceof Error ? error.message : String(error) }); }
+  };
+  useEffect(() => { void refreshProviderStatus(); }, [isOpenRouter]);
 
   const submit = async () => {
     if (readOnly) { setResult({ ok: false, msg: 'Read-only mode: changes are refused.' }); return; }
@@ -238,6 +249,15 @@ function KeyEditor({ def, st }: KeyEditorProps) {
           </>
         )}
       </div>
+      {isOpenRouter && providerStatus && (
+        <div className="provider-health">
+          <StatusChip tone={providerStatus.state === 'healthy' ? 'ok' : providerStatus.state === 'not_configured' ? 'neutral' : 'warn'}>{providerStatus.state.replace('_', ' ')}</StatusChip>
+          <span>{providerStatus.message}</span>
+          {providerStatus.expiresAt && <span>Expires {new Date(providerStatus.expiresAt).toLocaleString()}</span>}
+          {providerStatus.limitRemaining !== undefined && <span>Limit remaining ${providerStatus.limitRemaining.toFixed(2)}</span>}
+          <button className="btn-link" type="button" onClick={() => void refreshProviderStatus()}>Check now</button>
+        </div>
+      )}
       <label className="sr-only" htmlFor={`keyValue_${def.name}`}>New value</label>
       <input
         id={`keyValue_${def.name}`}
@@ -263,7 +283,7 @@ function KeyEditor({ def, st }: KeyEditorProps) {
         disabled={readOnly || mutationBusy.value || value.trim().length < 4 || reason.trim().length < 8}
         onClick={() => void submit()}
       >
-        {isAllowlist ? 'Replace allowed numbers' : 'Rotate key'}
+        {isAllowlist ? 'Replace allowed numbers' : isOpenRouter ? 'Validate & activate' : 'Rotate key'}
       </button>
       {result && <p className={result.ok ? 'control-ok' : 'control-error'}>{result.msg}</p>}
     </div>
@@ -405,6 +425,160 @@ export function AuditPage() {
   return <Audit />;
 }
 
+function SignalAccountManager() {
+  const [accounts, setAccounts] = useState<SignalAccount[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [linking, setLinking] = useState(false);
+  const [reason, setReason] = useState('');
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const readOnly = !!catalog.value?.readOnly;
+
+  const refresh = async () => {
+    setLoading(true);
+    try {
+      const data = await api.signalAccounts();
+      setAccounts(data.items ?? []);
+      setMessage(null);
+    } catch (error) {
+      setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void refresh(); }, []);
+
+  const activate = async (account: SignalAccount) => {
+    if (reason.trim().length < 8) {
+      setMessage({ ok: false, text: 'Enter a change reason of at least 8 characters.' });
+      return;
+    }
+    try {
+      const out = await api.activateSignalAccount(account.id, reason.trim());
+      setMessage({ ok: true, text: String(out.message ?? 'Account activated.') });
+      setReason('');
+      await refresh();
+    } catch (error) {
+      setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
+  return (
+    <section className="panel">
+      <div className="panel-header">
+        <div><h2 className="panel-title">Bot account</h2><p className="panel-caption">Link another Signal identity, verify it, then switch with a live transport reconnect.</p></div>
+        <span className="section-count">{accounts.find(a => a.active)?.masked ?? 'No active account'}</span>
+      </div>
+      <div className="panel-body signal-operator-body">
+        {loading ? <EmptyState text="Checking linked Signal accounts…" /> : (
+          <div className="account-list">
+            {accounts.map(account => (
+              <div className={`account-card ${account.active ? 'active' : ''}`} key={account.id}>
+                <div><strong>{account.masked}</strong><span>{account.active ? 'Active bot identity' : 'Linked and available'}</span></div>
+                {account.active ? <StatusChip tone="ok">active</StatusChip> : <button className="btn btn-sm" disabled={readOnly || reason.trim().length < 8} onClick={() => void activate(account)}>Activate</button>}
+              </div>
+            ))}
+            {!accounts.length && <EmptyState text="No Signal account was reported by signal-cli." />}
+          </div>
+        )}
+        <div className="signal-action-row">
+          <label><span className="setting-label">Change reason</span><input className="kd-field" value={reason} disabled={readOnly} placeholder="Why are you changing the active account?" onInput={e => setReason((e.target as HTMLInputElement).value)} /></label>
+          <div className="signal-button-row">
+            <button className="btn" type="button" onClick={() => void refresh()}>Refresh accounts</button>
+            <button className="btn primary" type="button" disabled={readOnly} onClick={() => setLinking(v => !v)}>{linking ? 'Close linking' : 'Link another phone'}</button>
+          </div>
+        </div>
+        {linking && (
+          <div className="link-panel">
+            <img src={`/api/signal/account/link?t=${Date.now()}`} alt="Signal linked-device QR code" />
+            <div><strong>Scan with the phone that owns the new account</strong><p>Signal → Settings → Linked devices → Add. The QR is short-lived and is never stored. After scanning, select “Refresh accounts”, review the masked number, then activate it.</p><p className="warning-inline">This links LabOps as a secondary device. It does not register or replace the phone’s primary Signal installation.</p></div>
+          </div>
+        )}
+        {message && <p className={message.ok ? 'control-ok' : 'control-error'}>{message.text}</p>}
+      </div>
+    </section>
+  );
+}
+
+function SignalSenderManager() {
+  const [items, setItems] = useState<SignalSender[]>([]);
+  const [label, setLabel] = useState('');
+  const [number, setNumber] = useState('');
+  const [reason, setReason] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const readOnly = !!catalog.value?.readOnly;
+
+  const refresh = async () => {
+    setLoading(true);
+    try {
+      const data = await api.signalSenders();
+      setItems(data.items ?? []);
+    } catch (error) {
+      setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void refresh(); }, []);
+
+  const requireReason = () => {
+    if (reason.trim().length >= 8) return true;
+    setMessage({ ok: false, text: 'Enter a change reason of at least 8 characters.' });
+    return false;
+  };
+  const add = async () => {
+    if (!requireReason()) return;
+    try {
+      const out = await api.addSignalSender({ label: label.trim(), number: number.trim(), reason: reason.trim() });
+      setMessage({ ok: true, text: String(out.message ?? 'Sender authorized.') });
+      setLabel(''); setNumber(''); setReason('');
+      await refresh();
+    } catch (error) { setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) }); }
+  };
+  const toggle = async (item: SignalSender) => {
+    if (!requireReason()) return;
+    try {
+      await api.updateSignalSender(item.id, { label: item.label, enabled: !item.enabled, reason: reason.trim() });
+      setReason(''); await refresh();
+    } catch (error) { setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) }); }
+  };
+  const remove = async (item: SignalSender) => {
+    if (!requireReason() || !window.confirm(`Remove ${item.label} (${item.masked}) from authorized senders?`)) return;
+    try {
+      await api.removeSignalSender(item.id, reason.trim());
+      setReason(''); await refresh();
+    } catch (error) { setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) }); }
+  };
+
+  return (
+    <section className="panel">
+      <div className="panel-header"><div><h2 className="panel-title">Authorized senders</h2><p className="panel-caption">Manage individual people without replacing a hidden CSV list. Numbers stay masked after saving.</p></div><span className="section-count">{items.filter(i => i.enabled).length} enabled</span></div>
+      <div className="panel-body signal-operator-body">
+        {loading ? <EmptyState text="Loading authorized senders…" /> : (
+          <div className="sender-list">
+            {items.map(item => (
+              <div className="sender-row" key={item.id}>
+                <div><strong>{item.label}</strong><span>{item.masked}</span></div>
+                <StatusChip tone={item.enabled ? 'ok' : 'neutral'}>{item.enabled ? 'enabled' : 'paused'}</StatusChip>
+                <button className="btn btn-sm" disabled={readOnly} onClick={() => void toggle(item)}>{item.enabled ? 'Pause' : 'Enable'}</button>
+                <button className="btn btn-sm danger" disabled={readOnly} onClick={() => void remove(item)}>Remove</button>
+              </div>
+            ))}
+            {!items.length && <EmptyState text="No authorized senders yet. Add your phone below." />}
+          </div>
+        )}
+        <div className="sender-form">
+          <label><span className="setting-label">Label</span><input className="kd-field" value={label} disabled={readOnly} placeholder="Personal phone" onInput={e => setLabel((e.target as HTMLInputElement).value)} /></label>
+          <label><span className="setting-label">Phone number</span><input className="kd-field" type="tel" value={number} disabled={readOnly} placeholder="+218…" onInput={e => setNumber((e.target as HTMLInputElement).value)} /></label>
+          <label className="sender-reason"><span className="setting-label">Change reason</span><input className="kd-field" value={reason} disabled={readOnly} placeholder="Required for add, pause, or removal" onInput={e => setReason((e.target as HTMLInputElement).value)} /></label>
+          <button className="btn primary" disabled={readOnly || !label.trim() || !number.trim() || reason.trim().length < 8} onClick={() => void add()}>Authorize sender</button>
+        </div>
+        {message && <p className={message.ok ? 'control-ok' : 'control-error'}>{message.text}</p>}
+      </div>
+    </section>
+  );
+}
+
 export function SignalPage() {
   const defs = (catalog.value?.scopes ?? []).filter(def => def.section === 'signal');
   const workload = overview.value?.workloads.find(item => item.namespace === 'integrations' && item.name === 'signal-bot');
@@ -416,6 +590,8 @@ export function SignalPage() {
         <div className="stat-card"><div className="stat-label">Settings activation</div><div className="signal-stat-value">Hot reload</div><div className="stat-note">No deployment restart</div></div>
         <div className="stat-card"><div className="stat-label">Live source</div><div className="signal-stat-value">{state?.source ? 'Connected' : 'Loading'}</div><div className="stat-note truncate">{state?.source ?? 'Waiting for ConfigMap'}</div></div>
       </section>
+      <SignalAccountManager />
+      <SignalSenderManager />
       <section className="panel">
         <div className="panel-header"><div><h2 className="panel-title">Signal Bot settings</h2><p className="panel-caption">Validated operational settings and write-only access control. Every change has an audit reason.</p></div><span className="section-count">live configuration</span></div>
         <div className="panel-body"><div className="control-stack">{defs.map(def => <ControlItem key={def.name} def={def} />)}</div></div>

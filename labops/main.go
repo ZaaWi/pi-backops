@@ -30,7 +30,7 @@ const (
 	cacheTTL            = 5 * time.Second
 	// uiVersion is reported as X-LabOps-Build on every response so a browser
 	// can never silently pin an old UI shell (no-cache forces revalidation).
-	uiVersion = "2026-09-20-signal1"
+	uiVersion = "2026-09-20-signal3"
 )
 
 //go:embed ui/dist/index.html ui/dist/assets/*
@@ -258,6 +258,8 @@ type server struct {
 	mu        sync.Mutex
 	cached    overview
 	cacheAt   time.Time
+	http      *http.Client
+	signalURL string
 }
 
 func (s *server) operator() string {
@@ -266,7 +268,11 @@ func (s *server) operator() string {
 
 func initControl(api kubeReader) (*server, error) {
 	kube, ok := api.(*kubeClient)
-	server := &server{api: api, st: newStore(), reg: newRegistry()}
+	server := &server{
+		api: api, st: newStore(), reg: newRegistry(),
+		http:      &http.Client{Timeout: 20 * time.Second},
+		signalURL: strings.TrimRight(env("SIGNAL_API_URL", "http://signal-api.integrations.svc.cluster.local:8080"), "/"),
+	}
 	if ok {
 		// Reads remain available in read-only mode; every mutation is still
 		// rejected by writeScope unless the explicit feature flag is enabled.
@@ -419,6 +425,12 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/api/control", s.controlCatalogHandler)
 	mux.HandleFunc("/api/control/audit", s.controlAuditHandler)
 	mux.HandleFunc("/api/control/{scope}", s.controlScopeHandler)
+	mux.HandleFunc("/api/signal/senders", s.signalSendersHandler)
+	mux.HandleFunc("/api/signal/senders/{id}", s.signalSenderHandler)
+	mux.HandleFunc("/api/signal/account", s.signalAccountHandler)
+	mux.HandleFunc("/api/signal/account/link", s.signalAccountLinkHandler)
+	mux.HandleFunc("/api/signal/account/activate", s.signalAccountActivateHandler)
+	mux.HandleFunc("/api/providers/openrouter", s.openRouterStatusHandler)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		hostPath := strings.TrimPrefix(r.URL.Path, "/")
 		if hostPath == "" {

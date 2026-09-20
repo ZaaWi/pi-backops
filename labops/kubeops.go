@@ -26,6 +26,7 @@ type kubeWriter interface {
 	WaitRollout(context.Context, string, string, time.Duration) error
 	GetSecret(context.Context, string, string) (map[string][]byte, string, error)
 	UpdateSecret(context.Context, string, string, map[string][]byte) error
+	UpdateSecretVersion(context.Context, string, string, map[string][]byte, string) error
 	CreateSecret(context.Context, string, string, map[string][]byte) error
 }
 
@@ -83,6 +84,19 @@ func (k *kubeClient) UpdateSecret(ctx context.Context, namespace, name string, d
 	_, rv, err := k.GetSecret(ctx, namespace, name)
 	if err != nil {
 		return fmt.Errorf("secret precondition read: %w", err)
+	}
+	return k.UpdateSecretVersion(ctx, namespace, name, data, rv)
+}
+
+// UpdateSecretVersion applies a compare-and-swap update. Callers that build a
+// structured document from an earlier read pass that resourceVersion so a
+// concurrent operator edit returns 409 instead of being silently overwritten.
+func (k *kubeClient) UpdateSecretVersion(ctx context.Context, namespace, name string, data map[string][]byte, rv string) error {
+	if len(data) == 0 {
+		return fmt.Errorf("refusing empty secret update for %s/%s", namespace, name)
+	}
+	if rv == "" {
+		return fmt.Errorf("secret resourceVersion is required for %s/%s", namespace, name)
 	}
 	body, err := json.Marshal(secretDoc{
 		Metadata: metadata{Name: name, Namespace: namespace, ResourceVersion: rv},

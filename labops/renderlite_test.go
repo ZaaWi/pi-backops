@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestBootstrapLockstepWithGatewayConfig(t *testing.T) {
@@ -91,7 +93,7 @@ func TestRenderLocalAliasModelPrefixStripped(t *testing.T) {
 	}
 }
 
-func TestRenderCloudAliasUsesEnvKey(t *testing.T) {
+func TestRenderCloudAliasUsesHotCredential(t *testing.T) {
 	doc := map[string]any{"aliases": map[string]any{"cloudy": map[string]any{
 		"direction":  "cloud",
 		"provider":   "openrouter",
@@ -102,8 +104,11 @@ func TestRenderCloudAliasUsesEnvKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(out), "os.environ/OPENROUTER_API_KEY") {
-		t.Error("cloud alias should embed os.environ/OPENROUTER_API_KEY")
+	if !strings.Contains(string(out), "litellm_credential_name: openrouter-labops") {
+		t.Error("cloud alias should reference the hot reusable credential")
+	}
+	if strings.Contains(string(out), "os.environ/OPENROUTER_API_KEY") {
+		t.Error("cloud alias must not capture the process environment key")
 	}
 	if !strings.Contains(string(out), "http://ollama.llms") {
 		t.Error("cloud alias should not set ollama api_base")
@@ -122,8 +127,23 @@ func TestRenderFallbackBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(out, []byte("fallbacks:")) || !strings.Contains(string(out), "openrouter/llama3") {
+	s := string(out)
+	if !bytes.Contains(out, []byte("fallbacks:")) || !strings.Contains(s, "openrouter/llama3") {
 		t.Error("fallbacks block missing or wrong model")
+	}
+	if !strings.Contains(s, "model_name: main--fallback") || !strings.Contains(s, "main--fallback") {
+		t.Error("fallback must be rendered as an internal model group")
+	}
+	var cfg struct {
+		RouterSettings struct {
+			Fallbacks []map[string][]string `yaml:"fallbacks"`
+		} `yaml:"router_settings"`
+	}
+	if err := yaml.Unmarshal(out, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.RouterSettings.Fallbacks) != 1 || strings.Join(cfg.RouterSettings.Fallbacks[0]["main"], ",") != "main--fallback" {
+		t.Fatalf("router fallback mapping = %#v", cfg.RouterSettings.Fallbacks)
 	}
 }
 
@@ -246,6 +266,9 @@ func TestGatewayModelNamesUnion(t *testing.T) {
   - model_name: test-1
     litellm_params:
       model: nvidia/nemotron-3.5-lightning:free
+  - model_name: test-1--fallback
+    litellm_params:
+      model: ollama/qwen2.5-coder:1.5b
 model_group_alias:
   local-handler: local-handler
   local-stress: local-stress

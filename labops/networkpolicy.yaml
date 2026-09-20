@@ -58,3 +58,35 @@ spec:
         # Redis hot-cache (read/shared by the control panel store).
         - protocol: TCP
           port: 6379
+    # Fixed internal operator APIs; LabOps does not proxy arbitrary URLs.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: integrations
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: signal-api
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateway
+          podSelector:
+            matchLabels:
+              app: litellm
+      ports:
+        - protocol: TCP
+          port: 4000
+    # OpenRouter key metadata validation only; destination URL is hard-coded.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443

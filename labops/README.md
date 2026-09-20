@@ -6,16 +6,20 @@ runtime changes. It does not expose a generic Kubernetes proxy or raw Secret
 editor.
 
 The first-class **Signal Bot** section manages assistant behavior, routing,
-privacy, and its masked phone allowlist. Normal settings are written to the
-live `integrations/signal-bot-config` ConfigMap and observed by the bot within
-about 10 seconds, without a YAML edit, redeploy, or restart. The allowlist is
-stored write-only in `signal-bot-runtime` and is hot-refreshed by the bot.
+privacy, its active linked Signal account, and a labelled/masked sender
+allowlist. Normal settings are written to the live
+`integrations/signal-bot-config` ConfigMap and observed by the bot within about
+10 seconds, without a YAML edit, redeploy, or restart. Account and allowlist
+changes use concurrency-guarded updates to the write-only
+`signal-bot-runtime` Secret and are hot-refreshed by the bot. Linking uses a
+short-lived QR code; raw phone numbers are never returned to the browser.
 
-Gateway provider keys are still injected into LiteLLM as environment
-variables. LabOps therefore owns their temporary rolling-activation workflow:
-write and verify the Secret, roll the gateway, wait for the new Deployment
-generation to become ready, and restore the previous value if activation
-fails. The UI does not claim that a Secret-only write is applied.
+OpenRouter keys are validated against the provider's key-metadata endpoint,
+then activated through LiteLLM's reusable-credential API. The recovery Secret
+is updated with a resource-version guard; a conflicting write rolls the live
+credential back. Normal key rotation makes no inference request and does not
+restart LiteLLM. NVIDIA remains on the explicitly labelled rolling activation
+path until it receives the same provider-specific implementation.
 
 ## Local test
 
@@ -32,8 +36,8 @@ The current lab image is loaded directly into the-bear's K3s containerd and is
 not published to a registry yet:
 
 ```bash
-docker build --platform linux/arm64 -t docker.io/mhmdzawi/labops:20260916-ui2 .
-docker save docker.io/mhmdzawi/labops:20260916-ui2 \
+docker build --platform linux/arm64 -t docker.io/mhmdzawi/labops:20260920-signal3 .
+docker save docker.io/mhmdzawi/labops:20260920-signal3 \
   | ssh the-bear 'sudo -n k3s ctr images import -'
 ```
 

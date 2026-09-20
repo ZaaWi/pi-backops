@@ -34,6 +34,9 @@ func (controlFakeWriter) GetSecret(_ context.Context, _, _ string) (map[string][
 func (controlFakeWriter) UpdateSecret(_ context.Context, _, _ string, _ map[string][]byte) error {
 	return nil
 }
+func (controlFakeWriter) UpdateSecretVersion(_ context.Context, _, _ string, _ map[string][]byte, _ string) error {
+	return nil
+}
 func (controlFakeWriter) CreateSecret(_ context.Context, _, _ string, _ map[string][]byte) error {
 	return nil
 }
@@ -59,8 +62,8 @@ func TestControlCatalogListsScopes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &cat); err != nil {
 		t.Fatal(err)
 	}
-	if len(cat.Scopes) != 5 {
-		t.Fatalf("expected 5 scopes, got %d", len(cat.Scopes))
+	if len(cat.Scopes) != 4 {
+		t.Fatalf("expected 4 scopes, got %d", len(cat.Scopes))
 	}
 	if !cat.Mutations || cat.ReadOnly {
 		t.Error("mutations=true should have mutations=true readOnly=false")
@@ -273,6 +276,10 @@ func (f *statefulControlWriter) UpdateSecret(_ context.Context, ns, name string,
 	f.secrets[ns+"/"+name] = data
 	return nil
 }
+func (f *statefulControlWriter) UpdateSecretVersion(_ context.Context, ns, name string, data map[string][]byte, _ string) error {
+	f.secrets[ns+"/"+name] = data
+	return nil
+}
 func (f *statefulControlWriter) CreateSecret(_ context.Context, ns, name string, data map[string][]byte) error {
 	f.secrets[ns+"/"+name] = data
 	return nil
@@ -328,6 +335,31 @@ func TestSyncOpenCodeProviderFailsWithoutMasterKey(t *testing.T) {
 	s := &server{writer: w}
 	if err := s.syncOpenCodeProvider(context.Background()); err == nil {
 		t.Fatal("missing master key must fail the reconcile")
+	}
+}
+
+func TestApplyGatewayDocumentSkipsRolloutWhenRenderedConfigIsCurrent(t *testing.T) {
+	w := newStatefulControlWriter()
+	doc := litellmScope().DefaultDoc()
+	rendered, err := renderGatewayConfig(bootstrapConfig, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.configmaps["gateway/litellm-config"] = map[string]string{"config.yaml": string(rendered)}
+	w.secrets["gateway/litellm-keys"] = map[string][]byte{"LITELLM_MASTER_KEY": []byte("sk-master")}
+	names, err := gatewayModelNames(rendered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.secrets["opencode/opencode-config"] = map[string][]byte{
+		"opencode.json": renderOpenCodeConfig(names, openCodeGatewayBaseURL, "sk-master"),
+	}
+	s := &server{writer: w}
+	if err := s.applyDocument(context.Background(), litellmScope(), doc); err != nil {
+		t.Fatalf("apply current gateway document: %v", err)
+	}
+	if len(w.restarts) != 0 {
+		t.Fatalf("current desired state must not trigger a rollout, got %v", w.restarts)
 	}
 }
 

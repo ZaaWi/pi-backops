@@ -59,6 +59,23 @@ class RuntimeConfigTests(unittest.TestCase):
         )
         self.assertEqual(numbers, [])
 
+    def test_structured_allowed_senders_document(self):
+        raw = json.dumps(
+            {
+                "version": 1,
+                "senders": [
+                    {"id": "one", "label": "Owner", "number": "+15550000001", "enabled": True},
+                    {"id": "two", "label": "Paused", "number": "+15550000002", "enabled": False},
+                    {"id": "bad", "number": "not-a-number", "enabled": True},
+                ],
+            }
+        )
+        self.assertEqual(bot.parse_allowed_senders_document(raw), ["+15550000001"])
+
+    def test_structured_allowed_senders_rejects_unknown_version(self):
+        with self.assertRaises(ValueError):
+            bot.parse_allowed_senders_document('{"version":2,"senders":[]}')
+
     def test_privacy_setting_normalises_to_bool(self):
         self.assertTrue(bot.load_runtime_config({"audit-content": "yes"})["audit-content"])
         self.assertFalse(bot.load_runtime_config({"audit-content": "no"})["audit-content"])
@@ -81,6 +98,37 @@ class RuntimeConfigTests(unittest.TestCase):
             runtime.refresh()
 
         self.assertEqual(runtime.config["allowed"], ["+15550000002", "+15550000003"])
+        self.assertEqual(runtime.revision, 1)
+
+    def test_refresh_reads_structured_senders_and_hot_account(self):
+        runtime = bot.RuntimeConfig(bot.Settings(signal_account="+15550000001"))
+        runtime._token = "test-token"
+        document = json.dumps(
+            {
+                "version": 1,
+                "senders": [
+                    {"id": "owner", "label": "Owner", "number": "+15550000003", "enabled": True}
+                ],
+            }
+        )
+
+        def fake_request(_token, _context, _method, path, **_kwargs):
+            if "/configmaps/" in path:
+                return {"data": {}}
+            return {
+                "data": {
+                    "allowed-senders.json": bot.base64.b64encode(document.encode()).decode(),
+                    "signal-account": bot.base64.b64encode(b"+15550000009").decode(),
+                }
+            }
+
+        with mock.patch.object(bot.os.path, "exists", return_value=True), mock.patch.object(
+            bot, "k8s_request", side_effect=fake_request
+        ):
+            runtime.refresh()
+
+        self.assertEqual(runtime.config["allowed"], ["+15550000003"])
+        self.assertEqual(runtime.signal_account, "+15550000009")
         self.assertEqual(runtime.revision, 1)
 
     def test_refresh_retains_last_allowlist_on_transient_secret_error(self):
