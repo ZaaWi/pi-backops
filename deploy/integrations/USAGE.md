@@ -4,7 +4,11 @@ The `integrations` namespace contains:
 
 - `signal-api`: `signal-cli-rest-api` in persistent JSON-RPC mode. It stays connected to Signal, exposes the normal REST send API, and exposes live incoming messages over WebSocket at `/v1/receive/<number>`.
 - `integrations-receiver`: accepts Trello webhooks, deduplicates Trello retries for seven days, and appends events to the `integrations:events` Redis Stream.
-- `signal-bot`: listens on the Signal receive WebSocket and answers each message with an LLM backend (the local `ollama` deployment, or `opencode` running agentic chat against the LabOps-managed gateway via the `gateway-model` alias). Replies are chunked at 1999 characters and every exchange is audited to the `integrations:signal:events` Redis Stream.
+- `signal-bot`: listens on the Signal receive WebSocket and sends ordinary chat
+  directly to LiteLLM through the LabOps-managed `gateway-model` alias.
+  OpenCode is reserved for the explicit `/agent` command. Replies are bounded,
+  chunked, protected from raw protocol JSON, and audited to the
+  `integrations:signal:events` Redis Stream.
 
 The Signal API intentionally has no Ingress because the upstream API has no built-in authentication. Reach it with a port-forward:
 
@@ -92,23 +96,47 @@ Python service (stdlib only) that:
 - persists bounded multi-turn history in Redis for 24 hours by default
 - exposes dependency-free Prometheus metrics at `/metrics`
 - handles `/help`, `/status` and `/reset` locally, without spending an LLM
-  request (`/reset` clears both Redis history and the live OpenCode session)
+  request (`/reset` clears Redis history and any explicit agent session)
 - answers unambiguous current temperature, humidity, light, sensor-health,
   MQTT-status and latest-report questions directly from the API without waking
   the model; historical, explanatory and synthesis questions still use the LLM
 
 ### Configuration (`signal-bot-config`)
 
-| key                | meaning                                                           | default                     |
-|--------------------|-------------------------------------------------------------------|-----------------------------|
-| `mode`             | `single` one-shot turn or `multi` persistent conversation         | `single`                    |
-| `backend`          | `opencode` governed gateway route or explicit local `ollama`        | `opencode`                  |
-| `gateway-model`    | gateway model alias pinned on newly created OpenCode sessions      | `hybrid-general`            |
-| `self-talk`        | answer `syncMessage` echoes destined back to this account         | `false`                     |
-| `system-prompt`    | system prompt for the model                                       | concise homelab assistant   |
-| `max-context`      | max conversational turns kept for `multi` mode (integer, >= 1)    | `8`                         |
-| `idle-nap-seconds` | slumber delay when legacy Ollama replica scaling is enabled (>=30) | `300`                       |
-| `audit-content`    | retain raw Signal text/replies in Redis audit events              | `false`                     |
+| key | meaning | default |
+|---|---|---:|
+| `mode` | `single` one-shot turn or `multi` per-sender history | `single` |
+| `backend` | direct governed `gateway` chat or explicit local-only `ollama` | `gateway` |
+| `gateway-model` | LiteLLM alias for ordinary chat | `hybrid-general` |
+| `response-max-tokens` | hard output-token cap sent with every normal chat request | `256` |
+| `temperature` | normal-chat sampling temperature | `0.2` |
+| `chat-timeout-seconds` | direct gateway request deadline | `90` |
+| `max-input-chars` | reject longer input before inference | `4000` |
+| `structured-output-policy` | `block`, `extract-text`, or explicitly `allow` JSON | `block` |
+| `max-context` | recent messages retained in `multi` mode | `8` |
+| `history-max-chars` | bounded history character budget | `12000` |
+| `history-ttl-seconds` | Redis history expiry | `86400` |
+| `knowledge-enabled` | allow bounded IoT/report context | `true` |
+| `knowledge-timeout-seconds` | IoT/report lookup deadline | `10` |
+| `knowledge-report-limit` | maximum selected reports | `2` |
+| `knowledge-max-chars` | maximum knowledge-context characters | `5000` |
+| `agent-enabled` | allow explicit agent tasks | `true` |
+| `agent-command` | command that invokes OpenCode | `/agent` |
+| `agent-gateway-model` | LiteLLM alias for new agent sessions | `hybrid-general` |
+| `agent-timeout-seconds` | independent agent deadline | `600` |
+| `agent-structured-output-policy` | user-facing extraction policy for agent output | `extract-text` |
+| `signal-send-timeout-seconds` | outbound Signal delivery deadline | `15` |
+| `max-reply-chars` | characters per Signal message | `1999` |
+| `max-reply-chunks` | maximum Signal messages per response | `4` |
+| `self-talk` | answer linked-client messages sent to the account itself | `true` |
+| `idle-nap-seconds` | legacy local-model idle control | `300` |
+| `audit-content` | retain raw Signal text/replies in Redis audit events | `false` |
+
+LabOps exposes these values under its dedicated **Signal Bot** area. A save is
+validated, requires an audit reason, updates the ConfigMap, and is observed by
+the running bot within about 10 seconds. It does not restart or replace the
+bot pod. Account activation and individual allowed-sender changes are also
+managed there and hot-read from `signal-bot-runtime`.
 
 The `signal-bot` service account may read this ConfigMap in its own namespace;
 LabOps validates and patches its catalogued fields. Messages from any number
@@ -151,7 +179,7 @@ default). Conversation and deduplication keys do not contain phone numbers.
 Audit events contain only the hashed sender ID, character counts, latency,
 backend and request ID unless `audit-content` is explicitly enabled.
 
-OpenCode sessions are cached per sender in `multi` mode. The cache is bounded
+Explicit `/agent` OpenCode sessions are cached per sender in `multi` mode. The cache is bounded
 to 64 recently used senders, is invalidated when the conversation mode or
 gateway model changes, and recreates a session once if an OpenCode restart
 causes the cached session to return HTTP 404. Structured OpenCode/provider
@@ -162,10 +190,18 @@ to chat users.
 The `integrations-runtime` Secret supplies the Redis credentials for the event
 audit stream. Egress is restricted to signal-api, the opencode server, the
 ollama pod, Redis, the IoT API, cluster DNS and the Kubernetes API server.
-The OpenCode backend reads `opencode-password` from the separately managed
-`signal-bot-runtime` Secret; the repository intentionally does not contain or
-replace that credential. LabOps only has field-scoped workflows for values it
-owns, including the masked Signal allowlist; it never returns Secret values.
+Ordinary gateway chat reads a dedicated restricted `gateway-api-key` from the
+separately managed `signal-bot-runtime` Secret. The bot hot-refreshes this key;
+it never receives the LiteLLM master key. Explicit agent mode reads
+`opencode-password` from the same Secret. The repository intentionally does
+not contain or replace either credential. LabOps only has field-scoped
+workflows for values it owns and never returns Secret values.
+
+The active `hybrid-general` alias is cloud-first only because that is its
+explicit LabOps route policy. At the verified 2026-09-21 deployment it used
+OpenRouter as primary and `ollama/qwen2.5-coder:1.5b` as the enabled fallback.
+An invalid OpenRouter key therefore falls back locally; selecting `backend:
+ollama` remains a separate explicit local-only choice.
 
 Test the health endpoint:
 

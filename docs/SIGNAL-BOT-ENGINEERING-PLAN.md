@@ -2,7 +2,7 @@
 
 Last updated: 2026-09-21
 
-Status: **Implementation in progress**
+Status: **Phase 1 deployed; later reliability and operations phases in progress**
 
 Owners: lab operator + Signal bot/LabOps maintainers
 Related policy: [`GOVERNANCE-POLICY-2026-09-16.md`](GOVERNANCE-POLICY-2026-09-16.md)
@@ -31,34 +31,35 @@ audited, applied without editing YAML, and consumed without restarting the bot.
 - [x] The Signal account and allowed-sender list can be changed from LabOps.
 - [x] Signal behavior settings already use a hot-read ConfigMap and normally do
   not require a bot restart.
-- [ ] Ordinary chat must use a lightweight direct chat-completions path. It
+- [x] Ordinary chat uses a lightweight direct chat-completions path. It
   must not pay the latency and context cost of a full coding-agent prompt.
-- [ ] OpenCode remains available only through an explicit agent command, such
+- [x] OpenCode remains available only through an explicit agent command, such
   as `/agent`, when the operator enables agent mode.
-- [ ] Response token limits are editable in LabOps and enforced on the actual
+- [x] Response token limits are editable in LabOps and enforced on the actual
   inference request.
-- [ ] Timeouts are editable in LabOps, separated by operation instead of one
+- [x] Timeouts are editable in LabOps, separated by operation instead of one
   ambiguous global timeout.
-- [ ] Conversation history, queueing, reply handling, knowledge injection,
+- [~] Conversation history, queueing, reply handling, knowledge injection,
   privacy, and error behavior expose useful safe controls in LabOps.
-- [ ] Provider circuit-breaker policy and live state are visible in LabOps.
+- [~] Provider credential state and LiteLLM failure/cooldown controls are
+  visible in LabOps; the full provider state machine and timeline remain.
 - [ ] Breaker rules can use failures, provider spend/expiry information,
   locally counted requests/tokens, and time schedules.
-- [ ] Invalid or expired cloud credentials must stop repeated slow cloud
-  attempts. A configured fallback is then used; otherwise the request fails
-  closed with a useful reference.
-- [ ] Raw agent/tool JSON must never be sent to a normal Signal chat unless an
+- [~] Invalid or expired cloud credentials use the explicitly configured local
+  fallback. Immediate auth classification and durable breaker state remain to
+  stop every repeated cloud attempt deterministically.
+- [x] Raw agent/tool JSON is not sent to a normal Signal chat unless an
   explicit diagnostic policy allows it.
-- [ ] Every mutation requires validation, a reason, optimistic versioning, and
-  an audit entry. Secrets remain write-only/masked.
-- [ ] No new PostgreSQL server or database will be created for this work. New
+- [~] Mutations require validation and a reason and create audit entries;
+  secrets remain write-only/masked. Client-supplied optimistic version checks
+  are still required.
+- [x] No new PostgreSQL server or database will be created for this work. New
   durable records use the existing `appdb` database, with additive migrations
   and a verified backup before migration.
 
 ## Current implementation progress
 
-First source implementation milestone completed on 2026-09-21 and awaiting
-live-cluster apply:
+The first source implementation milestone was deployed on 2026-09-21:
 
 - [x] Ordinary chat now has a direct authenticated LiteLLM backend.
 - [x] Historical `backend: opencode` values migrate to direct gateway chat at
@@ -80,9 +81,18 @@ live-cluster apply:
   controlled rollout.
 - [x] Unit/type tests pass locally for the implemented paths (90 Python
   integration tests, Go tests/vet, TypeScript check, and production UI build).
-- [ ] Live apply and Signal end-to-end verification are pending because the
-  K3s control-plane node `192.168.10.189` was unreachable on 2026-09-21. The
-  Vaio worker remained reachable but has no administrative kubeconfig.
+- [x] The Signal and LabOps manifests passed server-side dry-run and were
+  applied. Both Deployments are ready with zero new-container restarts.
+- [x] A LabOps token-limit change and restoration were observed by the bot as
+  runtime revisions 2 and 3 while the Deployment generation, rollout revision,
+  pod name, and pod UID remained unchanged.
+- [x] A completion from inside the Signal bot pod used its restricted virtual
+  key and the `hybrid-general` alias. With OpenRouter reporting the key as
+  invalid, LiteLLM returned a plain `OK` completion from
+  `ollama/qwen2.5-coder:1.5b`, proving the configured local fallback path.
+- [ ] Re-run the final inbound Signal check from the linked Signal client. An
+  API-originated self-message does not echo into signal-cli's own receive
+  WebSocket, so it is not a valid substitute for this external-hop test.
 
 ## What failed and why
 
@@ -531,7 +541,9 @@ unambiguous.
 - [x] Return categorized safe errors with a correlation/reference ID.
 - [x] Preserve `/help`, `/status`, `/reset`, authorization, deduplication, and
   per-sender history behavior.
-- [ ] Apply and verify the path on the live cluster.
+- [x] Apply and verify the direct gateway and local-fallback path on the live
+  cluster. The final inbound message from a linked Signal client remains an
+  operator acceptance check.
 
 Exit: a normal greeting never creates an OpenCode session, stays within the
 configured output cap, and never returns raw tool JSON.
@@ -541,7 +553,7 @@ configured output cap, and never returns raw tool JSON.
 - [~] Extend the runtime schema with the reviewed fields above.
 - [~] Move useful environment-only constants into live config.
 - [x] Validate the entire candidate document before activation.
-- [ ] Retain last-known-good config after malformed/out-of-range updates.
+- [x] Retain last-known-good config after malformed/out-of-range updates.
 - [ ] Build grouped Basic/Advanced Signal settings UI with diff and reason.
 - [ ] Show effective values and per-field apply mode.
 - [ ] Update `/status` and diagnostics with redacted effective configuration.
@@ -618,7 +630,8 @@ operator task requires YAML editing or an unplanned restart.
 
 ### Operations and security
 
-- [ ] All listed hot settings apply without a Deployment rollout.
+- [x] Signal ConfigMap settings use one verified hot-apply path without a
+  Deployment rollout; a live token-limit change/restoration proved activation.
 - [ ] Fields that genuinely require a reload/rollout are labeled before apply.
 - [ ] Every change and manual breaker action has actor, reason, before/after,
   version, and timestamp.
@@ -632,10 +645,10 @@ operator task requires YAML editing or an unplanned restart.
 
 | ID | Decision | Recommended direction | Status |
 |---|---|---|---|
-| D1 | Ordinary chat execution | Direct LiteLLM chat-completions | Proposed |
-| D2 | Agent access | Explicit `/agent` command only | Proposed |
-| D3 | Signal default alias | Keep operator-selected `hybrid-general`; show its real primary/fallback policy | Proposed |
-| D4 | Provider breaker owner | Gateway, not Signal bot | Proposed |
+| D1 | Ordinary chat execution | Direct LiteLLM chat-completions | Implemented |
+| D2 | Agent access | Explicit `/agent` command only | Implemented |
+| D3 | Signal default alias | Keep operator-selected `hybrid-general`; show its real primary/fallback policy | Implemented |
+| D4 | Provider breaker owner | Gateway, not Signal bot | Accepted |
 | D5 | Signal request/token allocation | Signal guard using local counters | Proposed |
 | D6 | Persistent store | Existing `appdb`; no new DB/server | Accepted requirement |
 | D7 | Runtime counters | Redis atomic state + PostgreSQL aggregates/events | Proposed |
@@ -656,6 +669,10 @@ operator task requires YAML editing or an unplanned restart.
 
 ## Change log
 
+- **2026-09-21:** Deployed Signal direct chat and the dedicated LabOps Signal
+  workspace. Verified true hot settings activation without a rollout and
+  verified the invalid-OpenRouter-to-local-Ollama fallback from inside the bot
+  pod. The final linked-client inbound Signal check remains manual.
 - **2026-09-21:** Implemented and locally tested direct chat, explicit agent
   routing, structured-output protection, the first expanded hot settings,
   dedicated Signal virtual-key bootstrap, and hot LiteLLM failure/cooldown
