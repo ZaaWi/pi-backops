@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -288,7 +289,8 @@ func (f *statefulControlWriter) CreateSecret(_ context.Context, ns, name string,
 func TestSyncOpenCodeProviderCreatesOnFirstWrite(t *testing.T) {
 	w := newStatefulControlWriter()
 	w.configmaps["gateway/litellm-config"] = map[string]string{"config.yaml": gatewayFixture}
-	w.secrets["gateway/litellm-keys"] = map[string][]byte{"LITELLM_MASTER_KEY": []byte("sk-master")}
+	w.secrets["gateway/litellm-keys"] = map[string][]byte{"LITELLM_MASTER_KEY": []byte("sk-master"), "SIGNAL_BOT_API_KEY": []byte("sk-signal")}
+	w.secrets["integrations/signal-bot-runtime"] = map[string][]byte{"signal-account": []byte("+15550000001")}
 	s := &server{writer: w}
 	if err := s.syncOpenCodeProvider(context.Background()); err != nil {
 		t.Fatalf("sync: %v", err)
@@ -303,6 +305,12 @@ func TestSyncOpenCodeProviderCreatesOnFirstWrite(t *testing.T) {
 	if !bytes.Contains(pub["opencode.json"], []byte("sk-master")) {
 		t.Error("generated config must carry the gateway master key")
 	}
+	if got := string(w.secrets["integrations/signal-bot-runtime"]["gateway-api-key"]); got != "sk-signal" {
+		t.Errorf("Signal gateway key = %q, want dedicated virtual key", got)
+	}
+	if got := string(w.secrets["integrations/signal-bot-runtime"]["signal-account"]); got != "+15550000001" {
+		t.Error("Signal credential sync must preserve existing Secret fields")
+	}
 	if len(w.restarts) != 1 || w.restarts[0] != "opencode/opencode" {
 		t.Errorf("restarts = %v, want [opencode/opencode]", w.restarts)
 	}
@@ -311,7 +319,8 @@ func TestSyncOpenCodeProviderCreatesOnFirstWrite(t *testing.T) {
 func TestSyncOpenCodeProviderNoopWhenCurrent(t *testing.T) {
 	w := newStatefulControlWriter()
 	w.configmaps["gateway/litellm-config"] = map[string]string{"config.yaml": gatewayFixture}
-	w.secrets["gateway/litellm-keys"] = map[string][]byte{"LITELLM_MASTER_KEY": []byte("sk-master")}
+	w.secrets["gateway/litellm-keys"] = map[string][]byte{"LITELLM_MASTER_KEY": []byte("sk-master"), "SIGNAL_BOT_API_KEY": []byte("sk-signal")}
+	w.secrets["integrations/signal-bot-runtime"] = map[string][]byte{"gateway-api-key": []byte("sk-signal")}
 	names, err := gatewayModelNames([]byte(gatewayFixture))
 	if err != nil {
 		t.Fatal(err)
@@ -331,7 +340,8 @@ func TestSyncOpenCodeProviderNoopWhenCurrent(t *testing.T) {
 func TestSyncOpenCodeProviderFailsWithoutMasterKey(t *testing.T) {
 	w := newStatefulControlWriter()
 	w.configmaps["gateway/litellm-config"] = map[string]string{"config.yaml": gatewayFixture}
-	w.secrets["gateway/litellm-keys"] = map[string][]byte{"OPENROUTER_API_KEY": []byte("x")}
+	w.secrets["gateway/litellm-keys"] = map[string][]byte{"OPENROUTER_API_KEY": []byte("x"), "SIGNAL_BOT_API_KEY": []byte("sk-signal")}
+	w.secrets["integrations/signal-bot-runtime"] = map[string][]byte{}
 	s := &server{writer: w}
 	if err := s.syncOpenCodeProvider(context.Background()); err == nil {
 		t.Fatal("missing master key must fail the reconcile")
@@ -346,7 +356,8 @@ func TestApplyGatewayDocumentSkipsRolloutWhenRenderedConfigIsCurrent(t *testing.
 		t.Fatal(err)
 	}
 	w.configmaps["gateway/litellm-config"] = map[string]string{"config.yaml": string(rendered)}
-	w.secrets["gateway/litellm-keys"] = map[string][]byte{"LITELLM_MASTER_KEY": []byte("sk-master")}
+	w.secrets["gateway/litellm-keys"] = map[string][]byte{"LITELLM_MASTER_KEY": []byte("sk-master"), "SIGNAL_BOT_API_KEY": []byte("sk-signal")}
+	w.secrets["integrations/signal-bot-runtime"] = map[string][]byte{"gateway-api-key": []byte("sk-signal")}
 	names, err := gatewayModelNames(rendered)
 	if err != nil {
 		t.Fatal(err)
@@ -363,10 +374,108 @@ func TestApplyGatewayDocumentSkipsRolloutWhenRenderedConfigIsCurrent(t *testing.
 	}
 }
 
+func TestApplyGatewayBreakerChangeIsHot(t *testing.T) {
+	doc := litellmScope().normalizeDoc(nil)
+	current, err := renderGatewayConfig(bootstrapConfig, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newStatefulControlWriter()
+	w.configmaps["gateway/litellm-config"] = map[string]string{"config.yaml": string(current)}
+	w.secrets["gateway/litellm-keys"] = map[string][]byte{
+		"LITELLM_MASTER_KEY": []byte("sk-master"),
+		"SIGNAL_BOT_API_KEY": []byte("sk-signal"),
+	}
+	w.secrets["integrations/signal-bot-runtime"] = map[string][]byte{"gateway-api-key": []byte("sk-signal")}
+	names, err := gatewayModelNames(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.secrets["opencode/opencode-config"] = map[string][]byte{
+		"opencode.json": renderOpenCodeConfig(names, openCodeGatewayBaseURL, "sk-master"),
+	}
+
+	requests := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		if r.URL.Path != "/config/update" || r.Method != http.MethodPost {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer sk-master" {
+			t.Error("hot update must authenticate with the master key")
+		}
+		var body map[string]map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		router := body["router_settings"]
+		if router["allowed_fails"] != float64(0) || router["cooldown_time"] != float64(120) {
+			t.Errorf("unexpected breaker payload: %#v", router)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"message":"updated"}`)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+
+	doc["breaker_cooldown_seconds"] = float64(120)
+	s := &server{writer: w, http: client, liteLLMURL: "http://litellm.test"}
+	if err := s.applyDocument(context.Background(), litellmScope(), doc); err != nil {
+		t.Fatalf("apply hot breaker settings: %v", err)
+	}
+	if requests != 1 {
+		t.Fatalf("hot update requests = %d, want 1", requests)
+	}
+	if len(w.restarts) != 0 {
+		t.Fatalf("breaker-only change must not roll the gateway, got %v", w.restarts)
+	}
+	if !strings.Contains(w.configmaps["gateway/litellm-config"]["config.yaml"], "cooldown_time: 120") {
+		t.Error("durable ConfigMap was not updated with hot breaker policy")
+	}
+}
+
+func TestApplyGatewayBreakerFailureRestoresDurableAndLiveConfig(t *testing.T) {
+	doc := litellmScope().normalizeDoc(nil)
+	current, err := renderGatewayConfig(bootstrapConfig, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newStatefulControlWriter()
+	w.configmaps["gateway/litellm-config"] = map[string]string{"config.yaml": string(current)}
+	w.secrets["gateway/litellm-keys"] = map[string][]byte{
+		"LITELLM_MASTER_KEY": []byte("sk-master"),
+	}
+	requests := 0
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requests++
+		if requests == 1 {
+			return jsonResponse(http.StatusInternalServerError, `{}`), nil
+		}
+		return jsonResponse(http.StatusOK, `{}`), nil
+	})}
+
+	doc["breaker_cooldown_seconds"] = float64(120)
+	s := &server{writer: w, http: client, liteLLMURL: "http://litellm.test"}
+	err = s.applyDocument(context.Background(), litellmScope(), doc)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("error = %v, want original LiteLLM HTTP failure", err)
+	}
+	if requests != 2 {
+		t.Fatalf("hot update requests = %d, want failed activation and rollback", requests)
+	}
+	if got := w.configmaps["gateway/litellm-config"]["config.yaml"]; got != string(current) {
+		t.Error("failed hot activation must restore the previous ConfigMap")
+	}
+	if len(w.restarts) != 0 {
+		t.Fatalf("failed breaker-only change must not roll the gateway, got %v", w.restarts)
+	}
+}
+
 func TestApplySignalSettingsHotReloadsWithoutRestart(t *testing.T) {
 	w := newStatefulControlWriter()
 	w.configmaps["integrations/signal-bot-config"] = map[string]string{
-		"mode": "single", "backend": "opencode", "gateway-model": "hybrid-general",
+		"mode": "single", "backend": "gateway", "gateway-model": "hybrid-general",
 		"system-prompt": signalBotPrompt, "max-context": "8", "idle-nap-seconds": "300",
 		"self-talk": "true", "audit-content": "false", "future-field": "preserved",
 	}

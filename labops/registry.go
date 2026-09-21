@@ -42,6 +42,7 @@ type FieldSpec struct {
 	Required bool      `json:"required,omitempty"`
 	Min      *float64  `json:"min,omitempty"`
 	Max      *float64  `json:"max,omitempty"`
+	Step     *float64  `json:"step,omitempty"`
 }
 
 // SecretRef pins a credential to one Secret key inside a consuming namespace —
@@ -143,7 +144,12 @@ func litellmScope() scopeDefinition {
 				Help: "0 = no cap; exceeding fails closed (§6)"},
 		},
 		DefaultDoc: func() map[string]any {
-			return map[string]any{"aliases": map[string]any{}}
+			return map[string]any{
+				"aliases":                  map[string]any{},
+				"breaker_enabled":          true,
+				"breaker_allowed_fails":    float64(0),
+				"breaker_cooldown_seconds": float64(900),
+			}
 		},
 		Validate:   validateLitellmDoc,
 		ApplyCheck: checkCloudKeys,
@@ -183,18 +189,48 @@ func signalBotScope() scopeDefinition {
 		ConfigMap: &ConfigMapRef{Namespace: "integrations", Name: "signal-bot-config"},
 		Fields: []FieldSpec{
 			{Name: "mode", Label: "Conversation mode", Help: "single shares one conversation; multi keeps a separate session per sender.", Type: FieldEnum, Options: []string{"single", "multi"}, Default: "single", Required: true},
-			{Name: "backend", Label: "LLM backend", Help: "OpenCode uses the governed gateway route; Ollama is an explicit local-only choice.", Type: FieldEnum, Options: []string{"opencode", "ollama"}, Default: "opencode", Required: true},
-			{Name: "gateway-model", Label: "Gateway model alias", Help: "Gateway alias used for newly-created OpenCode sessions.", Type: FieldText, Default: "hybrid-general"},
+			{Name: "backend", Label: "Chat backend", Help: "Gateway sends normal chat directly through the governed route; Ollama is an explicit local-only choice.", Type: FieldEnum, Options: []string{"gateway", "ollama"}, Default: "gateway", Required: true},
+			{Name: "gateway-model", Label: "Chat gateway alias", Help: "Gateway alias for ordinary conversation. Its configured route decides cloud/local behavior.", Type: FieldText, Default: "hybrid-general", Required: true},
 			{Name: "system-prompt", Label: "System prompt", Help: "Assistant behavior instructions. Signal message content is not inserted here.", Type: FieldLongText, Default: signalBotPrompt, Required: true},
+			{Name: "response-max-tokens", Label: "Maximum response tokens", Help: "Hard output limit forwarded on every normal chat request.", Type: FieldNumber, Unit: "tokens", Default: float64(256), Min: floatPtr(16), Max: floatPtr(2048), Required: true},
+			{Name: "temperature", Label: "Temperature", Help: "Lower values are more deterministic; higher values are more varied.", Type: FieldNumber, Default: float64(0.2), Min: floatPtr(0), Max: floatPtr(2), Step: floatPtr(0.1), Required: true},
+			{Name: "chat-timeout-seconds", Label: "Chat timeout", Help: "Total deadline for a direct gateway chat request.", Type: FieldNumber, Unit: "seconds", Default: float64(90), Min: floatPtr(10), Max: floatPtr(600), Required: true},
+			{Name: "max-input-chars", Label: "Maximum input size", Help: "Reject longer Signal messages before any inference request.", Type: FieldNumber, Unit: "characters", Default: float64(4000), Min: floatPtr(256), Max: floatPtr(20000), Required: true},
+			{Name: "structured-output-policy", Label: "Structured reply handling", Help: "Block raw JSON by default; extract-text permits only recognized user-facing fields.", Type: FieldEnum, Options: []string{"block", "extract-text", "allow"}, Default: "block", Required: true},
 			{Name: "max-context", Label: "Context messages", Help: "Maximum recent messages retained in the prompt context.", Type: FieldNumber, Default: float64(8), Min: floatPtr(1), Max: floatPtr(100), Required: true},
+			{Name: "history-max-chars", Label: "History character budget", Help: "Oldest complete turns are removed until history fits this prompt budget; 0 disables the character cap.", Type: FieldNumber, Unit: "characters", Default: float64(12000), Min: floatPtr(0), Max: floatPtr(100000), Required: true},
+			{Name: "history-ttl-seconds", Label: "History retention", Help: "Per-sender Redis history expires after this period without a new reply.", Type: FieldNumber, Unit: "seconds", Default: float64(86400), Min: floatPtr(300), Max: floatPtr(2592000), Required: true},
+			{Name: "knowledge-enabled", Label: "Use homelab knowledge", Help: "Allows direct sensor answers and bounded report context injection.", Type: FieldBool, Default: true},
+			{Name: "knowledge-timeout-seconds", Label: "Knowledge lookup timeout", Help: "Independent deadline for IoT/report context retrieval.", Type: FieldNumber, Unit: "seconds", Default: float64(10), Min: floatPtr(1), Max: floatPtr(60), Required: true},
+			{Name: "knowledge-report-limit", Label: "Knowledge report limit", Help: "Maximum recent/relevant reports included in model context.", Type: FieldNumber, Unit: "reports", Default: float64(2), Min: floatPtr(1), Max: floatPtr(10), Required: true},
+			{Name: "knowledge-max-chars", Label: "Knowledge context budget", Help: "Maximum compacted homelab context size before lower-priority details are removed.", Type: FieldNumber, Unit: "characters", Default: float64(5000), Min: floatPtr(1024), Max: floatPtr(20000), Required: true},
+			{Name: "agent-enabled", Label: "Enable explicit agent mode", Help: "Allows OpenCode only when a sender uses the configured agent command.", Type: FieldBool, Default: true},
+			{Name: "agent-command", Label: "Agent command", Help: "Slash command used to request an agent task.", Type: FieldText, Default: "/agent", Required: true},
+			{Name: "agent-gateway-model", Label: "Agent gateway alias", Help: "Gateway alias used by newly-created OpenCode agent sessions.", Type: FieldText, Default: "hybrid-general", Required: true},
+			{Name: "agent-timeout-seconds", Label: "Agent timeout", Help: "Separate deadline for intentionally longer agent work.", Type: FieldNumber, Unit: "seconds", Default: float64(600), Min: floatPtr(30), Max: floatPtr(1800), Required: true},
+			{Name: "agent-structured-output-policy", Label: "Agent reply handling", Help: "Extract user-facing text from recognized agent JSON instead of sending raw protocol data.", Type: FieldEnum, Options: []string{"block", "extract-text", "allow"}, Default: "extract-text", Required: true},
+			{Name: "signal-send-timeout-seconds", Label: "Signal send timeout", Help: "Deadline for each outbound Signal message chunk.", Type: FieldNumber, Unit: "seconds", Default: float64(15), Min: floatPtr(3), Max: floatPtr(60), Required: true},
+			{Name: "max-reply-chars", Label: "Reply chunk size", Help: "Maximum characters in each Signal message.", Type: FieldNumber, Unit: "characters", Default: float64(1999), Min: floatPtr(500), Max: floatPtr(1999), Required: true},
+			{Name: "max-reply-chunks", Label: "Maximum reply chunks", Help: "Hard cap that prevents one model response from flooding the conversation.", Type: FieldNumber, Unit: "messages", Default: float64(4), Min: floatPtr(1), Max: floatPtr(20), Required: true},
 			{Name: "idle-nap-seconds", Label: "Idle timeout", Help: "Conversation inactivity before the bot releases its session.", Type: FieldNumber, Unit: "seconds", Default: float64(300), Min: floatPtr(30), Max: floatPtr(86400), Required: true},
 			{Name: "self-talk", Label: "Allow messages from the bot account", Help: "Useful for personal note-to-self chats; loop protection remains enabled.", Type: FieldBool, Default: true},
 			{Name: "audit-content", Label: "Store message content in audit events", Help: "Privacy-sensitive. Leave disabled unless raw Signal content is explicitly needed for debugging.", Type: FieldBool, Default: false},
 		},
 		DefaultDoc: func() map[string]any {
 			return map[string]any{
-				"mode": "single", "backend": "opencode", "gateway-model": "hybrid-general",
+				"mode": "single", "backend": "gateway", "gateway-model": "hybrid-general",
 				"system-prompt": signalBotPrompt, "max-context": float64(8),
+				"response-max-tokens": float64(256), "temperature": float64(0.2),
+				"chat-timeout-seconds": float64(90), "max-input-chars": float64(4000),
+				"structured-output-policy": "block", "history-max-chars": float64(12000),
+				"history-ttl-seconds": float64(86400), "knowledge-enabled": true,
+				"knowledge-timeout-seconds": float64(10), "knowledge-report-limit": float64(2),
+				"knowledge-max-chars": float64(5000),
+				"agent-enabled":       true, "agent-command": "/agent",
+				"agent-gateway-model": "hybrid-general", "agent-timeout-seconds": float64(600),
+				"agent-structured-output-policy": "extract-text",
+				"signal-send-timeout-seconds":    float64(15), "max-reply-chars": float64(1999),
+				"max-reply-chunks": float64(4),
 				"idle-nap-seconds": float64(300), "self-talk": true, "audit-content": false,
 			}
 		},
@@ -210,11 +246,11 @@ func validateSignalBotDoc(doc map[string]any) error {
 		return fmt.Errorf("mode must be single or multi")
 	}
 	backend := str(doc["backend"], "")
-	if backend != "opencode" && backend != "ollama" {
-		return fmt.Errorf("backend must be opencode or ollama")
+	if backend != "gateway" && backend != "ollama" {
+		return fmt.Errorf("backend must be gateway or ollama")
 	}
-	if backend == "opencode" && strings.TrimSpace(str(doc["gateway-model"], "")) == "" {
-		return fmt.Errorf("gateway-model is required for the opencode backend")
+	if backend == "gateway" && strings.TrimSpace(str(doc["gateway-model"], "")) == "" {
+		return fmt.Errorf("gateway-model is required for the gateway backend")
 	}
 	prompt := strings.TrimSpace(str(doc["system-prompt"], ""))
 	if prompt == "" || len(prompt) > 4000 {
@@ -226,10 +262,58 @@ func validateSignalBotDoc(doc map[string]any) error {
 	if err := numberInRange(doc, "idle-nap-seconds", 30, 86400); err != nil {
 		return err
 	}
-	for _, key := range []string{"self-talk", "audit-content"} {
+	if err := numberInRange(doc, "response-max-tokens", 16, 2048); err != nil {
+		return err
+	}
+	if err := numericInRange(doc, "temperature", 0, 2); err != nil {
+		return err
+	}
+	if err := numberInRange(doc, "chat-timeout-seconds", 10, 600); err != nil {
+		return err
+	}
+	for key, limits := range map[string][2]float64{
+		"max-input-chars":             {256, 20000},
+		"history-max-chars":           {0, 100000},
+		"history-ttl-seconds":         {300, 2592000},
+		"knowledge-timeout-seconds":   {1, 60},
+		"knowledge-report-limit":      {1, 10},
+		"knowledge-max-chars":         {1024, 20000},
+		"signal-send-timeout-seconds": {3, 60},
+		"max-reply-chars":             {500, 1999},
+		"max-reply-chunks":            {1, 20},
+	} {
+		if err := numberInRange(doc, key, limits[0], limits[1]); err != nil {
+			return err
+		}
+	}
+	if err := numberInRange(doc, "agent-timeout-seconds", 30, 1800); err != nil {
+		return err
+	}
+	for _, key := range []string{"structured-output-policy", "agent-structured-output-policy"} {
+		value := str(doc[key], "")
+		if value != "block" && value != "extract-text" && value != "allow" {
+			return fmt.Errorf("%s must be block, extract-text, or allow", key)
+		}
+	}
+	command := strings.TrimSpace(str(doc["agent-command"], ""))
+	if !regexp.MustCompile(`^/[a-z][a-z0-9_-]{1,30}$`).MatchString(command) {
+		return fmt.Errorf("agent-command must be a slash command such as /agent")
+	}
+	if doc["agent-enabled"] == true && strings.TrimSpace(str(doc["agent-gateway-model"], "")) == "" {
+		return fmt.Errorf("agent-gateway-model is required when agent mode is enabled")
+	}
+	for _, key := range []string{"self-talk", "audit-content", "agent-enabled", "knowledge-enabled"} {
 		if _, ok := doc[key].(bool); !ok {
 			return fmt.Errorf("%s must be true or false", key)
 		}
+	}
+	return nil
+}
+
+func numericInRange(doc map[string]any, key string, min, max float64) error {
+	v, ok := doc[key].(float64)
+	if !ok || v < min || v > max {
+		return fmt.Errorf("%s must be a number from %v to %v", key, min, max)
 	}
 	return nil
 }
@@ -267,6 +351,21 @@ func validateLitellmDoc(doc map[string]any) error {
 	if raw, ok := doc["router_budget_daily_usd"]; ok {
 		if _, bad := raw.(float64); !bad {
 			return fmt.Errorf("router_budget_daily_usd must be a number")
+		}
+	}
+	if raw, exists := doc["breaker_enabled"]; exists {
+		if _, ok := raw.(bool); !ok {
+			return fmt.Errorf("breaker_enabled must be true or false")
+		}
+	}
+	if _, exists := doc["breaker_allowed_fails"]; exists {
+		if err := numberInRange(doc, "breaker_allowed_fails", 0, 100); err != nil {
+			return err
+		}
+	}
+	if _, exists := doc["breaker_cooldown_seconds"]; exists {
+		if err := numberInRange(doc, "breaker_cooldown_seconds", 1, 86400); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -381,6 +480,11 @@ func (d scopeDefinition) normalizeDoc(doc map[string]any) map[string]any {
 		doc = map[string]any{}
 	}
 	if d.AliasSchema {
+		for key, value := range d.DefaultDoc() {
+			if _, ok := doc[key]; !ok {
+				doc[key] = value
+			}
+		}
 		aliases, _ := doc["aliases"].(map[string]any)
 		for name, v := range aliases {
 			a, _ := v.(map[string]any)

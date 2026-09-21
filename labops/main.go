@@ -250,16 +250,17 @@ type overview struct {
 }
 
 type server struct {
-	api       kubeReader
-	writer    kubeWriter
-	st        *store
-	reg       *registry
-	mutations bool
-	mu        sync.Mutex
-	cached    overview
-	cacheAt   time.Time
-	http      *http.Client
-	signalURL string
+	api        kubeReader
+	writer     kubeWriter
+	st         *store
+	reg        *registry
+	mutations  bool
+	mu         sync.Mutex
+	cached     overview
+	cacheAt    time.Time
+	http       *http.Client
+	signalURL  string
+	liteLLMURL string
 }
 
 func (s *server) operator() string {
@@ -270,8 +271,9 @@ func initControl(api kubeReader) (*server, error) {
 	kube, ok := api.(*kubeClient)
 	server := &server{
 		api: api, st: newStore(), reg: newRegistry(),
-		http:      &http.Client{Timeout: 20 * time.Second},
-		signalURL: strings.TrimRight(env("SIGNAL_API_URL", "http://signal-api.integrations.svc.cluster.local:8080"), "/"),
+		http:       &http.Client{Timeout: 20 * time.Second},
+		signalURL:  strings.TrimRight(env("SIGNAL_API_URL", "http://signal-api.integrations.svc.cluster.local:8080"), "/"),
+		liteLLMURL: strings.TrimRight(env("LITELLM_URL", defaultLiteLLMURL), "/"),
 	}
 	if ok {
 		// Reads remain available in read-only mode; every mutation is still

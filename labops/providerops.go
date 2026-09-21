@@ -20,7 +20,7 @@ import (
 
 const (
 	openRouterKeyURL       = "https://openrouter.ai/api/v1/key"
-	liteLLMURL             = "http://litellm.gateway.svc.cluster.local:4000"
+	defaultLiteLLMURL      = "http://litellm.gateway.svc.cluster.local:4000"
 	openRouterCredential   = "openrouter-labops"
 	providerResponseMaxLen = 256 << 10
 )
@@ -142,7 +142,11 @@ func (s *server) liteLLMRequest(ctx context.Context, method, path, masterKey str
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, liteLLMURL+path, reader)
+	baseURL := s.liteLLMURL
+	if baseURL == "" {
+		baseURL = defaultLiteLLMURL
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(baseURL, "/")+path, reader)
 	if err != nil {
 		return 0, err
 	}
@@ -157,7 +161,7 @@ func (s *server) liteLLMRequest(ctx context.Context, method, path, masterKey str
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, providerResponseMaxLen))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, fmt.Errorf("LiteLLM credential API returned HTTP %d", resp.StatusCode)
+		return resp.StatusCode, fmt.Errorf("LiteLLM API returned HTTP %d", resp.StatusCode)
 	}
 	return resp.StatusCode, nil
 }

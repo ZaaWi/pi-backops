@@ -266,10 +266,10 @@ func TestSignalBotValidation(t *testing.T) {
 	if err := d.Validate(doc); err != nil {
 		t.Fatalf("default signal document: %v", err)
 	}
-	doc["backend"] = "opencode"
+	doc["backend"] = "gateway"
 	doc["gateway-model"] = ""
 	if err := d.Validate(doc); err == nil {
-		t.Fatal("opencode without a gateway model must fail")
+		t.Fatal("gateway without a model alias must fail")
 	}
 	doc = d.normalizeDoc(nil)
 	doc["idle-nap-seconds"] = float64(2)
@@ -281,7 +281,7 @@ func TestSignalBotValidation(t *testing.T) {
 func TestSignalConfigMapRoundTripPreservesTypes(t *testing.T) {
 	d := signalBotScope()
 	doc := d.docFromConfigMap(map[string]string{
-		"mode": "multi", "backend": "opencode", "gateway-model": "hybrid-general",
+		"mode": "multi", "backend": "gateway", "gateway-model": "hybrid-general",
 		"system-prompt": "Be useful.", "max-context": "14", "idle-nap-seconds": "600",
 		"self-talk": "false", "audit-content": "true",
 	})

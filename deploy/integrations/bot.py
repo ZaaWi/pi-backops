@@ -4,10 +4,14 @@
 Listens for Signal messages over the signal-cli-rest-api WebSocket and
 answers each one using an LLM backend:
 
-  * ``opencode`` - talks to the optional OpenCode agent server. The bot does
-    not manage that service's model or scaling lifecycle.
+  * ``gateway`` - sends ordinary chat directly to the governed LiteLLM
+    OpenAI-compatible endpoint.
   * ``ollama`` - talks to the local Ollama deployment. Optional legacy
     scale-to-zero support can be enabled with ``LLM_MANAGE_SCALING``.
+
+OpenCode is deliberately separate from ordinary chat and is reached only by
+the explicit ``/agent`` command when agent mode is enabled. This keeps a simple
+conversation from inheriting an agent's large tool prompt and execution cost.
 
 Behaviour is read LIVE from the ConfigMap ``signal-bot-config`` in the pod's
 own namespace (mode: single-turn vs multi-turn, backend choice, prompt,
@@ -66,7 +70,7 @@ WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 MAX_REPLY_CHARS = 1999
 SCALE_READY_TIMEOUT_SECONDS = 150
-OLLAMA_REQUEST_TIMEOUT_SECONDS = 300
+DEFAULT_AGENT_TIMEOUT_SECONDS = 600
 CONFIG_REFRESH_SECONDS = 10
 NAP_TICK_SECONDS = 30
 RECONNECT_MAX_SECONDS = 60
@@ -74,10 +78,7 @@ KNOWLEDGE_CACHE_SECONDS = 15
 KNOWLEDGE_REPORT_LIMIT = 2
 KNOWLEDGE_MAX_CHARS = 5000
 MESSAGE_QUEUE_SIZE = 32
-MAX_INPUT_CHARS = 4000
 CONVERSATION_TTL_SECONDS = 86400
-OLLAMA_MAX_TOKENS = 256
-OLLAMA_TEMPERATURE = 0.2
 
 
 # --------------------------------------------------------------------------- #
@@ -96,6 +97,8 @@ class Settings:
     signal_api_url: str = "http://signal-api.integrations.svc.cluster.local:8080"
     signal_account: str = ""
     allowed_numbers_extra: str = ""
+    gateway_url: str = "http://litellm.gateway.svc.cluster.local:4000/v1"
+    gateway_api_key: str = ""
     opencode_url: str = "http://opencode.opencode.svc.cluster.local:4096"
     opencode_username: str = "opencode"
     opencode_password: str = ""
@@ -115,9 +118,6 @@ class Settings:
     redis_stream_maxlen: int = 5000
     conversation_ttl_seconds: int = CONVERSATION_TTL_SECONDS
     message_queue_size: int = MESSAGE_QUEUE_SIZE
-    max_input_chars: int = MAX_INPUT_CHARS
-    ollama_max_tokens: int = OLLAMA_MAX_TOKENS
-    ollama_temperature: float = OLLAMA_TEMPERATURE
     http_timeout: int = 30
 
     @classmethod
@@ -130,6 +130,8 @@ class Settings:
             signal_api_url=os.environ.get("SIGNAL_API_URL", cls.signal_api_url),
             signal_account=os.environ.get("SIGNAL_ACCOUNT", ""),
             allowed_numbers_extra=os.environ.get("ALLOWED_NUMBERS", ""),
+            gateway_url=os.environ.get("GATEWAY_URL", cls.gateway_url).rstrip("/"),
+            gateway_api_key=os.environ.get("GATEWAY_API_KEY", ""),
             opencode_url=os.environ.get("OPENCODE_URL", cls.opencode_url),
             opencode_username=os.environ.get("OPENCODE_USERNAME", cls.opencode_username),
             opencode_password=os.environ.get("OPENCODE_PASSWORD", ""),
@@ -161,16 +163,6 @@ class Settings:
             message_queue_size=max(
                 1, int(os.environ.get("MESSAGE_QUEUE_SIZE", MESSAGE_QUEUE_SIZE))
             ),
-            max_input_chars=max(
-                256, int(os.environ.get("MAX_INPUT_CHARS", MAX_INPUT_CHARS))
-            ),
-            ollama_max_tokens=max(
-                32, int(os.environ.get("OLLAMA_MAX_TOKENS", OLLAMA_MAX_TOKENS))
-            ),
-            ollama_temperature=min(
-                2.0,
-                max(0.0, float(os.environ.get("OLLAMA_TEMPERATURE", OLLAMA_TEMPERATURE))),
-            ),
             http_timeout=int(os.environ.get("HTTP_TIMEOUT", "30")),
         )
 
@@ -187,8 +179,27 @@ class Settings:
 
 CONFIG_DEFAULTS = {
     "mode": "single",
-    "backend": "opencode",
+    "backend": "gateway",
     "gateway-model": "hybrid-general",
+    "response-max-tokens": "256",
+    "temperature": "0.2",
+    "chat-timeout-seconds": "90",
+    "max-input-chars": "4000",
+    "history-ttl-seconds": "86400",
+    "history-max-chars": "12000",
+    "knowledge-enabled": "true",
+    "knowledge-timeout-seconds": "10",
+    "knowledge-report-limit": "2",
+    "knowledge-max-chars": "5000",
+    "signal-send-timeout-seconds": "15",
+    "max-reply-chars": "1999",
+    "max-reply-chunks": "4",
+    "structured-output-policy": "block",
+    "agent-enabled": "true",
+    "agent-command": "/agent",
+    "agent-gateway-model": "hybrid-general",
+    "agent-timeout-seconds": "600",
+    "agent-structured-output-policy": "extract-text",
     "self-talk": "false",
     "system-prompt": (
         "You are a concise, helpful assistant running on the user's homelab "
@@ -218,11 +229,58 @@ def load_runtime_config(data: dict[str, str]) -> dict:
         raw["idle-nap-seconds"] = max(30, int(raw["idle-nap-seconds"]))
     except ValueError:
         raw["idle-nap-seconds"] = int(CONFIG_DEFAULTS["idle-nap-seconds"])
-    if raw["backend"] not in ("opencode", "ollama"):
+    # ``opencode`` was the historical ordinary-chat backend. Treat it as a
+    # migration alias for direct gateway chat so an older live ConfigMap cannot
+    # accidentally restore the oversized agent path during rollout.
+    if raw["backend"] == "opencode":
+        raw["backend"] = "gateway"
+    if raw["backend"] not in ("gateway", "ollama"):
         raw["backend"] = CONFIG_DEFAULTS["backend"]
     if raw["mode"] not in ("single", "multi"):
         raw["mode"] = CONFIG_DEFAULTS["mode"]
-    for name in ("self-talk", "audit-content"):
+    integer_fields = {
+        "response-max-tokens": (16, 2048),
+        "chat-timeout-seconds": (10, 600),
+        "agent-timeout-seconds": (30, 1800),
+        "max-input-chars": (256, 20000),
+        "history-ttl-seconds": (300, 2592000),
+        "history-max-chars": (0, 100000),
+        "knowledge-timeout-seconds": (1, 60),
+        "knowledge-report-limit": (1, 10),
+        "knowledge-max-chars": (1024, 20000),
+        "signal-send-timeout-seconds": (3, 60),
+        "max-reply-chars": (500, 1999),
+        "max-reply-chunks": (1, 20),
+    }
+    for name, (minimum, maximum) in integer_fields.items():
+        try:
+            raw[name] = min(maximum, max(minimum, int(raw[name])))
+        except (TypeError, ValueError):
+            raw[name] = int(CONFIG_DEFAULTS[name])
+    try:
+        raw["temperature"] = min(2.0, max(0.0, float(raw["temperature"])))
+    except (TypeError, ValueError):
+        raw["temperature"] = float(CONFIG_DEFAULTS["temperature"])
+    if raw["structured-output-policy"] not in ("block", "extract-text", "allow"):
+        raw["structured-output-policy"] = CONFIG_DEFAULTS["structured-output-policy"]
+    if raw["agent-structured-output-policy"] not in (
+        "block",
+        "extract-text",
+        "allow",
+    ):
+        raw["agent-structured-output-policy"] = CONFIG_DEFAULTS[
+            "agent-structured-output-policy"
+        ]
+    command = str(raw.get("agent-command") or "").strip().lower()
+    if not re.fullmatch(r"/[a-z][a-z0-9_-]{1,30}", command):
+        command = CONFIG_DEFAULTS["agent-command"]
+    raw["agent-command"] = command
+    for name in (
+        "self-talk",
+        "audit-content",
+        "agent-enabled",
+        "knowledge-enabled",
+    ):
         raw[name] = str(raw.get(name, "false")).strip().lower() in (
             "1",
             "true",
@@ -456,7 +514,22 @@ class ConversationStore:
                 turns.append({"role": item["role"], "content": content})
         return turns
 
-    def load(self, source: str, max_turns: int) -> list[dict[str, str]]:
+    @staticmethod
+    def _bounded(
+        turns: list[dict[str, str]], max_turns: int, max_chars: int | None
+    ) -> list[dict[str, str]]:
+        bounded = turns[-2 * max(0, max_turns) :] if max_turns > 0 else []
+        if not max_chars or max_chars < 0:
+            return bounded
+        # Drop complete oldest user/assistant pairs so a character cap never
+        # leaves an orphaned assistant message at the front of the prompt.
+        while bounded and sum(len(item["content"]) for item in bounded) > max_chars:
+            bounded = bounded[2:]
+        return bounded
+
+    def load(
+        self, source: str, max_turns: int, max_chars: int | None = None
+    ) -> list[dict[str, str]]:
         key = self._key(source)
         with self._lock:
             memory = list(self._memory.get(key, []))
@@ -464,21 +537,27 @@ class ConversationStore:
         # If clearing Redis failed, do not resurrect its older value. A later
         # successful append replaces the remote value and removes this marker.
         if locally_cleared:
-            return memory[-2 * max_turns :]
+            return self._bounded(memory, max_turns, max_chars)
         if self.redis is None:
-            return memory[-2 * max_turns :]
+            return self._bounded(memory, max_turns, max_chars)
         try:
             raw = self.redis.execute("GET", key)
             turns = self._valid_turns(json.loads(raw)) if raw else []
             with self._lock:
                 self._memory[key] = turns
-            return turns[-2 * max_turns :]
+            return self._bounded(turns, max_turns, max_chars)
         except (RedisError, OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
             LOG.warning("Conversation history read failed; using memory: %s", exc)
-            return memory[-2 * max_turns :]
+            return self._bounded(memory, max_turns, max_chars)
 
     def append(
-        self, source: str, text: str, reply: str, max_turns: int
+        self,
+        source: str,
+        text: str,
+        reply: str,
+        max_turns: int,
+        max_chars: int | None = None,
+        ttl_seconds: int | None = None,
     ) -> None:
         key = self._key(source)
         with self._lock:
@@ -489,7 +568,7 @@ class ConversationStore:
                     {"role": "assistant", "content": reply},
                 )
             )
-            turns = turns[-2 * max_turns :]
+            turns = self._bounded(turns, max_turns, max_chars)
             self._memory[key] = turns
         if self.redis is None:
             return
@@ -499,7 +578,7 @@ class ConversationStore:
                 key,
                 json.dumps(turns, ensure_ascii=False, separators=(",", ":")),
                 "EX",
-                self.ttl_seconds,
+                ttl_seconds or self.ttl_seconds,
             )
             with self._lock:
                 self._cleared.discard(key)
@@ -717,8 +796,9 @@ def compact_state_value(value: object) -> object:
 class ReportKnowledge:
     """Fetch and compact the dashboard's report feed and live sensor state."""
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, runtime: "RuntimeConfig | None" = None):
         self.settings = settings
+        self.runtime = runtime
         self._lock = threading.Lock()
         self._cached_at = 0.0
         self._cached: dict = {}
@@ -728,7 +808,10 @@ class ReportKnowledge:
             self.settings.iot_api_url.rstrip("/") + path,
             headers={"Accept": "application/json"},
         )
-        with urllib.request.urlopen(request, timeout=self.settings.http_timeout) as response:
+        timeout = self.settings.http_timeout
+        if self.runtime is not None:
+            timeout = int(self.runtime.config["knowledge-timeout-seconds"])
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read())
 
     def snapshot(self) -> dict:
@@ -776,6 +859,9 @@ class ReportKnowledge:
 
     def direct_answer(self, query: str) -> str | None:
         """Answer unambiguous live-data questions without waking the LLM."""
+
+        if self.runtime is not None and not self.runtime.config["knowledge-enabled"]:
+            return None
 
         words = set(re.findall(r"[a-z0-9_]+", query.lower()))
         if words & HISTORICAL_REQUEST_TERMS:
@@ -866,6 +952,8 @@ class ReportKnowledge:
         )
 
     def context(self, query: str) -> str:
+        if self.runtime is not None and not self.runtime.config["knowledge-enabled"]:
+            return ""
         if not needs_report_knowledge(query):
             return ""
         try:
@@ -885,7 +973,13 @@ class ReportKnowledge:
             for sensor, values in list(raw_state.items())[:20]
             if isinstance(values, dict)
         }
-        report_limit = self.settings.knowledge_report_limit
+        config = self.runtime.config if self.runtime is not None else {}
+        report_limit = int(
+            config.get("knowledge-report-limit", self.settings.knowledge_report_limit)
+        )
+        max_chars = int(
+            config.get("knowledge-max-chars", self.settings.knowledge_max_chars)
+        )
         if knowledge_terms(query) & LIVE_KNOWLEDGE_TERMS:
             report_limit = 1
         reports = select_report_messages(snapshot.get("messages", []), query, report_limit)
@@ -903,19 +997,19 @@ class ReportKnowledge:
             payload["live_status"] = snapshot.get("status", {})
 
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        if len(encoded) > self.settings.knowledge_max_chars:
+        if len(encoded) > max_chars:
             # Preserve valid JSON and the newest/relevant facts. Details are the
             # least valuable and are removed before dropping any report.
             for report in payload["recent_and_relevant_reports"]:
                 report.pop("details", None)
             encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         while (
-            len(encoded) > self.settings.knowledge_max_chars
+            len(encoded) > max_chars
             and len(payload["recent_and_relevant_reports"]) > 1
         ):
             payload["recent_and_relevant_reports"].pop()
             encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        if len(encoded) > self.settings.knowledge_max_chars and "live_sensor_state" in payload:
+        if len(encoded) > max_chars and "live_sensor_state" in payload:
             full_state = payload["live_sensor_state"]
             payload["live_sensor_state"] = {}
             for sensor, values in full_state.items():
@@ -923,11 +1017,11 @@ class ReportKnowledge:
                 candidate = json.dumps(
                     payload, ensure_ascii=False, separators=(",", ":")
                 )
-                if len(candidate) > self.settings.knowledge_max_chars:
+                if len(candidate) > max_chars:
                     payload["live_sensor_state"].pop(sensor)
                     break
                 encoded = candidate
-        if len(encoded) > self.settings.knowledge_max_chars:
+        if len(encoded) > max_chars:
             payload.pop("live_status", None)
             encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
@@ -959,6 +1053,7 @@ class RuntimeConfig:
         self._allowed_secret = settings.allowed_numbers_extra
         self._allowed_document = ""
         self._signal_account = settings.signal_account
+        self._gateway_api_key = settings.gateway_api_key
 
     @property
     def config(self) -> dict:
@@ -976,6 +1071,13 @@ class RuntimeConfig:
 
         with self._lock:
             return self._signal_account
+
+    @property
+    def gateway_api_key(self) -> str:
+        """Current gateway credential, hot-refreshed without logging it."""
+
+        with self._lock:
+            return self._gateway_api_key
 
     def refresh(self) -> None:
         """Fetch the ConfigMap from the Kubernetes API and merge it in."""
@@ -1028,6 +1130,12 @@ class RuntimeConfig:
             account = normalize_phone_number(account_raw)
             if account_raw and account is None:
                 raise ValueError("signal-account is not a valid E.164 number")
+            gateway_key_encoded = secret_data.get("gateway-api-key", "")
+            gateway_key = (
+                base64.b64decode(gateway_key_encoded, validate=True).decode().strip()
+                if gateway_key_encoded
+                else self.gateway_api_key
+            )
             self._allowed_secret = allowed_secret
             self._allowed_document = allowed_document
         except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as exc:
@@ -1036,6 +1144,7 @@ class RuntimeConfig:
             LOG.warning("Signal allowlist Secret refresh failed; retaining previous value: %s", exc)
             document_numbers = parse_allowed_senders_document(self._allowed_document)
             account = self.signal_account
+            gateway_key = self.gateway_api_key
         merged = load_runtime_config(payload.get("data") or {})
         allowed_env = parse_allowed_numbers(self._allowed_secret)
         allowed_cm = parse_allowed_numbers(merged["allowed-numbers"])
@@ -1043,11 +1152,16 @@ class RuntimeConfig:
             dict.fromkeys([*document_numbers, *allowed_env, *allowed_cm])
         )
         with self._lock:
-            changed = merged != self._config or (account and account != self._signal_account)
+            changed = (
+                merged != self._config
+                or (account and account != self._signal_account)
+                or gateway_key != self._gateway_api_key
+            )
             if changed:
                 self._config = merged
                 if account:
                     self._signal_account = account
+                self._gateway_api_key = gateway_key
                 self._revision += 1
                 LOG.info("Runtime configuration updated (revision=%d)", self._revision)
 
@@ -1062,11 +1176,19 @@ class RuntimeConfig:
 # --------------------------------------------------------------------------- #
 
 
-def chunk_text(text: str, size: int = MAX_REPLY_CHARS) -> list[str]:
+def chunk_text(
+    text: str, size: int = MAX_REPLY_CHARS, max_chunks: int | None = None
+) -> list[str]:
     """Split long text into Signal-safe message chunks."""
 
     length = max(1, size)
-    return [text[index : index + length] for index in range(0, len(text), length)]
+    chunks = [text[index : index + length] for index in range(0, len(text), length)]
+    if max_chunks is None or len(chunks) <= max_chunks:
+        return chunks
+    chunks = chunks[: max(1, max_chunks)]
+    marker = "\n… response truncated by configured reply limit"
+    chunks[-1] = chunks[-1][: max(0, length - len(marker))] + marker
+    return chunks
 
 
 def signal_send(
@@ -1075,6 +1197,8 @@ def signal_send(
     text: str,
     timeout: int = 30,
     account: str | None = None,
+    chunk_size: int = MAX_REPLY_CHARS,
+    max_chunks: int | None = None,
 ) -> list[int]:
     """Send a text message over the Signal REST API, chunked if too long.
 
@@ -1088,7 +1212,7 @@ def signal_send(
         raise RuntimeError("signal send failed: no active Signal account")
     if not text:
         return timestamps
-    for chunk in chunk_text(text):
+    for chunk in chunk_text(text, chunk_size, max_chunks):
         body = json.dumps(
             {"message": chunk, "number": sender, "recipients": [recipient]}
         ).encode()
@@ -1528,8 +1652,15 @@ class Backend:
     def history(self, source: str, text: str, reply: str) -> None:
         if self.runtime.config["mode"] != "multi":
             return
-        max_context = int(self.runtime.config["max-context"])
-        self.conversations.append(source, text, reply, max_context)
+        config = self.runtime.config
+        self.conversations.append(
+            source,
+            text,
+            reply,
+            int(config["max-context"]),
+            int(config["history-max-chars"]),
+            int(config["history-ttl-seconds"]),
+        )
 
     def context_messages(self, source: str, text: str) -> list[dict[str, str]]:
         system_text = self.runtime.config["system-prompt"]
@@ -1539,8 +1670,11 @@ class Backend:
         system = {"role": "system", "content": system_text}
         if self.runtime.config["mode"] != "multi":
             return [system, {"role": "user", "content": text}]
+        config = self.runtime.config
         history = self.conversations.load(
-            source, int(self.runtime.config["max-context"])
+            source,
+            int(config["max-context"]),
+            int(config["history-max-chars"]),
         )
         return [system] + history + [{"role": "user", "content": text}]
 
@@ -1571,6 +1705,122 @@ class Backend:
         raise NotImplementedError
 
 
+class UnsafeStructuredOutput(RuntimeError):
+    """A model returned protocol data that is unsafe to forward as chat text."""
+
+
+def _extract_structured_text(value: object) -> str | None:
+    """Extract a user-facing string from a small set of known JSON shapes."""
+
+    if isinstance(value, dict):
+        for key in ("answer", "text", "content", "message", "result", "output"):
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+            nested = _extract_structured_text(candidate)
+            if nested:
+                return nested
+    elif isinstance(value, list):
+        extracted = [_extract_structured_text(item) for item in value]
+        text = "\n".join(item for item in extracted if item)
+        return text or None
+    return None
+
+
+def safe_model_reply(value: object, policy: str = "block") -> str:
+    """Return safe conversational text or reject raw JSON/tool protocol.
+
+    Models occasionally emit an agent envelope instead of prose. Passing that
+    envelope directly to Signal exposes implementation details and creates a
+    poor user experience. Plain text is preserved. JSON is handled according
+    to the explicit runtime policy.
+    """
+
+    if isinstance(value, (dict, list)):
+        structured = value
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    else:
+        text = str(value or "").strip()
+        if not text:
+            raise RuntimeError("model returned an empty response")
+        candidate = text
+        if candidate.startswith("```") and candidate.endswith("```"):
+            candidate = candidate[3:-3].strip()
+            if candidate.lower().startswith("json"):
+                candidate = candidate[4:].lstrip()
+        if not candidate or candidate[0] not in "[{":
+            return text
+        try:
+            structured = json.loads(candidate)
+        except (TypeError, ValueError):
+            return text
+    if policy == "allow":
+        return text
+    if policy == "extract-text":
+        extracted = _extract_structured_text(structured)
+        if extracted:
+            return extracted
+    raise UnsafeStructuredOutput("model returned structured agent output")
+
+
+class GatewayRequestError(RuntimeError):
+    """A direct LiteLLM request failed without retaining sensitive bodies."""
+
+    def __init__(self, status: int, detail: str):
+        self.status = status
+        compact = " ".join(str(detail).split())[:300]
+        super().__init__(f"gateway request failed: HTTP {status}: {compact}")
+
+
+class GatewayBackend(Backend):
+    """Send ordinary conversation directly to the governed LiteLLM gateway."""
+
+    def _ask(self, source: str, text: str) -> str:
+        config = self.runtime.config
+        api_key = self.runtime.gateway_api_key
+        if not api_key:
+            raise RuntimeError("gateway credential is not configured")
+        body = json.dumps(
+            {
+                "model": config["gateway-model"],
+                "messages": self.context_messages(source, text),
+                "stream": False,
+                "max_tokens": int(config["response-max-tokens"]),
+                "temperature": float(config["temperature"]),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()
+        request = urllib.request.Request(
+            self.settings.gateway_url + "/chat/completions",
+            data=body,
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=int(config["chat-timeout-seconds"])
+            ) as response:
+                payload = json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            # Do not retain the provider body: some upstreams echo request
+            # details. The status is sufficient for safe classification and a
+            # correlation ID is added by the message-processing boundary.
+            raise GatewayRequestError(exc.code, "request rejected") from exc
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise RuntimeError(f"gateway request failed: {exc}") from exc
+        choices = payload.get("choices") or []
+        if not choices:
+            raise RuntimeError("gateway response contained no choices")
+        message = choices[0].get("message") or {}
+        return safe_model_reply(
+            message.get("content"), config["structured-output-policy"]
+        )
+
+
 class OllamaBackend(Backend):
     """Talk to the local Ollama deployment via its OpenAI-compatible endpoint."""
 
@@ -1587,6 +1837,7 @@ class OllamaBackend(Backend):
         self.scale = scale
 
     def _ask(self, source: str, text: str) -> str:
+        config = self.runtime.config
         self.scale.request_started()
         try:
             self.scale.ensure_up()
@@ -1596,8 +1847,8 @@ class OllamaBackend(Backend):
                     "model": self.settings.ollama_model,
                     "messages": messages,
                     "stream": False,
-                    "max_tokens": self.settings.ollama_max_tokens,
-                    "temperature": self.settings.ollama_temperature,
+                    "max_tokens": int(config["response-max-tokens"]),
+                    "temperature": float(config["temperature"]),
                 }
             ).encode()
             request = urllib.request.Request(
@@ -1608,7 +1859,7 @@ class OllamaBackend(Backend):
             )
             try:
                 with urllib.request.urlopen(
-                    request, timeout=OLLAMA_REQUEST_TIMEOUT_SECONDS
+                    request, timeout=int(config["chat-timeout-seconds"])
                 ) as response:
                     payload = json.loads(response.read())
             except (urllib.error.URLError, OSError, ValueError) as exc:
@@ -1618,7 +1869,10 @@ class OllamaBackend(Backend):
         choices = payload.get("choices") or []
         if not choices:
             raise RuntimeError("ollama response contained no choices")
-        return str(choices[0].get("message", {}).get("content", "")).strip()
+        return safe_model_reply(
+            choices[0].get("message", {}).get("content", ""),
+            config["structured-output-policy"],
+        )
 
 
 class OpenCodeRequestError(RuntimeError):
@@ -1653,6 +1907,11 @@ class OpenCodeBackend(Backend):
             ).decode()
         return f"Basic {self._auth}"
 
+    def run_agent(self, source: str, text: str) -> str:
+        """Execute an explicit agent task without adding it to chat history."""
+
+        return self._ask(source, text)
+
     def _request(self, method: str, path: str, data: dict | None = None) -> dict:
         request = urllib.request.Request(
             self.settings.opencode_url + path,
@@ -1664,7 +1923,12 @@ class OpenCodeBackend(Backend):
             request.data = json.dumps(data).encode()
         try:
             with urllib.request.urlopen(
-                request, timeout=OLLAMA_REQUEST_TIMEOUT_SECONDS
+                request,
+                timeout=int(
+                    self.runtime.config.get(
+                        "agent-timeout-seconds", DEFAULT_AGENT_TIMEOUT_SECONDS
+                    )
+                ),
             ) as response:
                 return json.loads(response.read())
         except urllib.error.HTTPError as exc:
@@ -1741,7 +2005,11 @@ class OpenCodeBackend(Backend):
     def _ask(self, source: str, text: str) -> str:
         config = self.runtime.config
         mode = config["mode"]
-        model_alias = str(config.get("gateway-model") or "").strip() or None
+        model_alias = (
+            str(config.get("agent-gateway-model") or config.get("gateway-model") or "")
+            .strip()
+            or None
+        )
         new_session = False
         if mode == "multi":
             with self._session_lock:
@@ -1766,7 +2034,9 @@ class OpenCodeBackend(Backend):
         history = None
         if new_session:
             history = self.conversations.load(
-                source, int(config["max-context"])
+                source,
+                int(config["max-context"]),
+                int(config["history-max-chars"]),
             )
         try:
             message = self._send_message(session_id, text, history)
@@ -1781,7 +2051,11 @@ class OpenCodeBackend(Backend):
                 self._sessions.pop(source, None)
                 session_id = self._new_session(model_alias)
                 self._remember_session(source, session_id)
-            history = self.conversations.load(source, int(config["max-context"]))
+            history = self.conversations.load(
+                source,
+                int(config["max-context"]),
+                int(config["history-max-chars"]),
+            )
             message = self._send_message(session_id, text, history)
         error = self._message_error(message)
         if error:
@@ -1793,7 +2067,9 @@ class OpenCodeBackend(Backend):
         ]
         if not texts:
             raise RuntimeError("opencode reply contained no text")
-        return "\n".join(texts).strip()
+        return safe_model_reply(
+            "\n".join(texts), config["agent-structured-output-policy"]
+        )
 
 
 def make_backend(
@@ -1803,7 +2079,7 @@ def make_backend(
     conversations: ConversationStore | None = None,
     knowledge: ReportKnowledge | None = None,
 ) -> Backend:
-    knowledge = knowledge or ReportKnowledge(settings)
+    knowledge = knowledge or ReportKnowledge(settings, runtime)
     if runtime.config["backend"] == "ollama":
         return OllamaBackend(
             settings,
@@ -1813,7 +2089,7 @@ def make_backend(
             ScaleController(settings),
             conversations,
         )
-    return OpenCodeBackend(settings, runtime, redis, knowledge, conversations)
+    return GatewayBackend(settings, runtime, redis, knowledge, conversations)
 
 
 # --------------------------------------------------------------------------- #
@@ -1831,6 +2107,8 @@ class BotMetrics:
         "signal_messages_dropped_total",
         "signal_direct_answers_total",
         "signal_commands_total",
+        "signal_chat_requests_total",
+        "signal_agent_requests_total",
         "signal_backend_errors_total",
         "signal_send_errors_total",
     )
@@ -1890,10 +2168,11 @@ class Bot:
         self.conversations = ConversationStore(
             self.redis, settings.conversation_ttl_seconds
         )
-        self.knowledge = ReportKnowledge(settings)
+        self.knowledge = ReportKnowledge(settings, self.runtime)
         self.metrics = BotMetrics()
         self._backend: Backend | None = None
         self._backend_name: str | None = None
+        self._agent_backend: OpenCodeBackend | None = None
         self._backend_lock = threading.Lock()
         self._ws_connected = threading.Event()
         self._message_queue: queue.Queue[str] = queue.Queue(
@@ -1933,6 +2212,19 @@ class Bot:
                 LOG.info("LLM backend initialized: %s", backend_name)
             return self._backend
 
+    def _get_agent_backend(self) -> OpenCodeBackend:
+        with self._backend_lock:
+            if self._agent_backend is None:
+                self._agent_backend = OpenCodeBackend(
+                    self.settings,
+                    self.runtime,
+                    self.redis,
+                    self.knowledge,
+                    self.conversations,
+                )
+                LOG.info("Explicit OpenCode agent backend initialized")
+            return self._agent_backend
+
     def ws_headers(self) -> dict[str, str] | None:
         return None
 
@@ -1959,35 +2251,68 @@ class Bot:
         if not text.startswith("/"):
             return None
         command = text.split(maxsplit=1)[0].lower().split("@", 1)[0]
+        agent_command = config["agent-command"]
         if command == "/help":
+            agent_help = (
+                f"\n{agent_command} <task> — run an explicit agent task"
+                if config["agent-enabled"]
+                else ""
+            )
             return (
                 command,
                 "Available commands:\n"
                 "/status — show the active backend and conversation mode\n"
                 "/reset — forget your saved conversation and agent session\n"
-                "/help — show this message",
+                "/help — show this message"
+                + agent_help,
             )
         if command == "/status":
-            route = ""
-            if config["backend"] == "opencode" and config.get("gateway-model"):
-                route = f" via {config['gateway-model']}"
+            route = (
+                f" via {config['gateway-model']}"
+                if config["backend"] == "gateway" and config.get("gateway-model")
+                else ""
+            )
+            agent_status = "enabled" if config["agent-enabled"] else "disabled"
             return (
                 command,
                 f"Signal bot is online. Backend: {config['backend']}{route}. "
                 f"Conversation mode: {config['mode']}. "
+                f"Agent mode: {agent_status}. "
                 f"Queue: {self._message_queue.qsize()}/{self.settings.message_queue_size}.",
             )
         if command == "/reset":
             self.conversations.clear(source)
             with self._backend_lock:
                 backend = self._backend
+                agent_backend = self._agent_backend
             if backend is not None:
                 backend.discard_session(source)
+            if agent_backend is not None:
+                agent_backend.discard_session(source)
             return (command, "Conversation reset. Your next message starts fresh.")
+        if command == agent_command:
+            if not config["agent-enabled"]:
+                return (command, "Agent mode is disabled by the operator.")
+            if len(text.split(maxsplit=1)) == 1 or not text.split(maxsplit=1)[1].strip():
+                return (command, f"Usage: {agent_command} <task>")
+            return None
         return (
             "unknown",
             f"Unknown command: {command}. Send /help to see the available commands.",
         )
+
+    @staticmethod
+    def _agent_task(text: str, config: dict) -> str | None:
+        """Return an explicit agent task, never an ordinary slash command."""
+
+        if not config.get("agent-enabled") or not text.startswith("/"):
+            return None
+        parts = text.split(maxsplit=1)
+        command = parts[0].lower().split("@", 1)[0]
+        if command != config.get("agent-command") or len(parts) != 2:
+            return None
+        task = parts[1].strip()
+        return task or None
 
     def process_envelope(self, raw: str) -> None:
         account = self.runtime.signal_account
@@ -2046,36 +2371,49 @@ class Bot:
             len(event["text"]),
         )
         try:
+            agent_task = self._agent_task(event["text"], config)
             command_result = self._command_reply(
                 event["source"], event["text"], config
             )
             audit_event = "chat"
             command_name = None
+            effective_backend = config["backend"]
             if command_result is not None:
                 command_name, reply = command_result
                 audit_event = "command"
                 self.metrics.increment("signal_commands_total")
-            elif len(event["text"]) > self.settings.max_input_chars:
+            elif len(event["text"]) > int(config["max-input-chars"]):
                 reply = (
                     f"That message is too long. Please keep it under "
-                    f"{self.settings.max_input_chars} characters."
+                    f"{config['max-input-chars']} characters."
                 )
             else:
                 try:
-                    reply = self.knowledge.direct_answer(event["text"])
-                    if reply is not None:
-                        self.metrics.increment("signal_direct_answers_total")
-                        if config["mode"] == "multi":
-                            self.conversations.append(
-                                event["source"],
-                                event["text"],
-                                reply,
-                                int(config["max-context"]),
-                            )
-                    else:
-                        reply = self._get_backend().chat(
-                            event["source"], event["text"]
+                    if agent_task is not None:
+                        audit_event = "agent"
+                        effective_backend = "opencode-agent"
+                        self.metrics.increment("signal_agent_requests_total")
+                        reply = self._get_agent_backend().run_agent(
+                            event["source"], agent_task
                         )
+                    else:
+                        self.metrics.increment("signal_chat_requests_total")
+                        reply = self.knowledge.direct_answer(event["text"])
+                        if reply is not None:
+                            self.metrics.increment("signal_direct_answers_total")
+                            if config["mode"] == "multi":
+                                self.conversations.append(
+                                    event["source"],
+                                    event["text"],
+                                    reply,
+                                    int(config["max-context"]),
+                                    int(config["history-max-chars"]),
+                                    int(config["history-ttl-seconds"]),
+                                )
+                        else:
+                            reply = self._get_backend().chat(
+                                event["source"], event["text"]
+                            )
                     if not reply:
                         raise RuntimeError("model returned an empty response")
                 except Exception as exc:  # backend failures must not kill the worker
@@ -2092,7 +2430,13 @@ class Bot:
                     )
             try:
                 timestamps = signal_send(
-                    self.settings, event["source"], reply, account=account
+                    self.settings,
+                    event["source"],
+                    reply,
+                    timeout=int(config["signal-send-timeout-seconds"]),
+                    account=account,
+                    chunk_size=int(config["max-reply-chars"]),
+                    max_chunks=int(config["max-reply-chunks"]),
                 )
                 self._record_outbound(timestamps)
                 self.metrics.increment("signal_messages_answered_total")
@@ -2106,7 +2450,7 @@ class Bot:
                 "request_id": request_id,
                 "event": audit_event,
                 "mode": config["mode"],
-                "backend": config["backend"],
+                "backend": effective_backend,
                 "text_chars": len(event["text"]),
                 "reply_chars": len(reply),
                 "duration_ms": int((time.monotonic() - started) * 1000),

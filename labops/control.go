@@ -12,8 +12,11 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -34,6 +37,7 @@ type fieldView struct {
 	Required bool      `json:"required,omitempty"`
 	Min      *float64  `json:"min,omitempty"`
 	Max      *float64  `json:"max,omitempty"`
+	Step     *float64  `json:"step,omitempty"`
 }
 
 type scopeView struct {
@@ -423,7 +427,8 @@ func (s *server) writeDocumentScope(w http.ResponseWriter, r *http.Request, d sc
 }
 
 // applyDocument is the change-protocol Apply step for the gateway: render the
-// config, patch the ConfigMap, restart the proxy, verify the rollout.
+// config, persist it, hot-apply breaker-only changes, or roll out structural
+// routing changes, and then verify dependent consumers.
 func (s *server) applyDocument(ctx context.Context, d scopeDefinition, doc map[string]any) error {
 	if d.ConfigMap != nil {
 		return s.applyLiveConfigMap(ctx, d, doc)
@@ -439,6 +444,10 @@ func (s *server) applyDocument(ctx context.Context, d scopeDefinition, doc map[s
 	if current["config.yaml"] == string(rendered) {
 		return s.syncOpenCodeProvider(ctx)
 	}
+	hotBreakerOnly, err := breakerOnlyConfigChange(current["config.yaml"], rendered)
+	if err != nil {
+		return err
+	}
 	next := map[string]string{}
 	for k, v := range current {
 		next[k] = v
@@ -447,6 +456,26 @@ func (s *server) applyDocument(ctx context.Context, d scopeDefinition, doc map[s
 	if err := s.writer.UpdateConfigMap(ctx, "gateway", "litellm-config", next); err != nil {
 		return fmt.Errorf("configmap update: %w", err)
 	}
+	if hotBreakerOnly {
+		hotErr := s.applyHotRouterSettings(ctx, rendered)
+		if hotErr == nil {
+			if syncErr := s.syncOpenCodeProvider(ctx); syncErr == nil {
+				return nil
+			} else {
+				hotErr = syncErr
+			}
+		}
+		// Keep the durable ConfigMap and the live router consistent if either
+		// hot activation or downstream credential reconciliation fails.
+		rollbackErr := s.writer.UpdateConfigMap(ctx, "gateway", "litellm-config", current)
+		if rollbackErr == nil {
+			rollbackErr = s.applyHotRouterSettings(ctx, []byte(current["config.yaml"]))
+		}
+		if rollbackErr != nil {
+			return fmt.Errorf("hot router update failed (%v), live rollback failed: %w", hotErr, rollbackErr)
+		}
+		return fmt.Errorf("hot router update failed and was rolled back: %w", hotErr)
+	}
 	if err := s.writer.RolloutRestart(ctx, "gateway", "litellm"); err != nil {
 		return fmt.Errorf("rollout restarted: %w", err)
 	}
@@ -454,6 +483,72 @@ func (s *server) applyDocument(ctx context.Context, d scopeDefinition, doc map[s
 		return err
 	}
 	return s.syncOpenCodeProvider(ctx)
+}
+
+func decodedGatewayConfig(raw []byte) (map[string]any, error) {
+	var config map[string]any
+	if err := yaml.Unmarshal(raw, &config); err != nil {
+		return nil, fmt.Errorf("gateway config yaml: %w", err)
+	}
+	if config == nil {
+		return nil, fmt.Errorf("gateway config is empty")
+	}
+	return config, nil
+}
+
+func breakerOnlyConfigChange(current string, next []byte) (bool, error) {
+	before, err := decodedGatewayConfig([]byte(current))
+	if err != nil {
+		return false, err
+	}
+	after, err := decodedGatewayConfig(next)
+	if err != nil {
+		return false, err
+	}
+	for _, config := range []map[string]any{before, after} {
+		router, _ := config["router_settings"].(map[string]any)
+		delete(router, "allowed_fails")
+		delete(router, "cooldown_time")
+		delete(router, "disable_cooldowns")
+	}
+	return reflect.DeepEqual(before, after), nil
+}
+
+func routerSettingsPayload(raw []byte) (map[string]any, error) {
+	config, err := decodedGatewayConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	router, ok := config["router_settings"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("gateway config has no router_settings")
+	}
+	// LiteLLM's update schema carries model_group_alias under router_settings.
+	// Send it explicitly because omitted map fields in some LiteLLM versions
+	// default to an empty map and can otherwise erase the active aliases.
+	if aliases, ok := config["model_group_alias"].(map[string]any); ok {
+		router["model_group_alias"] = aliases
+	}
+	return map[string]any{"router_settings": router}, nil
+}
+
+func (s *server) applyHotRouterSettings(ctx context.Context, raw []byte) error {
+	payload, err := routerSettingsPayload(raw)
+	if err != nil {
+		return err
+	}
+	keys, _, err := s.writer.GetSecret(ctx, "gateway", "litellm-keys")
+	if err != nil {
+		return fmt.Errorf("litellm-keys read: %w", err)
+	}
+	masterKey := strings.TrimSpace(string(keys["LITELLM_MASTER_KEY"]))
+	if masterKey == "" || masterKey == "unused" {
+		return fmt.Errorf("LITELLM_MASTER_KEY not set in gateway/litellm-keys")
+	}
+	if _, err := s.liteLLMRequest(ctx, http.MethodPost, "/config/update", masterKey, payload); err != nil {
+		return fmt.Errorf("LiteLLM hot router update: %w", err)
+	}
+	return nil
 }
 
 // applyLiveConfigMap performs a non-restarting, read-after-write verified
@@ -482,10 +577,10 @@ func (s *server) applyLiveConfigMap(ctx context.Context, d scopeDefinition, doc 
 	return fmt.Errorf("live config verification failed; previous ConfigMap restored: %w", err)
 }
 
-// syncOpenCodeProvider keeps the opencode model picker derivative of the
-// gateway: it derives the canonical model list from the merged gateway config,
-// renders an opencode provider file carrying the LiteLLM master key, and only
-// writes and restarts when the published file actually changed.
+// syncOpenCodeProvider keeps both gateway consumers derivative of the gateway:
+// it hot-publishes the LiteLLM credential to the existing Signal runtime
+// Secret, then derives the OpenCode model picker and restarts OpenCode only
+// when its mounted provider file actually changed.
 func (s *server) syncOpenCodeProvider(ctx context.Context) error {
 	merged, _, err := s.writer.GetConfigMap(ctx, "gateway", "litellm-config")
 	if err != nil {
@@ -510,6 +605,13 @@ func (s *server) syncOpenCodeProvider(ctx context.Context) error {
 	if key == "" || key == "unused" {
 		return fmt.Errorf("LITELLM_MASTER_KEY not set in gateway/litellm-keys")
 	}
+	signalKey := keys["SIGNAL_BOT_API_KEY"]
+	if len(signalKey) == 0 || string(signalKey) == "unused" {
+		return fmt.Errorf("SIGNAL_BOT_API_KEY not set in gateway/litellm-keys")
+	}
+	if err := s.syncSignalGatewayCredential(ctx, signalKey); err != nil {
+		return err
+	}
 	next := renderOpenCodeConfig(names, openCodeGatewayBaseURL, key)
 
 	existing, _, err := s.writer.GetSecret(ctx, "opencode", "opencode-config")
@@ -531,6 +633,27 @@ func (s *server) syncOpenCodeProvider(ctx context.Context) error {
 		return fmt.Errorf("opencode restart: %w", err)
 	}
 	return s.writer.WaitRollout(ctx, "opencode", "opencode", openCodeTimeout)
+}
+
+func (s *server) syncSignalGatewayCredential(ctx context.Context, key []byte) error {
+	data, version, err := s.writer.GetSecret(ctx, "integrations", "signal-bot-runtime")
+	if err != nil {
+		return fmt.Errorf("signal-bot-runtime read: %w", err)
+	}
+	if bytes.Equal(data["gateway-api-key"], key) {
+		return nil
+	}
+	next := make(map[string][]byte, len(data)+1)
+	for name, value := range data {
+		next[name] = value
+	}
+	next["gateway-api-key"] = key
+	if err := s.writer.UpdateSecretVersion(
+		ctx, "integrations", "signal-bot-runtime", next, version,
+	); err != nil {
+		return fmt.Errorf("signal gateway credential publish: %w", err)
+	}
+	return nil
 }
 
 // rollback restores the previously committed document and audits the reversal

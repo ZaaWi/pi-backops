@@ -93,6 +93,7 @@ export interface FieldView {
   required?: boolean;
   min?: number;
   max?: number;
+  step?: number;
 }
 
 export interface SecretRef {
@@ -113,7 +114,13 @@ export interface ScopeState {
   readOnly: boolean;
   version: number;
   source: string;
-  doc?: Record<string, any> & { aliases?: Record<string, AliasDescriptor>; router_budget_daily_usd?: number };
+  doc?: Record<string, any> & {
+    aliases?: Record<string, AliasDescriptor>;
+    router_budget_daily_usd?: number;
+    breaker_enabled?: boolean;
+    breaker_allowed_fails?: number;
+    breaker_cooldown_seconds?: number;
+  };
   set?: boolean;
   checksum?: string;
   last4?: string;

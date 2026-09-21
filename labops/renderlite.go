@@ -82,6 +82,19 @@ func renderGatewayConfig(bootstrap []byte, doc map[string]any) ([]byte, error) {
 	} else {
 		deleteKey(routerSettings, "max_budget")
 	}
+	breakerEnabled := true
+	if configured, ok := doc["breaker_enabled"].(bool); ok {
+		breakerEnabled = configured
+	}
+	if breakerEnabled {
+		setOrReplaceInt(routerSettings, "allowed_fails", intNumber(doc, "breaker_allowed_fails", 0))
+		setOrReplaceInt(routerSettings, "cooldown_time", intNumber(doc, "breaker_cooldown_seconds", 900))
+		deleteKey(routerSettings, "disable_cooldowns")
+	} else {
+		deleteKey(routerSettings, "allowed_fails")
+		deleteKey(routerSettings, "cooldown_time")
+		setOrReplaceBool(routerSettings, "disable_cooldowns", true)
+	}
 
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
@@ -91,6 +104,14 @@ func renderGatewayConfig(bootstrap []byte, doc map[string]any) ([]byte, error) {
 	}
 	_ = enc.Close()
 	return out.Bytes(), nil
+}
+
+func intNumber(doc map[string]any, key string, fallback int) int {
+	value, ok := doc[key].(float64)
+	if !ok {
+		return fallback
+	}
+	return int(value)
 }
 
 func activeAliases(aliases map[string]any) map[string]map[string]any {
@@ -321,6 +342,24 @@ func addOrReplaceNode(mapping *yaml.Node, key string, node *yaml.Node) {
 
 func setOrReplaceFloat(mapping *yaml.Node, key string, value float64) {
 	node := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: fmt.Sprintf("%v", value)}
+	if existing, ok := keyNode(mapping, key); ok {
+		*existing = *node
+		return
+	}
+	addNode(mapping, key, node)
+}
+
+func setOrReplaceInt(mapping *yaml.Node, key string, value int) {
+	node := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", value)}
+	if existing, ok := keyNode(mapping, key); ok {
+		*existing = *node
+		return
+	}
+	addNode(mapping, key, node)
+}
+
+func setOrReplaceBool(mapping *yaml.Node, key string, value bool) {
+	node := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: fmt.Sprintf("%t", value)}
 	if existing, ok := keyNode(mapping, key); ok {
 		*existing = *node
 		return

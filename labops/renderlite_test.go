@@ -198,6 +198,35 @@ func TestRenderBudget(t *testing.T) {
 	}
 }
 
+func TestRenderCircuitBreakerSettings(t *testing.T) {
+	doc := map[string]any{
+		"aliases":                  map[string]any{},
+		"breaker_enabled":          true,
+		"breaker_allowed_fails":    float64(0),
+		"breaker_cooldown_seconds": float64(900),
+	}
+	out, err := renderGatewayConfig(bootstrapConfig, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	if !strings.Contains(text, "allowed_fails: 0") || !strings.Contains(text, "cooldown_time: 900") {
+		t.Fatalf("breaker settings missing from router config:\n%s", text)
+	}
+	if strings.Contains(text, "disable_cooldowns") {
+		t.Error("enabled breaker must not render disable_cooldowns")
+	}
+
+	doc["breaker_enabled"] = false
+	out, err = renderGatewayConfig(bootstrapConfig, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "disable_cooldowns: true") {
+		t.Error("disabled breaker must explicitly disable LiteLLM cooldowns")
+	}
+}
+
 func TestActiveAliasesSkipsOff(t *testing.T) {
 	active := activeAliases(map[string]any{
 		"a": map[string]any{"direction": "local"},

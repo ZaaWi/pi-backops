@@ -21,6 +21,9 @@ interface AliasEditorProps {
 function AliasEditor({ def, st }: AliasEditorProps) {
   const [aliases, setAliases] = useState<Record<string, AliasDescriptor>>(() => (st.doc?.aliases ?? {}));
   const [budget, setBudget] = useState<number>(st.doc?.router_budget_daily_usd ?? 0);
+  const [breakerEnabled, setBreakerEnabled] = useState<boolean>(st.doc?.breaker_enabled ?? true);
+  const [breakerAllowedFails, setBreakerAllowedFails] = useState<number>(st.doc?.breaker_allowed_fails ?? 0);
+  const [breakerCooldown, setBreakerCooldown] = useState<number>(st.doc?.breaker_cooldown_seconds ?? 900);
   const [reason, setReason] = useState('');
   const [result, setResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -32,6 +35,9 @@ function AliasEditor({ def, st }: AliasEditorProps) {
     if (!dirty && st.version) {
       setAliases(st.doc?.aliases ?? {});
       setBudget(st.doc?.router_budget_daily_usd ?? 0);
+      setBreakerEnabled(st.doc?.breaker_enabled ?? true);
+      setBreakerAllowedFails(st.doc?.breaker_allowed_fails ?? 0);
+      setBreakerCooldown(st.doc?.breaker_cooldown_seconds ?? 900);
     }
   }, [st.version]);
 
@@ -73,7 +79,13 @@ function AliasEditor({ def, st }: AliasEditorProps) {
     try {
       await submitScope(def.name, {
         reason: reason.trim(),
-        doc: { aliases, router_budget_daily_usd: budget },
+        doc: {
+          aliases,
+          router_budget_daily_usd: budget,
+          breaker_enabled: breakerEnabled,
+          breaker_allowed_fails: breakerAllowedFails,
+          breaker_cooldown_seconds: breakerCooldown,
+        },
       });
       setResult({ ok: true, msg: 'Applied. Reloading…' });
       setDirty(false);
@@ -117,9 +129,27 @@ function AliasEditor({ def, st }: AliasEditorProps) {
         <input value={newName} placeholder="new-alias" disabled={readOnly} onInput={e => setNewName((e.target as HTMLInputElement).value)} />
         <button className="btn" type="button" disabled={readOnly} onClick={add}>Add</button>
       </div>
+      <div className="settings-grid" style={{ marginTop: '16px' }}>
+        <label className="setting-field">
+          <span className="setting-label">Provider circuit breaker</span>
+          <span className="toggle-row"><input type="checkbox" checked={breakerEnabled} disabled={readOnly} onChange={e => { setBreakerEnabled((e.target as HTMLInputElement).checked); setDirty(true); setResult(null); }} /><span>{breakerEnabled ? 'Enabled' : 'Disabled'}</span></span>
+          <span className="setting-help">Cooldowns are applied by the gateway and affect all clients. Disabling requires an audited apply.</span>
+        </label>
+        <label className="setting-field">
+          <span className="setting-label">Failures before cooldown</span>
+          <input type="number" min={0} max={100} step={1} value={breakerAllowedFails} disabled={readOnly || !breakerEnabled} onInput={e => { setBreakerAllowedFails(Number((e.target as HTMLInputElement).value)); setDirty(true); setResult(null); }} />
+          <span className="setting-help">0 opens after the first failed provider request; LiteLLM counts failures in a one-minute window.</span>
+        </label>
+        <label className="setting-field">
+          <span className="setting-label">Cooldown duration</span>
+          <input type="number" min={1} max={86400} step={1} value={breakerCooldown} disabled={readOnly || !breakerEnabled} onInput={e => { setBreakerCooldown(Number((e.target as HTMLInputElement).value)); setDirty(true); setResult(null); }} />
+          <span className="setting-help">Seconds a failed deployment is skipped before recovery is attempted.</span>
+        </label>
+      </div>
       <div className="control-actions">
         <label className="control-note">Router daily budget (USD):
           <input className="budget-field" type="number" min={0} step={0.01} value={budget} disabled={readOnly} onInput={e => { setBudget(Number((e.target as HTMLInputElement).value) || 0); setDirty(true); setResult(null); }} />
+          <span className="setting-help"> Breaker-only edits apply hot. Alias, fallback, or model changes still require a controlled gateway rollout.</span>
         </label>
         <div className="actions-right">
           <textarea className="kd-reason" placeholder="Change reason (required; explains what changes and why)" value={reason} disabled={readOnly} onInput={e => setReason((e.target as HTMLTextAreaElement).value)} />
@@ -190,7 +220,7 @@ function DocumentEditor({ def, st }: DocumentEditorProps) {
             ) : field.type === 'longtext' ? (
               <textarea value={String(values[field.name] ?? '')} disabled={readOnly} maxLength={4000} onInput={e => patch(field.name, (e.target as HTMLTextAreaElement).value)} />
             ) : (
-              <input type={field.type === 'number' ? 'number' : 'text'} value={values[field.name] ?? ''} min={field.min} max={field.max} step={field.type === 'number' ? 1 : undefined} disabled={readOnly} onInput={e => patch(field.name, field.type === 'number' ? Number((e.target as HTMLInputElement).value) : (e.target as HTMLInputElement).value)} />
+              <input type={field.type === 'number' ? 'number' : 'text'} value={values[field.name] ?? ''} min={field.min} max={field.max} step={field.type === 'number' ? (field.step ?? 1) : undefined} disabled={readOnly} onInput={e => patch(field.name, field.type === 'number' ? Number((e.target as HTMLInputElement).value) : (e.target as HTMLInputElement).value)} />
             )}
             {field.help && <span className="setting-help">{field.help}{field.unit ? ` (${field.unit})` : ''}</span>}
           </label>

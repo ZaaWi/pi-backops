@@ -47,10 +47,29 @@ data:
   # Live configuration, watched by the bot every CONFIG_REFRESH_SECONDS.
   # LabOps validates and patches catalogued fields on this map.
   mode: single
-  backend: opencode
-  # Gateway alias the opencode sessions route through (managed by LabOps;
-  # validated against the live gateway at session creation).
+  # Ordinary chat talks directly to LiteLLM. OpenCode is reserved for the
+  # explicit /agent command so a simple chat does not carry an agent prompt.
+  backend: gateway
   gateway-model: hybrid-general
+  response-max-tokens: "256"
+  temperature: "0.2"
+  chat-timeout-seconds: "90"
+  max-input-chars: "4000"
+  structured-output-policy: block
+  history-ttl-seconds: "86400"
+  history-max-chars: "12000"
+  knowledge-enabled: "true"
+  knowledge-timeout-seconds: "10"
+  knowledge-report-limit: "2"
+  knowledge-max-chars: "5000"
+  agent-enabled: "true"
+  agent-command: /agent
+  agent-gateway-model: hybrid-general
+  agent-timeout-seconds: "600"
+  agent-structured-output-policy: extract-text
+  signal-send-timeout-seconds: "15"
+  max-reply-chars: "1999"
+  max-reply-chunks: "4"
   self-talk: "true"
   max-context: "8"
   idle-nap-seconds: "300"
@@ -123,6 +142,8 @@ spec:
                 secretKeyRef:
                   name: signal-bot-runtime
                   key: signal-account
+            - name: GATEWAY_URL
+              value: http://litellm.gateway.svc.cluster.local:4000/v1
             - name: OPENCODE_URL
               value: http://opencode.opencode.svc.cluster.local:4096
             - name: OPENCODE_USERNAME
@@ -161,12 +182,6 @@ spec:
               value: "86400"
             - name: MESSAGE_QUEUE_SIZE
               value: "32"
-            - name: MAX_INPUT_CHARS
-              value: "4000"
-            - name: OLLAMA_MAX_TOKENS
-              value: "256"
-            - name: OLLAMA_TEMPERATURE
-              value: "0.2"
             - name: REDIS_USERNAME
               valueFrom:
                 secretKeyRef:
@@ -260,6 +275,16 @@ spec:
   policyTypes:
     - Egress
   egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateway
+          podSelector:
+            matchLabels:
+              app: litellm
+      ports:
+        - protocol: TCP
+          port: 4000
     - to:
         - namespaceSelector:
             matchLabels:

@@ -16,11 +16,14 @@ class RuntimeConfigTests(unittest.TestCase):
     def test_defaults_when_configmap_is_empty(self):
         config = bot.load_runtime_config({})
         self.assertEqual(config["mode"], "single")
-        self.assertEqual(config["backend"], "opencode")
+        self.assertEqual(config["backend"], "gateway")
         self.assertEqual(config["gateway-model"], "hybrid-general")
         self.assertIn("system-prompt", config)
         self.assertEqual(config["max-context"], 8)
         self.assertEqual(config["idle-nap-seconds"], 300)
+        self.assertEqual(config["response-max-tokens"], 256)
+        self.assertEqual(config["history-ttl-seconds"], 86400)
+        self.assertTrue(config["knowledge-enabled"])
         self.assertFalse(config["audit-content"])
 
     def test_configmap_values_override_defaults(self):
@@ -36,7 +39,7 @@ class RuntimeConfigTests(unittest.TestCase):
             {"mode": "warp", "backend": "quantum", "max-context": "-3", "idle-nap-seconds": "1"}
         )
         self.assertEqual(config["mode"], "single")
-        self.assertEqual(config["backend"], "opencode")
+        self.assertEqual(config["backend"], "gateway")
         self.assertEqual(config["max-context"], 1)
         self.assertEqual(config["idle-nap-seconds"], 30)
 
@@ -129,6 +132,27 @@ class RuntimeConfigTests(unittest.TestCase):
 
         self.assertEqual(runtime.config["allowed"], ["+15550000003"])
         self.assertEqual(runtime.signal_account, "+15550000009")
+        self.assertEqual(runtime.revision, 1)
+
+    def test_refresh_reads_gateway_key_without_restart(self):
+        runtime = bot.RuntimeConfig(bot.Settings(signal_account="+15550000001"))
+        runtime._token = "test-token"
+
+        def fake_request(_token, _context, _method, path, **_kwargs):
+            if "/configmaps/" in path:
+                return {"data": {}}
+            return {
+                "data": {
+                    "gateway-api-key": bot.base64.b64encode(b"sk-signal").decode(),
+                }
+            }
+
+        with mock.patch.object(bot.os.path, "exists", return_value=True), mock.patch.object(
+            bot, "k8s_request", side_effect=fake_request
+        ):
+            runtime.refresh()
+
+        self.assertEqual(runtime.gateway_api_key, "sk-signal")
         self.assertEqual(runtime.revision, 1)
 
     def test_refresh_retains_last_allowlist_on_transient_secret_error(self):
@@ -419,6 +443,29 @@ class ConversationStoreTests(unittest.TestCase):
 
         self.assertEqual(store.load("sender", max_turns=2), [])
 
+    def test_character_budget_drops_complete_oldest_turns_and_uses_hot_ttl(self):
+        redis = self.FakeRedis()
+        store = bot.ConversationStore(redis, ttl_seconds=600)
+        store.append("sender", "12345", "abcde", max_turns=3)
+        store.append(
+            "sender",
+            "67890",
+            "fghij",
+            max_turns=3,
+            max_chars=10,
+            ttl_seconds=1200,
+        )
+
+        self.assertEqual(
+            store.load("sender", max_turns=3, max_chars=10),
+            [
+                {"role": "user", "content": "67890"},
+                {"role": "assistant", "content": "fghij"},
+            ],
+        )
+        set_commands = [command for command in redis.commands if command[0] == "SET"]
+        self.assertEqual(set_commands[-1][-2:], ("EX", 1200))
+
 
 class ChunkTests(unittest.TestCase):
     def test_empty_text(self):
@@ -432,6 +479,12 @@ class ChunkTests(unittest.TestCase):
         chunks = bot.chunk_text(text, size=2000)
         self.assertEqual(chunks, ["a" * 2000, "a" * 2000, "a" * 1000])
         self.assertTrue(all(len(chunk) <= 2000 for chunk in chunks))
+
+    def test_chunk_limit_truncates_safely(self):
+        chunks = bot.chunk_text("a" * 100, size=50, max_chunks=1)
+        self.assertEqual(len(chunks), 1)
+        self.assertLessEqual(len(chunks[0]), 50)
+        self.assertIn("truncated", chunks[0])
 
 
 class KnowledgeTests(unittest.TestCase):
@@ -463,6 +516,19 @@ class KnowledgeTests(unittest.TestCase):
                     }
                 ],
             }
+
+    def test_hot_disable_skips_knowledge_lookup(self):
+        settings = bot.Settings(signal_account="+15550000001")
+        runtime = type(
+            "Runtime",
+            (),
+            {"config": bot.load_runtime_config({"knowledge-enabled": "false"})},
+        )()
+        knowledge = bot.ReportKnowledge(settings, runtime)
+        knowledge.snapshot = lambda: self.fail("disabled knowledge must not fetch")
+
+        self.assertIsNone(knowledge.direct_answer("current room temperature"))
+        self.assertEqual(knowledge.context("what is the current room temperature"), "")
 
     def fixed_knowledge(self):
         return self.FixedKnowledge(bot.Settings(signal_account="+15550000001"))
@@ -709,7 +775,7 @@ class SettingsTests(unittest.TestCase):
         configured = bot.Bot(bot.Settings(signal_account="+15550000001"))
         config = bot.load_runtime_config(
             {
-                "backend": "opencode",
+                "backend": "gateway",
                 "gateway-model": "hybrid-general",
                 "mode": "multi",
             }
@@ -720,8 +786,28 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("/reset", help_reply)
         name, status_reply = configured._command_reply("sender", "/status", config)
         self.assertEqual(name, "/status")
-        self.assertIn("opencode via hybrid-general", status_reply)
+        self.assertIn("gateway via hybrid-general", status_reply)
+        self.assertIn("Agent mode: enabled", status_reply)
         self.assertIsNone(configured._backend)
+
+    def test_agent_command_is_explicit_and_can_be_disabled(self):
+        configured = bot.Bot(bot.Settings(signal_account="+15550000001"))
+        enabled = bot.load_runtime_config({"agent-enabled": "true"})
+        self.assertEqual(
+            configured._agent_task("/agent inspect this", enabled), "inspect this"
+        )
+        self.assertIsNone(configured._command_reply("sender", "/agent inspect this", enabled))
+        name, usage = configured._command_reply("sender", "/agent", enabled)
+        self.assertEqual(name, "/agent")
+        self.assertIn("Usage:", usage)
+
+        disabled = bot.load_runtime_config({"agent-enabled": "false"})
+        self.assertIsNone(configured._agent_task("/agent inspect this", disabled))
+        name, reply = configured._command_reply(
+            "sender", "/agent inspect this", disabled
+        )
+        self.assertEqual(name, "/agent")
+        self.assertIn("disabled", reply)
 
     def test_reset_clears_history_and_live_backend_session(self):
         configured = bot.Bot(bot.Settings(signal_account="+15550000001"))
@@ -865,7 +951,7 @@ class OpenCodeGatewayModelTests(unittest.TestCase):
 
     def test_ask_creates_session_with_gateway_model(self):
         backend, calls = self._backend(
-            {"backend": "opencode", "gateway-model": "hybrid-general", "mode": "single"},
+            {"agent-gateway-model": "hybrid-general", "mode": "single"},
             [{"id": "s-1"}, {"parts": [{"type": "text", "text": "hi"}]}],
         )
         reply = backend._ask("sender", "hello")
@@ -878,7 +964,7 @@ class OpenCodeGatewayModelTests(unittest.TestCase):
 
     def test_ask_reuses_sessions_until_gateway_model_changes(self):
         backend, calls = self._backend(
-            {"backend": "opencode", "gateway-model": "hybrid-general", "mode": "multi"},
+            {"agent-gateway-model": "hybrid-general", "mode": "multi"},
             [
                 {"id": "s-1"},
                 {"parts": [{"type": "text", "text": "first"}]},
@@ -894,7 +980,7 @@ class OpenCodeGatewayModelTests(unittest.TestCase):
         backend._ask("sender", "two")
         session_posts = [c for c in calls if c[1] == "/session"]
         self.assertEqual(len(session_posts), 1)
-        backend.runtime.config["gateway-model"] = "test-1"
+        backend.runtime.config["agent-gateway-model"] = "test-1"
         backend._ask("sender", "three")
         session_posts = [c for c in calls if c[1] == "/session"]
         self.assertEqual(len(session_posts), 2)
@@ -968,6 +1054,89 @@ class OpenCodeGatewayModelTests(unittest.TestCase):
             backend._ask("sender", "hello")
         self.assertNotIn("authorization", str(raised.exception))
         self.assertNotIn("secret", str(raised.exception))
+
+
+class DirectGatewayBackendTests(unittest.TestCase):
+    def _backend(self, overrides=None):
+        class FakeKnowledge:
+            def context(self, _query):
+                return ""
+
+        config = bot.load_runtime_config(overrides or {})
+        runtime = type(
+            "Runtime",
+            (),
+            {"config": config, "gateway_api_key": "sk-signal-test"},
+        )()
+        return bot.GatewayBackend(
+            bot.Settings(signal_account="+15550000001"),
+            runtime,
+            None,
+            FakeKnowledge(),
+        )
+
+    def test_direct_chat_sends_bounded_openai_request(self):
+        backend = self._backend(
+            {
+                "gateway-model": "hybrid-general",
+                "response-max-tokens": "128",
+                "temperature": "0.3",
+                "chat-timeout-seconds": "42",
+            }
+        )
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(
+            {"choices": [{"message": {"content": "Hello"}}]}
+        ).encode()
+        with mock.patch.object(bot.urllib.request, "urlopen", return_value=response) as call:
+            self.assertEqual(backend.chat("sender", "Hi"), "Hello")
+
+        request = call.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertEqual(payload["model"], "hybrid-general")
+        self.assertEqual(payload["max_tokens"], 128)
+        self.assertEqual(payload["temperature"], 0.3)
+        self.assertEqual(len(payload["messages"]), 2)
+        self.assertNotIn("tools", payload)
+        self.assertEqual(call.call_args.kwargs["timeout"], 42)
+        self.assertEqual(request.get_header("Authorization"), "Bearer sk-signal-test")
+
+    def test_missing_gateway_credential_fails_before_network(self):
+        backend = self._backend()
+        backend.runtime.gateway_api_key = ""
+        with mock.patch.object(
+            bot.urllib.request, "urlopen", side_effect=AssertionError("no network")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "credential is not configured"):
+                backend.chat("sender", "Hi")
+
+    def test_normal_chat_blocks_raw_json(self):
+        backend = self._backend({"structured-output-policy": "block"})
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(
+            {"choices": [{"message": {"content": '{"tool":"call"}'}}]}
+        ).encode()
+        with mock.patch.object(bot.urllib.request, "urlopen", return_value=response):
+            with self.assertRaises(bot.UnsafeStructuredOutput):
+                backend.chat("sender", "Hi")
+
+    def test_structured_text_can_be_extracted_explicitly(self):
+        self.assertEqual(
+            bot.safe_model_reply('{"result":{"text":"Useful answer"}}', "extract-text"),
+            "Useful answer",
+        )
+
+    def test_fenced_or_native_structured_output_cannot_bypass_policy(self):
+        with self.assertRaises(bot.UnsafeStructuredOutput):
+            bot.safe_model_reply('```json\n{"tool":"call"}\n```', "block")
+        with self.assertRaises(bot.UnsafeStructuredOutput):
+            bot.safe_model_reply({"tool": "call"}, "block")
+
+    def test_legacy_opencode_chat_setting_migrates_to_gateway(self):
+        self.assertEqual(
+            bot.load_runtime_config({"backend": "opencode"})["backend"],
+            "gateway",
+        )
 
 
 if __name__ == "__main__":
