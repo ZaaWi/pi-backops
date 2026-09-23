@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -72,4 +73,54 @@ func TestUpsertOpenRouterCredentialUpdatesExistingRecord(t *testing.T) {
 	if strings.Join(methods, ",") != strings.Join(want, ",") {
 		t.Fatalf("requests=%v, want %v", methods, want)
 	}
+}
+
+func TestLiteLLMTransportFailureIsClassifiedAsUnreachable(t *testing.T) {
+	s := &server{http: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("dial tcp: connection refused")
+	})}}
+	_, err := s.liteLLMRequest(context.Background(), http.MethodGet, "/credentials/by_name/openrouter-labops", "master", nil)
+	if !errors.Is(err, errLiteLLMUnreachable) {
+		t.Fatalf("error = %v, want errLiteLLMUnreachable", err)
+	}
+	message := openRouterActivationFailure(err)
+	if !strings.Contains(message, "endpoint is unreachable") || !strings.Contains(message, "No key was changed") || strings.Contains(message, "rejected hot activation") {
+		t.Fatalf("misclassified activation message: %q", message)
+	}
+}
+
+func TestLiteLLMHTTPFailureIsClassifiedAsAPIRejection(t *testing.T) {
+	s := &server{http: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return jsonResponse(http.StatusInternalServerError, `{}`), nil
+	})}}
+	_, err := s.liteLLMRequest(context.Background(), http.MethodGet, "/credentials/by_name/openrouter-labops", "master", nil)
+	if err == nil || errors.Is(err, errLiteLLMUnreachable) {
+		t.Fatalf("error = %v, want a reachable API failure", err)
+	}
+	message := openRouterActivationFailure(err)
+	if !strings.Contains(message, "rejected hot activation") || !strings.Contains(message, "No key was changed") {
+		t.Fatalf("misclassified activation message: %q", message)
+	}
+}
+
+func TestOpenRouterActivationStatusDistinguishesReachability(t *testing.T) {
+	secret := map[string][]byte{"LITELLM_MASTER_KEY": []byte("master")}
+	t.Run("reachable", func(t *testing.T) {
+		s := &server{http: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return jsonResponse(http.StatusOK, `{}`), nil
+		})}}
+		state, _ := s.openRouterActivationStatus(context.Background(), secret)
+		if state != "reachable" {
+			t.Fatalf("state = %q, want reachable", state)
+		}
+	})
+	t.Run("unreachable", func(t *testing.T) {
+		s := &server{http: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("connection refused")
+		})}}
+		state, _ := s.openRouterActivationStatus(context.Background(), secret)
+		if state != "unreachable" {
+			t.Fatalf("state = %q, want unreachable", state)
+		}
+	})
 }

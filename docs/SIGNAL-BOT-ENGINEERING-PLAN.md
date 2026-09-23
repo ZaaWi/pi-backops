@@ -669,6 +669,11 @@ operator task requires YAML editing or an unplanned restart.
 
 ## Change log
 
+- **2026-09-24:** Fixed the missing gateway ingress permission for LabOps
+  credential activation. Both gateway policy variants now admit only labeled
+  LabOps pods on TCP 4000. Provider status separately reports OpenRouter key
+  validity and LiteLLM activation-path reachability, and transport failures no
+  longer claim that LiteLLM rejected the key. The live path reports reachable.
 - **2026-09-21:** Deployed Signal direct chat and the dedicated LabOps Signal
   workspace. Verified true hot settings activation without a rollout and
   verified the invalid-OpenRouter-to-local-Ollama fallback from inside the bot

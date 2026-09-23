@@ -194,4 +194,6 @@ export interface ProviderStatus {
   usageMonthly?: number;
   freeTier: boolean;
   message: string;
+  activationState?: 'reachable' | 'unreachable' | 'credential_missing' | 'api_error' | 'unavailable';
+  activationMessage?: string;
 }

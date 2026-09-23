@@ -36,8 +36,8 @@ The current lab image is loaded directly into the-bear's K3s containerd and is
 not published to a registry yet:
 
 ```bash
-docker build --platform linux/arm64 -t docker.io/mhmdzawi/labops:20260921-direct1 .
-docker save docker.io/mhmdzawi/labops:20260921-direct1 \
+docker build --platform linux/arm64 -t docker.io/mhmdzawi/labops:20260924-keyfix1 .
+docker save docker.io/mhmdzawi/labops:20260924-keyfix1 \
   | ssh the-bear 'sudo -n k3s ctr images import -'
 ```
 

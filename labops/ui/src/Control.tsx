@@ -263,6 +263,7 @@ function KeyEditor({ def, st }: KeyEditorProps) {
       setResult({ ok: true, msg: out.message || 'Key updated and audited.' });
       setValue('');
       setReason('');
+      if (isOpenRouter) await refreshProviderStatus();
     } catch (error) {
       setResult({ ok: false, msg: error instanceof Error ? error.message : String(error) });
     }
@@ -283,6 +284,12 @@ function KeyEditor({ def, st }: KeyEditorProps) {
         <div className="provider-health">
           <StatusChip tone={providerStatus.state === 'healthy' ? 'ok' : providerStatus.state === 'not_configured' ? 'neutral' : 'warn'}>{providerStatus.state.replace('_', ' ')}</StatusChip>
           <span>{providerStatus.message}</span>
+          {providerStatus.activationState && (
+            <StatusChip tone={providerStatus.activationState === 'reachable' ? 'ok' : 'warn'}>
+              activation {providerStatus.activationState.replace('_', ' ')}
+            </StatusChip>
+          )}
+          {providerStatus.activationMessage && <span>{providerStatus.activationMessage}</span>}
           {providerStatus.expiresAt && <span>Expires {new Date(providerStatus.expiresAt).toLocaleString()}</span>}
           {providerStatus.limitRemaining !== undefined && <span>Limit remaining ${providerStatus.limitRemaining.toFixed(2)}</span>}
           <button className="btn-link" type="button" onClick={() => void refreshProviderStatus()}>Check now</button>

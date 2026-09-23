@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"time"
 )
+
+var errLiteLLMUnreachable = errors.New("LiteLLM activation endpoint is unreachable")
 
 const (
 	openRouterKeyURL       = "https://openrouter.ai/api/v1/key"
@@ -39,16 +42,18 @@ type openRouterMetadata struct {
 }
 
 type providerStatus struct {
-	State          string   `json:"state"`
-	CheckedAt      string   `json:"checkedAt"`
-	ExpiresAt      *string  `json:"expiresAt,omitempty"`
-	Limit          *float64 `json:"limit,omitempty"`
-	LimitRemaining *float64 `json:"limitRemaining,omitempty"`
-	UsageDaily     float64  `json:"usageDaily,omitempty"`
-	UsageWeekly    float64  `json:"usageWeekly,omitempty"`
-	UsageMonthly   float64  `json:"usageMonthly,omitempty"`
-	FreeTier       bool     `json:"freeTier"`
-	Message        string   `json:"message"`
+	State             string   `json:"state"`
+	CheckedAt         string   `json:"checkedAt"`
+	ExpiresAt         *string  `json:"expiresAt,omitempty"`
+	Limit             *float64 `json:"limit,omitempty"`
+	LimitRemaining    *float64 `json:"limitRemaining,omitempty"`
+	UsageDaily        float64  `json:"usageDaily,omitempty"`
+	UsageWeekly       float64  `json:"usageWeekly,omitempty"`
+	UsageMonthly      float64  `json:"usageMonthly,omitempty"`
+	FreeTier          bool     `json:"freeTier"`
+	Message           string   `json:"message"`
+	ActivationState   string   `json:"activationState"`
+	ActivationMessage string   `json:"activationMessage"`
 }
 
 func (s *server) validateOpenRouterKey(ctx context.Context, key string) (providerStatus, error) {
@@ -119,6 +124,7 @@ func (s *server) openRouterStatusHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	status, validationErr := s.validateOpenRouterKey(r.Context(), string(data["OPENROUTER_API_KEY"]))
+	status.ActivationState, status.ActivationMessage = s.openRouterActivationStatus(r.Context(), data)
 	// Provider health is data, not an HTTP failure. Returning 200 lets the UI
 	// distinguish an invalid key from LabOps itself being unavailable.
 	if validationErr != nil && status.Message == "" {
@@ -156,7 +162,7 @@ func (s *server) liteLLMRequest(ctx context.Context, method, path, masterKey str
 	}
 	resp, err := s.httpClient().Do(req)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %v", errLiteLLMUnreachable, err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, providerResponseMaxLen))
@@ -164,6 +170,31 @@ func (s *server) liteLLMRequest(ctx context.Context, method, path, masterKey str
 		return resp.StatusCode, fmt.Errorf("LiteLLM API returned HTTP %d", resp.StatusCode)
 	}
 	return resp.StatusCode, nil
+}
+
+func (s *server) openRouterActivationStatus(ctx context.Context, secret map[string][]byte) (string, string) {
+	masterKey := strings.TrimSpace(string(secret["LITELLM_MASTER_KEY"]))
+	if masterKey == "" {
+		return "unavailable", "LiteLLM master key is unavailable"
+	}
+	status, err := s.liteLLMRequest(ctx, http.MethodGet, "/credentials/by_name/"+url.PathEscape(openRouterCredential), masterKey, nil)
+	if err == nil {
+		return "reachable", "LiteLLM activation endpoint is reachable"
+	}
+	if errors.Is(err, errLiteLLMUnreachable) {
+		return "unreachable", "LiteLLM activation endpoint cannot be reached from LabOps"
+	}
+	if status == http.StatusNotFound {
+		return "credential_missing", "LiteLLM is reachable, but the managed OpenRouter credential is missing"
+	}
+	return "api_error", "LiteLLM activation endpoint returned an API error"
+}
+
+func openRouterActivationFailure(err error) string {
+	if errors.Is(err, errLiteLLMUnreachable) {
+		return "OpenRouter key is valid, but the LiteLLM activation endpoint is unreachable. No key was changed: " + safeError(err)
+	}
+	return "OpenRouter key was valid, but LiteLLM rejected hot activation. No key was changed: " + safeError(err)
 }
 
 func (s *server) upsertOpenRouterCredential(ctx context.Context, key, masterKey string) error {
@@ -206,7 +237,7 @@ func (s *server) writeOpenRouterKey(w http.ResponseWriter, r *http.Request, d sc
 	}
 	previous := append([]byte(nil), data[d.Secret.Key]...)
 	if err := s.upsertOpenRouterCredential(r.Context(), value, masterKey); err != nil {
-		writeJSON(w, http.StatusBadGateway, controlResult{Scope: d.Name, Applied: false, Message: "OpenRouter key was valid, but LiteLLM rejected hot activation: " + safeError(err)})
+		writeJSON(w, http.StatusBadGateway, controlResult{Scope: d.Name, Applied: false, Message: openRouterActivationFailure(err)})
 		return
 	}
 	next := make(map[string][]byte, len(data))
