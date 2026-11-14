@@ -35,7 +35,7 @@ spec:
         - name: labops
           # This image is loaded into the-bear's K3s containerd by tag until a
           # registry workflow is selected. Never pulls from the network.
-          image: docker.io/mhmdzawi/labops:20260924-keyfix1
+          image: docker.io/mhmdzawi/labops:20261114-watchdog
           imagePullPolicy: Never
           ports:
             - name: http
