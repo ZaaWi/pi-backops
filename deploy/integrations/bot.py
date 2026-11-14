@@ -2279,34 +2279,61 @@ def labops_request(settings: Settings, path: str, payload: dict | None = None) -
     return decoded
 
 
+def watchdog_delivery_tiers(config: dict) -> dict[str, bool]:
+    tiers = config.get("notify_severities")
+    if tiers is not None:
+        expected = {"info", "minor", "major", "critical", "cleared"}
+        if not isinstance(tiers, dict) or set(tiers) != expected or any(type(value) is not bool for value in tiers.values()):
+            raise ValueError("invalid Watchdog notification tiers")
+        return dict(tiers)
+    # Compatibility during rolling deployment against the previous engine.
+    minimum = config.get("notify_min_severity", "warning")
+    if minimum not in {"info", "warning", "critical"}:
+        raise ValueError("invalid Watchdog minimum severity")
+    return {"info": minimum == "info", "minor": minimum == "info", "major": minimum != "critical", "critical": True, "cleared": True, "warning": minimum != "critical"}
+
+
 def format_watchdog_alert(alert: dict) -> str:
-    return (
-        f"Watchdog [{alert.get('severity', 'warning')}] — {alert.get('subject', alert.get('key', 'Alert'))}\n"
-        f"{alert.get('message', '')}\n"
-        f"{datetime.fromtimestamp(int(alert['timestamp']), timezone.utc).isoformat()}"
-    )
+    severity = str(alert.get("severity", "major")).upper()
+    if severity == "WARNING":
+        severity = "MAJOR"
+    lines = [f"Watchdog [{severity}] — {alert.get('rule_name') or alert.get('subject') or alert.get('key', 'Alert')}", str(alert.get("summary") or alert.get("message", ""))]
+    for key, label in (("probable_cause", "Cause"), ("trend", "Trend"), ("suggested_action", "Action")):
+        if alert.get(key):
+            lines.append(f"{label}: {alert[key]}")
+    if alert.get("duration_sec") is not None:
+        lines.append(f"Duration: {int(alert['duration_sec'])}s · Flaps/24h: {int(alert.get('flaps_24h', 0))}")
+    lines.append(datetime.fromtimestamp(int(alert["timestamp"]), timezone.utc).isoformat())
+    return "\n".join(lines)
 
 
 def format_watchdog_status(snapshot: dict) -> str:
-    config = snapshot.get("config", {})
+    config = snapshot.get("config", snapshot.get("policy", {}))
     muted_until = int(config.get("muted_until", 0))
-    mute = (
-        "muted until " + datetime.fromtimestamp(muted_until, timezone.utc).isoformat()
-        if muted_until > time.time() else "unmuted"
-    )
+    mute = "muted until " + datetime.fromtimestamp(muted_until, timezone.utc).isoformat() if muted_until > time.time() else "unmuted"
+    tiers = watchdog_delivery_tiers(config)
+    enabled = ", ".join(tier.upper() for tier in ("info", "minor", "major", "critical", "cleared") if tiers.get(tier)) or "none"
+    lines = [f"Watchdog {'enabled' if config.get('enabled') else 'disabled'}; {mute}.", f"Signal notification tiers: {enabled}."]
     checks = snapshot.get("checks", [])
-    minimum = str(config.get("notify_min_severity", "warning")).upper()
-    lines = [f"Watchdog {'enabled' if config.get('enabled') else 'disabled'}; {mute}.", f"Signal minimum severity: [{minimum}] (lower severities are UI only)."]
-    counts = {status: sum(c.get("status") == status for c in checks) for status in ("healthy", "pending", "firing", "unknown", "disabled")}
+    counts = {status: sum(c.get("status") == status for c in checks) for status in ("healthy", "firing", "unavailable", "disabled")}
     lines.append("Checks: " + ", ".join(f"{count} {status}" for status, count in counts.items()))
-    active = {c.get("rule_id") or c.get("key") for c in checks if c.get("status") == "firing"}
-    for check in checks:
-        severity = str(check.get("severity", "warning")).upper()
-        lines.append(f"[{severity}] {check.get('name') or check.get('rule_id') or check.get('key')}: {check.get('status')} — {check.get('message', '')}")
-    for alert in snapshot.get("alerts", [])[-10:]:
-        if (alert.get("rule_id") or alert.get("key")) in active:
-            lines.append(f"Alert [{alert.get('severity')}]: {alert.get('message', '')}")
-    return "\n".join(lines[:30])
+    # Active entities come first so a long healthy catalog cannot hide alarms.
+    ordered = sorted(checks, key=lambda c: c.get("status") not in ("firing", "unavailable"))
+    for check in ordered:
+        readings = check.get("readings") or [check]
+        for reading in readings:
+            state = reading.get("status", check.get("status", "unavailable"))
+            severity = str(reading.get("severity") or check.get("severity") or state).upper()
+            if severity == "WARNING":
+                severity = "MAJOR"
+            name = check.get("name") or check.get("rule_id") or check.get("key", "Check")
+            entity = reading.get("entity")
+            if entity:
+                name += f" / {entity}"
+            value = reading.get("display_value") or reading.get("message") or check.get("message", "")
+            elapsed = int(reading.get("duration_sec", check.get("duration_sec", 0)))
+            lines.append(f"[{severity}] {name}: {state} · {elapsed}s — {value}")
+    return "\n".join(lines[:35])
 
 
 class AlertPoller:
@@ -2364,10 +2391,7 @@ class AlertPoller:
         cfg = self.bot.runtime.config
         cfg["account"] = self.bot.runtime.signal_account
         suppressed = not config["enabled"] or int(config.get("muted_until", 0)) > int(time.time())
-        ranks = {"info": 1, "warning": 2, "critical": 3}
-        minimum = ranks.get(config.get("notify_min_severity", "warning"))
-        if minimum is None:
-            raise ValueError("invalid Watchdog minimum severity")
+        delivery_tiers = watchdog_delivery_tiers(config)
         recipients = [] if suppressed else resolve_alert_recipients(str(config.get("recipients", "self")), cfg)
         alerts = snapshot.get("alerts", [])
         if not isinstance(alerts, list):
@@ -2377,7 +2401,7 @@ class AlertPoller:
             stamp, identity = int(alert["timestamp"]), str(alert["id"])
             if stamp < self.cursor or (stamp == self.cursor and (self.skip_boundary or identity in self.boundary_ids)):
                 continue
-            if not suppressed and ranks.get(alert.get("severity"), 0) >= minimum:
+            if not suppressed and delivery_tiers.get(alert.get("severity"), False):
                 if not recipients:
                     return  # retain pending alerts until an account is available
                 sent = self.delivered.setdefault(identity, set())

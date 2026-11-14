@@ -36,8 +36,8 @@ The current lab image is loaded directly into the-bear's K3s containerd and is
 not published to a registry yet:
 
 ```bash
-docker build --platform linux/arm64 -t docker.io/mhmdzawi/labops:20260924-keyfix1 .
-docker save docker.io/mhmdzawi/labops:20260924-keyfix1 \
+docker build --platform linux/arm64 -t docker.io/mhmdzawi/labops:20261115-watchdog4 .
+docker save docker.io/mhmdzawi/labops:20261115-watchdog4 \
   | ssh the-bear 'sudo -n k3s ctr images import -'
 ```
 
@@ -87,58 +87,99 @@ offer arbitrary resource editing, deletion, or shell access.
 
 ## Watchdog & Alarm Policy
 
-The dedicated **Watchdog** page contains routing, per-rule enable/severity/
-threshold/duration/cooldown controls, live measured values, mute actions, test
-alerts, and a change-reason save bar. Overview links to the same policy. A
-sidebar badge counts firing rules. Changes apply without a process restart.
+The Watchdog page groups exactly 17 metric rules into Cudy Router,
+Environmental Sensors, Data Pipeline, and Nodes & Cluster. Expand a card to
+edit its conditions, severity, hysteresis clear margin, hold and cooldown.
+Boolean faults have severity selectors without numeric threshold controls.
+The audit-reason save bar is in normal document flow and appears only for
+unsaved edits. Routing and mute changes apply without restarting the process.
 
-`GET /api/watchdog` returns `policy`, `checks`, all recent `alerts`, and a policy
-`version`. `PUT /api/watchdog` accepts `{policy, reason, version}`; the reason
-must contain at least four characters. `/api/watchdog/policy` is an alias, and
-`/api/control/watchdog` uses the same validation and audited persistence path.
-Versions reject stale editor saves. Schema-1 flat settings migrate once to the
-structured rule map; the old default `self` becomes `all`. A later explicit
-schema-2 choice of `self` is preserved. Migration and edits persist in
-`appdb.gateway_config`, `appdb.audit_log`, and the Redis hot cache. All mutation
-endpoints respect `LABOPS_MUTATIONS`.
+Alarm tiers are `info`, `minor`, `major`, and `critical`; recovery emits
+`cleared`. Delivery uses independent `notify_severities` booleans. Defaults
+send Major, Critical and Cleared events, with Info/Minor visible in the UI.
+Recipients default to `all`, dynamically resolving the active Signal account
+and enabled authorized senders, without duplicate recipients or embedded PII.
+Wired WAN and ambient-light limits are disabled by default.
 
-Policy defaults enable cellular connectivity, RF/band/CA, quota, reconnect,
-collector freshness, sensor/ingestion, node/workload and backup checks. The
-wired DHCP WAN rule is disabled for LTE-primary installations. The existing
-router-reboot rule is also configurable. Bandwidth hogs default to `info`;
-the default minimum Signal severity is `warning`. Every alert remains in the
-bounded 100-event UI ring even when it is below the delivery threshold.
+`GET /api/watchdog` returns the policy, all 17 checks with per-entity readings,
+and all recent alerts. `/api/watchdog/policy` remains an alias. `PUT` accepts
+`{policy, reason, version}` with a reason of at least four characters; stale
+versions return 409. `/api/control/watchdog` shares validation and auditing.
+Flat v1 and the prior single-threshold schema-2 prototype migrate once to the
+multi-condition schema. Explicit recipients (including `self`), mute and
+namespace exclusions survive, together with custom thresholds, timing and
+rule enable states. Obsolete prototype defaults become the new defaults.
+Migration is audited as `system-migration`; policy edits use the operator.
+Policies persist through the existing Redis/appdb HybridStore transaction.
 
-Telemetry ticks read HTTP, Redis RAM, and Kubernetes only. They never query
-sensor PostgreSQL history. The quota adapter reads the plan/reset day from
-`/api/cudy/config`, requests `/api/cudy/usage?since=<cycle_start>`, and uses
-`cycle.delta_bytes`. Its message states the first observed timestamp when
-history does not cover the full billing cycle. Router monthly counters are a
-fallback only when monthly statistics are enabled and the reset days agree.
-Reconnects use deduplicated `connectivity`/`up` events in the last hour, with
-`summary.reconnects_24h` deltas as a fallback. No nonexistent `modem` state is
-required. Missing source data remains visibly `unknown`, never fabricated as
-healthy. Pending sustained conditions expose `pending=true` until duration is
-met; last state changes and live values are shown in the rules table.
+Each alarm is identified by `rule_id:entity_id`: nodes and the three sensor
+streams have independent incidents. The highest matching, held condition
+wins. Initial activation, upward escalation and cooldown re-notification emit
+an event; downgrade updates the same incident without a notification. A
+condition remains latched until its hysteresis clear boundary is reached.
+A final recovery emits a Cleared event with total outage duration. `flaps_24h`
+counts completed recoveries in the preceding 24 hours. Every event/check has
+cause, trend, suggested action and timing fields. The alert ring is bounded
+to 100 events; the evaluator runs every 30 seconds and stops on cancellation.
 
-Sensor checks cover temperature, humidity and light. Dirty-hour checks read
-the bounded audited Pi/Cudy metric inventory without wildcard Redis discovery.
-Cluster checks use the explicitly RBAC-bound overview namespaces. Cooldowns
-use expiring `SET NX` keys with an in-memory fallback. Only enabled rules fetch
-and evaluate their sources. Routing/mute changes preserve sustained evidence.
+Missing or invalid readings are immediately `unavailable`, never zero. They
+reset unqualified holds and retain any active incident. After at least three
+consecutive failed observations spanning 90 seconds, a Minor telemetry-gap
+diagnostic is emitted; restoration emits a distinct Cleared diagnostic.
+Freshness rules identify `dht11_temperature`, `dht11_humidity`, and `ldr`
+separately. Disabled rules do not initiate source reads or evaluate conditions.
 
-Signal Bot polls `GET /api/alerts?since=<seconds>` every 15 seconds. This feed
-filters by `notify_min_severity` and includes a cursor watermark for omitted
-UI-only events. The bot also checks severity defensively, advancing its cursor
-past filtered events to prevent later replay. A missing cursor starts at
-`int(time.time()) - 60`; timestamp-boundary IDs are persisted with `GET`/`SET`
-under `integrations:signal:alert_cursor`. `all` resolves the active account and
-all enabled authorized senders, deduplicating E.164 and UUID identifiers.
-`/alerts` shows each rule's severity and the current Signal filter; `/mute`
-updates the same audited policy. Delivery registers outbound timestamps before
-self-talk echoes can be processed and never invokes inference.
+Runtime state and notification cooldowns survive restarts through Redis RAM
+at `pi-mix:watchdog:state`. Snapshot wrappers contain version, entity states,
+hold timers, outage starts, cooldown timestamps, recoveries and recent events.
+Only alarm lifecycle/telemetry-gap transitions mirror a snapshot to
+`appdb.gateway_config`, scope `watchdog_state`. Healthy/stable ticks and
+cooldown re-notifications checkpoint Redis only. There are no per-tick SQL
+reads or writes. A durable-mirror failure is logged while retaining RAM state.
+No Watchdog path queries PostgreSQL `pi_mix` sensor history.
 
-`POST /api/alerts/test` creates an audited critical test event. It respects the
-saved routing, master enable and mute policy. Test alerts do not change rule
-health. The feed is bounded in memory and delivery is at least once across
-crashes; it is not a durable notification queue.
+Telemetry sources are the fixed Pi HTTP API, bounded Redis RAM keys,
+Kubernetes read APIs, and the fixed Prometheus HTTP API. Quota uses the
+operator cap/reset date from `/api/cudy/config` and observed
+`cycle.delta_bytes`; hourly deltas support a three-hour online stalled-counter
+condition. Low-pace notices start on cycle day 22. Reconnects count distinct
+connection-up events in 60 minutes. Sensor values/freshness come from
+`pi-mix:raw:*`; dirty-hour lag reads a bounded metric inventory.
+
+Node disk/RAM readings use Prometheus node-exporter metrics joined to
+`node_uname_info`, without hardcoded node IPs or kubelet proxy permissions.
+Disk used bytes are `size - free`; `avail` is reported separately, keeping
+ext4 reserved blocks out of actual used space. RAM usage is
+`MemTotal - MemAvailable`. Disk growth compares current used bytes with the
+same metrics 24 hours earlier. Until that history exists the trend explicitly
+says it is unavailable; it never fabricates zero growth.
+
+The deployed `kps` chart remains pinned to `kube-prometheus-stack-84.5.0`.
+Node exporter is enabled with its Service/listener and target port on 9101;
+the-bear's pre-existing host exporter on 9100 is preserved. Reproduce only
+the approved overrides with `--reuse-values` and the pinned chart:
+
+```yaml
+nodeExporter:
+  enabled: true
+prometheus-node-exporter:
+  service:
+    port: 9101
+    targetPort: 9101
+```
+
+LabOps egress permits TCP 9090 only to Prometheus pods in monitoring.
+SealedSecrets, Redis configuration, and unrelated workloads are excluded
+from the LabOps/integrations rollout.
+
+Signal polls `GET /api/alerts?since=<seconds>` every 15 seconds. The feed
+filters by the exact enabled tiers and supplies a cursor watermark for omitted
+UI-only events. Cursor boundary IDs persist with GET/SET at
+`integrations:signal:alert_cursor`; first boot starts one minute in the past.
+Bot formatting includes tier, summary, cause, trend, action and duration.
+`/alerts` lists active entity severities/durations and enabled delivery tiers.
+`/mute` and `POST /api/alerts/mute` update the same audited policy.
+`POST /api/alerts/test` creates an audited Critical event and respects routing,
+enable, tier selection and mute settings. Outbound timestamps suppress
+self-talk echoes, and alert delivery never invokes inference. Delivery is
+at least once across crashes, not a transactional notification queue.

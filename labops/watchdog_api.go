@@ -30,7 +30,7 @@ func (w *watchdog) snapshot(since int64, deliveryOnly bool, readOnly bool) map[s
 		if a.Timestamp == cursor {
 			ids = append(ids, a.ID)
 		}
-		if !deliveryOnly || severityRank(a.Severity) >= severityRank(p.NotifyMinSeverity) {
+		if !deliveryOnly || p.NotifySeverities[a.Severity] {
 			alerts = append(alerts, a)
 		}
 	}

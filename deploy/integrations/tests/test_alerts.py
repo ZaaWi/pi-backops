@@ -195,8 +195,8 @@ class RecipientAndCommandTests(unittest.TestCase):
         with mock.patch.object(bot, "labops_request", return_value=snapshot([alert()])) as request:
             _, reply = configured._command_reply("source", "/alerts", config)
             self.assertIn("1 firing", reply)
-            self.assertIn("[WARNING]", reply)
-            self.assertIn("Signal minimum severity", reply)
+            self.assertIn("[FIRING]", reply)
+            self.assertIn("Signal notification tiers", reply)
             self.assertIn("Disconnected", reply)
             for text, minutes in (("/mute", 60), ("/mute 30", 30), ("/mute off", 0)):
                 configured._command_reply("source", text, config)
@@ -233,3 +233,42 @@ class RecipientAndCommandTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class MultiTierAlarmTests(unittest.TestCase):
+    def test_each_tier_routes_independently_and_skipped_events_advance_cursor(self):
+        tiers = ("info", "minor", "major", "critical", "cleared")
+        for chosen in tiers:
+            configured = configured_bot()
+            configured.redis.values[bot.ALERT_CURSOR_KEY] = "100"
+            events = [{**alert(tier, 101 + i), "severity": tier} for i, tier in enumerate(tiers)]
+            payload = snapshot(events)
+            payload["config"]["notify_severities"] = {tier: tier == chosen for tier in tiers}
+            with mock.patch.object(bot, "labops_request", return_value=payload), mock.patch.object(configured, "_send_reply") as send:
+                configured.alert_poller.poll_once()
+            self.assertEqual(send.call_count, 1)
+            self.assertIn(f"[{chosen.upper()}]", send.call_args.args[2])
+            self.assertEqual(configured.alert_poller.cursor, 105)
+
+    def test_rich_formatting_and_active_entity_status(self):
+        for tier in ("info", "minor", "major", "critical", "cleared"):
+            event = {**alert(), "severity": tier, "rule_name": "Root disk", "summary": "75% used", "probable_cause": "the-bear SD card", "trend": "+1 GiB/day", "suggested_action": "Review image retention", "duration_sec": 180, "flaps_24h": 2}
+            text = bot.format_watchdog_alert(event)
+            for expected in (f"[{tier.upper()}]", "75% used", "Cause: the-bear", "Trend: +1", "Action: Review", "180s"):
+                self.assertIn(expected, text)
+        payload = snapshot([])
+        payload["config"]["notify_severities"] = {"info": True, "minor": False, "major": True, "critical": False, "cleared": True}
+        payload["checks"] = [{"name": "Disk", "status": "firing", "severity": "minor", "readings": [{"entity": "the-bear", "status": "firing", "severity": "minor", "display_value": "75%", "duration_sec": 180}]}]
+        text = bot.format_watchdog_status(payload)
+        self.assertIn("Signal notification tiers: INFO, MAJOR, CLEARED", text)
+        self.assertIn("[MINOR] Disk / the-bear: firing · 180s", text)
+
+    def test_invalid_tier_map_does_not_advance_cursor(self):
+        configured = configured_bot()
+        configured.redis.values[bot.ALERT_CURSOR_KEY] = "100"
+        payload = snapshot([alert()])
+        payload["config"]["notify_severities"] = {"critical": "false"}
+        with mock.patch.object(bot, "labops_request", return_value=payload), mock.patch.object(configured, "_send_reply") as send:
+            with self.assertRaises(ValueError):
+                configured.alert_poller.poll_once()
+        self.assertEqual(configured.alert_poller.cursor, 100)
+        send.assert_not_called()

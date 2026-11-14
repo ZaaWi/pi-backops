@@ -1,83 +1,96 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api } from './api';
 import { alertsError, refreshAlerts, refreshAudit, watchdogState } from './store';
-import { EmptyState, StatusChip } from './Shared';
-import type { Severity, WatchdogPolicy, WatchdogRuleConfig } from './types';
+import { EmptyState } from './Shared';
+import type { AlarmSeverity, RuleCondition, Severity, WatchdogPolicy, WatchdogRuleConfig, WatchdogCheck } from './types';
 
-const severities: Severity[] = ['critical', 'warning', 'info'];
-const groups = [{ id: 'cudy', label: 'Cudy router' }, { id: 'sensors', label: 'Sensors & pipeline' }, { id: 'cluster', label: 'Cluster' }];
-const clone = (policy: WatchdogPolicy): WatchdogPolicy => ({ ...policy, rules: Object.fromEntries(Object.entries(policy.rules).map(([id, rule]) => [id, { ...rule }])) });
-const rank = (severity: Severity) => severities.length - severities.indexOf(severity);
-
+const tiers: Severity[] = ['info', 'minor', 'major', 'critical', 'cleared'];
+const alarmTiers: AlarmSeverity[] = ['info', 'minor', 'major', 'critical'];
+const groups = [{ id: 'cudy', label: 'Cudy Router' }, { id: 'sensors', label: 'Environmental Sensors' }, { id: 'pipeline', label: 'Data Pipeline' }, { id: 'cluster', label: 'Nodes & Cluster' }];
+const clone = (p: WatchdogPolicy): WatchdogPolicy => ({ ...p, notify_severities: { ...p.notify_severities }, rules: Object.fromEntries(Object.entries(p.rules).map(([id, r]) => [id, { ...r, conditions: r.conditions.map(c => ({ ...c })) }])) });
+const duration = (seconds: number) => seconds >= 3600 ? `${(seconds / 3600).toFixed(1)}h` : seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
+const title = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+function Badge({ state }: { state: string }) { return <span className={`wd-badge wd-${state.toLowerCase()}`}>{title(state)}</span>; }
+function conditionText(c: RuleCondition, r: WatchdogRuleConfig) {
+  if (r.kind === 'boolean') return c.label;
+  if (r.id === 'cudy_band_ca') return `Band != ${c.threshold} or CA dropped`;
+  if (c.op === 'stalled') return `0 MB/h for ${duration(c.duration_sec ?? 10800)}`;
+  if (c.op === 'pace_low') return `< ${c.threshold}% after cycle day 22`;
+  return `${c.op} ${c.threshold} ${r.unit}`;
+}
+function RuleCard({ rule, check, disabled, update }: { rule: WatchdogRuleConfig; check?: WatchdogCheck; disabled: boolean; update: (rule: WatchdogRuleConfig) => void }) {
+  const patch = (field: string, value: unknown) => update({ ...rule, [field]: value });
+  const patchCondition = (index: number, field: string, value: unknown) => patch('conditions', rule.conditions.map((c, i) => i === index ? { ...c, [field]: value } : c));
+  const status = check?.status === 'disabled' ? 'off' : check?.status === 'unavailable' || !check ? 'unavailable' : check.status === 'firing' ? check.severity : 'healthy';
+  const active = new Set(check?.readings.flatMap(reading => reading.active_conditions) ?? []);
+  return <details className={`wd-card ${rule.enabled ? '' : 'wd-card-off'}`}>
+    <summary className="wd-card-summary">
+      <label className="wd-rule-toggle" onClick={e => e.stopPropagation()}><input aria-label={`Enable ${rule.name}`} type="checkbox" checked={rule.enabled} disabled={disabled} onChange={e => patch('enabled', e.currentTarget.checked)} /></label>
+      <div className="wd-rule-heading"><strong>{rule.name}</strong><p>{rule.description}</p><div className="wd-condition-pills">{rule.conditions.filter(c => c.enabled).map(c => <span key={c.id} className={`wd-condition-pill ${active.has(c.id) ? `wd-active wd-${c.severity}` : ''}`}>{title(c.severity)} {conditionText(c, rule)}</span>)}</div></div>
+      <div className="wd-live-readings">{check?.readings.length ? check.readings.map(reading => <div key={reading.entity} className="wd-live-reading"><strong>{reading.display_value}</strong><small>{reading.entity} · {reading.status === 'firing' ? title(reading.severity) : title(reading.status)}{reading.pending ? ' · hold pending' : ''}</small><small>{reading.trend}</small></div>) : <strong>{check?.display_value || 'Waiting for telemetry'}</strong>}</div>
+      <div className="wd-rule-state"><Badge state={status} />{check?.pending && <small>Hold pending</small>}<small>{duration(check?.duration_sec ?? 0)} active</small><small>{check?.flaps_24h ?? 0} flaps / 24h</small><span className="wd-expand-hint">Edit / details ▾</span></div>
+    </summary>
+    <div className="wd-rule-editor">
+      <div className="wd-editor-title"><h4>Alarm conditions</h4>{rule.kind !== 'boolean' && rule.id !== 'cudy_band_ca' && <button className="btn" disabled={disabled || rule.conditions.length >= 20} onClick={() => patch('conditions', [...rule.conditions, { id: `condition_${Date.now()}_${rule.conditions.length}`, enabled: true, severity: 'minor', op: '>', threshold: 0, label: 'New condition' }])}>Add condition</button>}</div>
+      {rule.conditions.map((c, index) => <div className="wd-condition-editor" key={c.id}>
+        <label className="wd-condition-enable"><input aria-label={`Enable ${c.label}`} type="checkbox" checked={c.enabled} disabled={disabled} onChange={e => patchCondition(index, 'enabled', e.currentTarget.checked)} />Enabled</label>
+        <label className="setting-field"><span>Label</span><input value={c.label} disabled={disabled} onInput={e => patchCondition(index, 'label', e.currentTarget.value)} /></label>
+        <label className="setting-field"><span>Severity</span><select value={c.severity} disabled={disabled} onChange={e => patchCondition(index, 'severity', e.currentTarget.value)}>{alarmTiers.map(t => <option key={t} value={t}>{title(t)}</option>)}</select></label>
+        {rule.kind !== 'boolean' && <>
+          <label className="setting-field"><span>Operator</span><select value={c.op} disabled={disabled} onChange={e => { const op = e.currentTarget.value; patch('conditions', rule.conditions.map((item, i) => i === index ? { ...item, op, threshold: op === 'stalled' ? 0 : item.threshold, duration_sec: op === 'stalled' ? item.duration_sec || 10800 : 0 } : item)); }}>{rule.id === 'cudy_band_ca' ? <option value="bool">Different band / CA dropped</option> : <><option value=">">Greater than (&gt;)</option><option value="<">Less than (&lt;)</option>{rule.id === 'cudy_quota' && <><option value="stalled">Stalled counter</option><option value="pace_low">Low cycle pace</option></>}</>}</select></label>
+          {c.op !== 'stalled' && <label className="setting-field"><span>{rule.id === 'cudy_band_ca' ? 'Target band' : 'Threshold'} <small>{rule.unit}</small></span><input type="number" step="any" value={c.threshold} disabled={disabled} onInput={e => patchCondition(index, 'threshold', Number(e.currentTarget.value))} /></label>}
+          {c.op === 'stalled' && <label className="setting-field"><span>Stalled hold (s)</span><input type="number" min="0" step="1" value={c.duration_sec ?? 10800} disabled={disabled} onInput={e => patchCondition(index, 'duration_sec', Number(e.currentTarget.value))} /></label>}
+        </>}
+        {rule.conditions.length > 1 && <button className="btn" aria-label={`Remove ${c.label}`} disabled={disabled} onClick={() => patch('conditions', rule.conditions.filter((_, i) => i !== index))}>Remove</button>}
+      </div>)}
+      <div className="settings-grid wd-rule-timing">{(['hysteresis', 'duration_sec', 'cooldown_sec'] as const).map(field => <label className="setting-field" key={field}><span>{field === 'hysteresis' ? `Hysteresis clear margin (${rule.unit || 'boolean'})` : field === 'duration_sec' ? 'Hold duration (s)' : 'Cooldown (s)'}</span>{rule.kind === 'boolean' && field === 'hysteresis' ? <span className="setting-help">Clears when the boolean fault recovers</span> : <input type="number" min="0" step={field === 'hysteresis' ? 'any' : '1'} value={rule[field]} disabled={disabled} onInput={e => patch(field, Number(e.currentTarget.value))} />}</label>)}</div>
+      <div className="wd-diagnostics"><div><strong>Probable cause</strong><p>{check?.probable_cause || 'No current diagnostic evidence.'}</p></div><div><strong>Trend</strong><p>{check?.trend || 'Waiting for samples.'}</p></div><label className="setting-field"><span>Suggested action</span><textarea rows={2} value={rule.suggested_action} disabled={disabled} onInput={e => patch('suggested_action', e.currentTarget.value)} /></label></div>
+    </div>
+  </details>;
+}
 export function WatchdogPage() {
   const data = watchdogState.value;
   const [draft, setDraft] = useState<WatchdogPolicy | null>(data ? clone(data.policy) : null);
   const [version, setVersion] = useState(data?.version ?? 0);
-  const [dirty, setDirty] = useState(false);
+  const [isDirty, setDirty] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
-  useEffect(() => { if (data && !dirty) { setDraft(clone(data.policy)); setVersion(data.version); } }, [data?.version, data?.policy]);
-  if (!data || !draft) return <EmptyState text={alertsError.value ? `Watchdog unavailable: ${alertsError.value}` : 'Loading Watchdog policy…'} />;
+  useEffect(() => { if (data && !isDirty) { setDraft(clone(data.policy)); setVersion(data.version); } }, [data?.version, data?.policy]);
+  if (!data || !draft) return <EmptyState text={alertsError.value ? `Watchdog unavailable: ${alertsError.value}` : 'Loading Watchdog…'} />;
   const readOnly = data.readOnly;
-  const checks = new Map(data.checks.map(check => [check.rule_id || check.key, check]));
+  const disabled = readOnly || busy;
+  const checks = new Map(data.checks.map(c => [c.rule_id, c]));
   const muted = data.policy.muted_until > Date.now() / 1000;
   const selector = ['all', 'self'].includes(draft.recipients) ? draft.recipients : 'custom';
-  const patch = (change: Partial<WatchdogPolicy>) => { setDraft(previous => previous && ({ ...previous, ...change })); setDirty(true); setFeedback(null); };
-  const patchRule = (rule: WatchdogRuleConfig, field: keyof WatchdogRuleConfig, value: number | string | boolean) => patch({ rules: { ...draft.rules, [rule.id]: { ...rule, [field]: value } } });
+  const patch = (change: Partial<WatchdogPolicy>) => { setDraft(p => p && ({ ...p, ...change })); setDirty(true); setFeedback(null); };
   const persist = async (policy: WatchdogPolicy, auditReason: string, expectedVersion: number) => {
     setBusy(true); setFeedback(null);
-    try {
-      const result = await api.saveWatchdog(policy, auditReason, expectedVersion);
-      setDraft(clone(policy)); setVersion(result.version ?? expectedVersion + 1); setDirty(false); setReason('');
-      await Promise.all([refreshAlerts(), refreshAudit()]);
-      setFeedback({ ok: true, message: result.message ?? 'Policy saved and applied.' });
-    } catch (error) { setFeedback({ ok: false, message: error instanceof Error ? error.message : String(error) }); }
-    finally { setBusy(false); }
+    try { const result = await api.saveWatchdog(policy, auditReason, expectedVersion); setDraft(clone(policy)); setVersion(result.version ?? expectedVersion + 1); setDirty(false); setReason(''); await Promise.all([refreshAlerts(), refreshAudit()]); setFeedback({ ok: true, message: result.message ?? 'Watchdog policy saved and applied.' }); }
+    catch (e) { setFeedback({ ok: false, message: e instanceof Error ? e.message : String(e) }); } finally { setBusy(false); }
   };
-  const quickMute = async (minutes: number) => {
-    setBusy(true);
-    try {
-      const current = await api.watchdog();
-      await persist({ ...current.policy, muted_until: minutes ? Math.floor(Date.now() / 1000) + minutes * 60 : 0 }, reason.trim() || (minutes ? `Mute Watchdog alerts for ${minutes} minutes` : 'Unmute Watchdog alerts'), current.version);
-    } catch (error) { setFeedback({ ok: false, message: error instanceof Error ? error.message : String(error) }); setBusy(false); }
+  const mute = async (minutes: number) => {
+    setBusy(true); try { const current = await api.watchdog(); await persist({ ...current.policy, muted_until: minutes ? Math.floor(Date.now() / 1000) + minutes * 60 : 0 }, minutes ? `Mute Watchdog for ${minutes} minutes` : 'Unmute Watchdog delivery', current.version); }
+    catch (e) { setFeedback({ ok: false, message: String(e) }); setBusy(false); }
   };
-  const test = async () => {
-    setBusy(true); setFeedback(null);
-    try { const result = await api.testAlert(reason.trim() || 'Operator requested a Watchdog delivery test'); await refreshAlerts(); setFeedback({ ok: true, message: result.message }); }
-    catch (error) { setFeedback({ ok: false, message: error instanceof Error ? error.message : String(error) }); }
-    finally { setBusy(false); }
-  };
-  return <div className="wd-page">
-    <section className="panel" aria-labelledby="wd-routing">
-      <div className="panel-header"><div><h2 id="wd-routing" className="panel-title">Delivery & routing policy</h2><p className="panel-caption">Rule changes apply when saved. Lower severity alerts remain visible here.</p></div><StatusChip tone={muted ? 'warn' : 'ok'}>{muted ? 'Muted' : 'Unmuted'}</StatusChip></div>
-      <div className="panel-body">
-        {alertsError.value && <p role="alert" className="control-error">Live status refresh failed: {alertsError.value}</p>}
-        <div className="settings-grid">
-          <label className="setting-field"><span className="setting-label">Master enabled</span><span className="toggle-row"><input type="checkbox" checked={draft.enabled} disabled={readOnly || busy} onChange={e => patch({ enabled: e.currentTarget.checked })} />{draft.enabled ? 'Enabled' : 'Disabled'}</span></label>
-          <label className="setting-field"><span className="setting-label">Recipients</span><select value={selector} disabled={readOnly || busy} onChange={e => patch({ recipients: e.currentTarget.value === 'custom' ? '' : e.currentTarget.value })}><option value="all">All authorized senders + active account</option><option value="self">Active account only</option><option value="custom">Custom CSV</option></select></label>
-          {selector === 'custom' && <label className="setting-field"><span className="setting-label">Custom recipient CSV</span><input value={draft.recipients} disabled={readOnly || busy} placeholder="E.164 numbers or Signal UUIDs" onInput={e => patch({ recipients: e.currentTarget.value })} /></label>}
-          <label className="setting-field"><span className="setting-label">Minimum severity for Signal</span><select value={draft.notify_min_severity} disabled={readOnly || busy} onChange={e => patch({ notify_min_severity: e.currentTarget.value as Severity })}>{severities.map(severity => <option key={severity} value={severity}>{severity.toUpperCase()}</option>)}</select></label>
-          <label className="setting-field"><span className="setting-label">Ignored namespaces</span><input value={draft.ignored_namespaces} disabled={readOnly || busy} onInput={e => patch({ ignored_namespaces: e.currentTarget.value })} /></label>
-        </div>
-        <div className="wd-quick-actions"><span>{muted ? `Muted until ${new Date(data.policy.muted_until * 1000).toLocaleString()}` : 'Signal alerts are unmuted'}</span>
-          <button className="btn" disabled={readOnly || busy || dirty} onClick={() => void quickMute(60)}>Mute 1h</button><button className="btn" disabled={readOnly || busy || dirty} onClick={() => void quickMute(480)}>Mute 8h</button><button className="btn" disabled={readOnly || busy || dirty || !muted} onClick={() => void quickMute(0)}>Unmute</button>
-          <button className="btn" disabled={readOnly || busy} onClick={() => void test()}>Send Test Alert</button>
-        </div>
-        <p className="setting-help">Quick actions use the saved policy and record an audit reason. Save or discard changes before changing mute state. Test delivery respects the saved enable and mute settings.</p>
+  const test = async () => { setBusy(true); try { const result = await api.testAlert('Operator requested a Watchdog delivery test'); await refreshAlerts(); setFeedback({ ok: true, message: result.message }); } catch (e) { setFeedback({ ok: false, message: String(e) }); } finally { setBusy(false); } };
+  return <div className={`wd-page ${isDirty ? 'wd-page-dirty' : ''}`}>
+    <section className="panel"><div className="panel-header"><div><h2 className="panel-title">Routing & delivery</h2><p className="panel-caption">Alarms escalate in place. Each Signal notification tier is independent.</p></div><Badge state={muted ? 'muted' : 'healthy'} /></div><div className="panel-body">
+      {alertsError.value && <p className="control-error" role="alert">Live refresh failed: {alertsError.value}</p>}
+      <div className="settings-grid">
+        <label className="setting-field"><span>Master enabled</span><span className="toggle-row"><input type="checkbox" checked={draft.enabled} disabled={disabled} onChange={e => patch({ enabled: e.currentTarget.checked })} />{draft.enabled ? 'Enabled' : 'Disabled'}</span></label>
+        <label className="setting-field"><span>Recipients</span><select value={selector} disabled={disabled} onChange={e => patch({ recipients: e.currentTarget.value === 'custom' ? '' : e.currentTarget.value })}><option value="all">All authorized senders + active account</option><option value="self">Active account only</option><option value="custom">Custom CSV</option></select></label>
+        {selector === 'custom' && <label className="setting-field"><span>Recipient CSV</span><input value={draft.recipients} disabled={disabled} placeholder="E.164 numbers or Signal UUIDs" onInput={e => patch({ recipients: e.currentTarget.value })} /></label>}
+        <label className="setting-field"><span>Ignored namespaces</span><input value={draft.ignored_namespaces} disabled={disabled} onInput={e => patch({ ignored_namespaces: e.currentTarget.value })} /></label>
       </div>
-    </section>
-    <section className="panel" aria-labelledby="wd-watchlist"><div className="panel-header"><div><h2 id="wd-watchlist" className="panel-title">Watchlist rules</h2><p className="panel-caption">{data.checks.filter(c => c.status === 'firing').length} firing · {data.checks.filter(c => c.status === 'unknown').length} unavailable · live values refresh every 15 seconds</p></div></div>
-      {groups.map(group => <div className="wd-rule-group" key={group.id}><h3>{group.label}</h3><div className="wd-table-wrap"><table className="wd-rules"><thead><tr><th>Rule / enabled</th><th>Severity</th><th>Threshold</th><th>Duration (s)</th><th>Cooldown (s)</th><th>Live status / measured value</th></tr></thead><tbody>
-        {Object.values(draft.rules).filter(rule => rule.category === group.id).map(rule => { const check = checks.get(rule.id); return <tr key={rule.id}>
-          <td><label className="toggle-row"><input type="checkbox" checked={rule.enabled} disabled={readOnly || busy} onChange={e => patchRule(rule, 'enabled', e.currentTarget.checked)} /><strong>{rule.name}</strong></label><p className="setting-help">{rule.description}</p></td>
-          <td><select aria-label={`${rule.name} severity`} value={rule.severity} disabled={readOnly || busy} onChange={e => patchRule(rule, 'severity', e.currentTarget.value)}>{severities.map(severity => <option key={severity} value={severity}>{severity.toUpperCase()}</option>)}</select></td>
-          {(['threshold', 'duration_sec', 'cooldown_sec'] as const).map(field => <td key={field}><input className="wd-number" aria-label={`${rule.name} ${field}`} type="number" min="0" step={field === 'threshold' ? 'any' : '1'} value={rule[field]} disabled={readOnly || busy} onInput={e => patchRule(rule, field, Number(e.currentTarget.value))} /></td>)}
-          <td><StatusChip tone={check?.status === 'firing' ? 'bad' : check?.status === 'healthy' ? (check.pending ? 'warn' : 'ok') : check?.status === 'disabled' ? 'neutral' : 'warn'}>{check?.status === 'healthy' && check.pending ? 'Pending' : check?.status ?? 'Waiting'}</StatusChip><div className="wd-measurement">{check?.measured_value == null ? '—' : Number(check.measured_value.toFixed(2)).toLocaleString()}</div><p className="setting-help">{check?.message}</p>{!!check?.last_state_change && <small>Changed {new Date(check.last_state_change * 1000).toLocaleString()}</small>}</td>
-        </tr>; })}
-      </tbody></table></div></div>)}
-      <div className="panel-body"><h3>Recent alerts</h3>{data.alerts.length ? [...data.alerts].reverse().slice(0, 20).map(alert => <article className="wd-alert" key={alert.id}><StatusChip tone={alert.severity === 'critical' ? 'bad' : alert.severity === 'warning' ? 'warn' : 'neutral'}>{alert.severity.toUpperCase()}</StatusChip><strong>{alert.subject}</strong><time>{new Date(alert.timestamp * 1000).toLocaleString()}</time><p>{alert.message}</p>{rank(alert.severity) < rank(data.policy.notify_min_severity) && <small>UI only · below the Signal severity filter</small>}</article>) : <EmptyState text="No recent alerts." />}</div>
-    </section>
-    <section className="panel wd-save-bar" aria-label="Save Watchdog policy"><div><label className="setting-field"><span className="setting-label">Audit reason</span><input value={reason} minLength={4} maxLength={2000} placeholder="Why are you changing this policy? (4+ characters)" disabled={readOnly || busy} onInput={e => setReason(e.currentTarget.value)} /></label><p className="setting-help">{readOnly ? 'Read-only mode' : dirty ? 'Unsaved policy changes' : `Saved policy · version ${version}`}</p></div><div className="wd-save-buttons"><button className="btn" disabled={!dirty || busy} onClick={() => { setDirty(false); setDraft(clone(data.policy)); setVersion(data.version); setFeedback(null); }}>Discard changes</button><button className="btn primary" disabled={readOnly || busy || !dirty || reason.trim().length < 4} onClick={() => void persist(draft, reason.trim(), version)}>{busy ? 'Working…' : 'Save Watchdog Policy'}</button></div>{feedback && <p role="status" className={feedback.ok ? 'control-ok' : 'control-error'}>{feedback.message}</p>}</section>
+      <fieldset className="wd-delivery-tiers"><legend>Signal notification tiers</legend>{tiers.map(tier => <label key={tier}><input type="checkbox" checked={draft.notify_severities[tier]} disabled={disabled} onChange={e => patch({ notify_severities: { ...draft.notify_severities, [tier]: e.currentTarget.checked } })} /><Badge state={tier} /></label>)}</fieldset>
+      <div className="wd-quick-actions"><span>{muted ? `Muted until ${new Date(data.policy.muted_until * 1000).toLocaleString()}` : 'Delivery unmuted'}</span><button className="btn" disabled={disabled || isDirty} onClick={() => void mute(60)}>Mute 1h</button><button className="btn" disabled={disabled || isDirty} onClick={() => void mute(480)}>Mute 8h</button><button className="btn" disabled={disabled || isDirty || !muted} onClick={() => void mute(0)}>Unmute</button><button className="btn" disabled={disabled} onClick={() => void test()}>Send Test Alert</button></div>
+      <p className="setting-help">Quick actions are audited and use the saved policy. Test alerts respect saved enable, mute and Critical delivery settings.</p>
+      {isDirty && <a href="#watchdog-save">Unsaved changes · review and save below</a>}
+      {feedback && <p role="status" className={feedback.ok ? 'control-ok' : 'control-error'}>{feedback.message}</p>}
+    </div></section>
+    {groups.map(group => <section className="wd-category" key={group.id}><div className="wd-category-heading"><h2>{group.label}</h2><small>{Object.values(draft.rules).filter(r => r.category === group.id).length} rules</small></div>{Object.values(draft.rules).filter(r => r.category === group.id).map(rule => <RuleCard key={rule.id} rule={rule} check={checks.get(rule.id)} disabled={disabled} update={r => patch({ rules: { ...draft.rules, [r.id]: r } })} />)}</section>)}
+    {isDirty && <section className="panel wd-save-bar" id="watchdog-save"><label className="setting-field"><span>Audit reason</span><input value={reason} minLength={4} maxLength={2000} placeholder="Why are you changing this policy? (4+ characters)" disabled={disabled} onInput={e => setReason(e.currentTarget.value)} /></label><div className="wd-save-buttons"><button className="btn" disabled={busy} onClick={() => { setDraft(clone(data.policy)); setVersion(data.version); setDirty(false); setReason(''); }}>Discard</button><button className="btn primary" disabled={disabled || reason.trim().length < 4} onClick={() => void persist(draft, reason.trim(), version)}>{busy ? 'Saving…' : 'Save Watchdog Policy'}</button></div></section>}
+    <section className="panel"><div className="panel-header"><h2 className="panel-title">Recent alarm transitions</h2><small>{data.checks.filter(c => c.status === 'firing').length} firing · {data.checks.filter(c => c.status === 'unavailable').length} unavailable</small></div><div className="panel-body">{data.alerts.length ? [...data.alerts].reverse().slice(0, 30).map(a => <article className="wd-alert" key={a.id}><Badge state={a.severity} /><strong>{a.rule_name || a.subject}</strong><time>{new Date(a.timestamp * 1000).toLocaleString()}</time><p>{a.summary || a.message}</p><small>{duration(a.duration_sec)} duration · {a.flaps_24h} flaps / 24h{!data.policy.notify_severities[a.severity] ? ' · UI only' : ''}</small><dl><dt>Probable cause</dt><dd>{a.probable_cause}</dd><dt>Trend</dt><dd>{a.trend}</dd><dt>Suggested action</dt><dd>{a.suggested_action}</dd></dl></article>) : <EmptyState text="No recent alarm transitions." />}</div></section>
   </div>;
 }

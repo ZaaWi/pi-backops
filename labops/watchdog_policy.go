@@ -10,97 +10,138 @@ import (
 	"strings"
 )
 
+// Schema 2 is the multi-condition format. The previously deployed single-limit
+// schema-2 prototype is distinguished by notify_min_severity and migrated too.
 const watchdogPolicySchema = 2
 
-type WatchdogRuleConfig struct {
-	ID          string  `json:"id"`
-	Category    string  `json:"category"`
-	Name        string  `json:"name"`
-	Description string  `json:"description"`
-	Enabled     bool    `json:"enabled"`
-	Severity    string  `json:"severity"`
-	Threshold   float64 `json:"threshold"`
-	DurationSec int     `json:"duration_sec"`
-	CooldownSec int     `json:"cooldown_sec"`
+type RuleCondition struct {
+	ID        string  `json:"id"`
+	Enabled   bool    `json:"enabled"`
+	Severity  string  `json:"severity"`
+	Op        string  `json:"op"`
+	Threshold float64 `json:"threshold"`
+	Label     string  `json:"label"`
+	// Optional condition-specific hold; stalled traffic needs three hours while
+	// quota percentage thresholds can fire immediately.
+	DurationSec int `json:"duration_sec,omitempty"`
 }
+type WatchdogRule struct {
+	ID              string          `json:"id"`
+	Category        string          `json:"category"`
+	Name            string          `json:"name"`
+	Description     string          `json:"description"`
+	Unit            string          `json:"unit"`
+	Kind            string          `json:"kind"`
+	Enabled         bool            `json:"enabled"`
+	Hysteresis      float64         `json:"hysteresis"`
+	DurationSec     int             `json:"duration_sec"`
+	CooldownSec     int             `json:"cooldown_sec"`
+	SuggestedAction string          `json:"suggested_action"`
+	Conditions      []RuleCondition `json:"conditions"`
+}
+type WatchdogRuleConfig = WatchdogRule
 
 type WatchdogPolicy struct {
-	SchemaVersion     int                           `json:"schema_version"`
-	Enabled           bool                          `json:"enabled"`
-	Recipients        string                        `json:"recipients"`
-	NotifyMinSeverity string                        `json:"notify_min_severity"`
-	MutedUntil        int64                         `json:"muted_until"`
-	IgnoredNamespaces string                        `json:"ignored_namespaces"`
-	Rules             map[string]WatchdogRuleConfig `json:"rules"`
+	SchemaVersion     int                     `json:"schema_version"`
+	Enabled           bool                    `json:"enabled"`
+	Recipients        string                  `json:"recipients"`
+	NotifySeverities  map[string]bool         `json:"notify_severities"`
+	MutedUntil        int64                   `json:"muted_until"`
+	IgnoredNamespaces string                  `json:"ignored_namespaces"`
+	Rules             map[string]WatchdogRule `json:"rules"`
 }
 
-var watchdogRuleOrder = []string{"cudy_cellular_wan", "cudy_wired_wan", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_quota_warn", "cudy_quota_crit", "cudy_reconnects", "cudy_collector_stale", "cudy_router_reboot", "sensor_stream_stale", "ingestor_rollup_lag", "cluster_node_health", "cluster_workload_health", "postgres_backup_health"}
+var alarmSeverities = []string{"info", "minor", "major", "critical", "cleared"}
+var watchdogRuleOrder = []string{"cudy_cellular_wan", "cudy_quota", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_reconnects", "cudy_collector_freshness", "cudy_wired_wan", "room_temperature", "room_humidity", "ambient_light", "sensor_streams_health", "ingestor_rollup_lag", "node_disk_usage", "node_memory_usage", "node_ready", "cluster_workload_health", "postgres_backup_health"}
 
+func condition(id, severity, op string, threshold float64, label string) RuleCondition {
+	return RuleCondition{ID: id, Enabled: true, Severity: severity, Op: op, Threshold: threshold, Label: label}
+}
 func defaultWatchdogPolicy() WatchdogPolicy {
-	rules := []WatchdogRuleConfig{
-		{"cudy_cellular_wan", "cudy", "Cellular connection", "Primary LTE connection; independent of the wired DHCP WAN port.", true, "critical", 0, 60, 1800},
-		{"cudy_wired_wan", "cudy", "Wired WAN connection", "Optional Ethernet/DHCP WAN; disabled for LTE-primary installations.", false, "warning", 0, 60, 1800},
-		{"cudy_band_ca", "cudy", "LTE band and carrier aggregation", "Threshold is the target LTE band; carrier aggregation must also be active.", true, "warning", 7, 300, 3600},
-		{"cudy_bandwidth_hog", "cudy", "Client bandwidth", "Combined download and upload throughput, in Mbps, per client.", true, "info", 30, 180, 1800},
-		{"cudy_quota_warn", "cudy", "Quota warning", "Observed billing-cycle usage as a percentage of /api/cudy/config plan capacity.", true, "warning", 80, 0, 86400},
-		{"cudy_quota_crit", "cudy", "Quota critical", "Observed billing-cycle usage as a percentage of the configured plan capacity.", true, "critical", 95, 0, 86400},
-		{"cudy_reconnects", "cudy", "Cellular reconnects", "Connectivity-up events in the last 60 minutes; summary counters are used as a fallback.", true, "warning", 3, 0, 3600},
-		{"cudy_collector_stale", "cudy", "Collector freshness", "Age of the newest router telemetry, in seconds.", true, "critical", 300, 0, 1800},
-		{"cudy_router_reboot", "cudy", "Router reboot", "Recent reboot events from the router timeline.", true, "warning", 0, 0, 86400},
-		{"sensor_stream_stale", "sensors", "Sensor freshness", "Age of temperature, humidity and light samples in Redis RAM, in seconds.", true, "warning", 600, 0, 1800},
-		{"ingestor_rollup_lag", "sensors", "Ingestion rollup lag", "Age of the oldest unrolled dirty hour in Redis RAM, in seconds.", true, "warning", 7200, 0, 3600},
-		{"cluster_node_health", "cluster", "Node health", "Number of NotReady or memory/disk-pressured nodes; threshold is the tolerated count.", true, "critical", 0, 60, 1800},
-		{"cluster_workload_health", "cluster", "Workload availability", "Unavailable Deployment/StatefulSet replicas in monitored namespaces; threshold is the tolerated count.", true, "critical", 0, 120, 1800},
-		{"postgres_backup_health", "cluster", "PostgreSQL backup", "Failure of the most recent terminal postgres-backup job (0 = successful, 1 = failed).", true, "critical", 0, 0, 21600},
+	rules := []WatchdogRule{
+		{ID: "cudy_cellular_wan", Category: "cudy", Name: "Cellular WAN", Description: "Primary LTE connection, independent of the Ethernet WAN port.", Kind: "boolean", Enabled: true, DurationSec: 60, CooldownSec: 1800, SuggestedAction: "Check SIM registration, antenna signal and router uplink status.", Conditions: []RuleCondition{condition("disconnected", "critical", "bool", 0, "Cellular disconnected")}},
+		{ID: "cudy_quota", Category: "cudy", Name: "Billing-cycle quota", Description: "Observed cycle traffic against the operator plan; also checks idle counters and unused quota pace.", Unit: "%", Kind: "numeric", Enabled: true, Hysteresis: 2, CooldownSec: 86400, SuggestedAction: "Review the plan allowance/reset date and top clients in the Pi dashboard before changing limits.", Conditions: []RuleCondition{condition("minor", "minor", ">", 75, "Quota high"), condition("major", "major", ">", 90, "Quota very high"), condition("critical", "critical", ">", 96, "Quota exhausted"), condition("pace", "info", "pace_low", 30, "Low usage after cycle day 22"), {ID: "stalled", Enabled: true, Severity: "major", Op: "stalled", Threshold: 0, Label: "Online counter stalled (0 MB/h)", DurationSec: 10800}}},
+		{ID: "cudy_band_ca", Category: "cudy", Name: "LTE band & aggregation", Description: "Target band 7 and carrier aggregation; the boolean condition compares the target band or missing CA.", Unit: "band", Kind: "numeric", Enabled: true, DurationSec: 300, CooldownSec: 3600, SuggestedAction: "Inspect radio signal, antenna placement and the router's band/CA configuration.", Conditions: []RuleCondition{condition("band_ca", "minor", "bool", 7, "Band differs from target or CA dropped")}},
+		{ID: "cudy_bandwidth_hog", Category: "cudy", Name: "Top client bandwidth", Description: "Combined upload/download rate of the busiest client, identified by MAC and IP.", Unit: "Mbps", Kind: "numeric", Enabled: true, Hysteresis: 3, DurationSec: 180, CooldownSec: 1800, SuggestedAction: "Identify the client and review downloads, backups or streaming before applying traffic limits.", Conditions: []RuleCondition{condition("info", "info", ">", 30, "Busy client"), condition("minor", "minor", ">", 60, "Heavy client")}},
+		{ID: "cudy_reconnects", Category: "cudy", Name: "Cellular reconnects", Description: "Distinct connection-up events in the past 60 minutes.", Unit: "count", Kind: "numeric", Enabled: true, CooldownSec: 3600, SuggestedAction: "Inspect LTE signal trends and connectivity events for unstable radio or power.", Conditions: []RuleCondition{condition("minor", "minor", ">", 2, "3+ reconnects/hour"), condition("major", "major", ">", 5, "6+ reconnects/hour")}},
+		{ID: "cudy_collector_freshness", Category: "cudy", Name: "Collector freshness", Description: "Age of the latest cellular telemetry from the Cudy collector.", Unit: "sec", Kind: "numeric", Enabled: true, CooldownSec: 1800, SuggestedAction: "Check the Cudy collector, MQTT connectivity and router availability.", Conditions: []RuleCondition{condition("major", "major", ">", 300, "Collector delayed"), condition("critical", "critical", ">", 900, "Collector stale")}},
+		{ID: "cudy_wired_wan", Category: "cudy", Name: "Wired WAN", Description: "Optional Ethernet/DHCP WAN; off by default for the LTE-primary setup.", Kind: "boolean", Enabled: false, DurationSec: 60, CooldownSec: 1800, SuggestedAction: "Check Ethernet cabling and DHCP only if wired WAN is intended to be in use.", Conditions: []RuleCondition{condition("disconnected", "minor", "bool", 0, "Wired WAN disconnected")}},
+		{ID: "room_temperature", Category: "sensors", Name: "Room temperature", Description: "Latest DHT11 temperature, with independent high and low bounds.", Unit: "°C", Kind: "numeric", Enabled: true, Hysteresis: 1, DurationSec: 180, CooldownSec: 1800, SuggestedAction: "Check room ventilation/heating and compare the DHT11 reading with a reference thermometer.", Conditions: []RuleCondition{condition("high", "minor", ">", 29, "High temperature"), condition("very_high", "major", ">", 34, "Very high temperature"), condition("low", "minor", "<", 15, "Low temperature"), condition("very_low", "major", "<", 10, "Very low temperature")}},
+		{ID: "room_humidity", Category: "sensors", Name: "Room humidity", Description: "Latest DHT11 relative humidity, with high and low bounds.", Unit: "%", Kind: "numeric", Enabled: true, Hysteresis: 2, DurationSec: 300, CooldownSec: 1800, SuggestedAction: "Check ventilation, condensation or excessive dryness and verify sensor placement.", Conditions: []RuleCondition{condition("high", "minor", ">", 72, "High humidity"), condition("very_high", "major", ">", 82, "Very high humidity"), condition("low", "minor", "<", 28, "Low humidity")}},
+		{ID: "ambient_light", Category: "sensors", Name: "Ambient light", Description: "Raw LDR value; enable after calibrating for local lighting.", Unit: "raw", Kind: "numeric", Enabled: false, Hysteresis: 30, DurationSec: 600, CooldownSec: 1800, SuggestedAction: "Check room lighting and calibrate LDR limits to the installed sensor.", Conditions: []RuleCondition{condition("bright", "info", ">", 850, "Bright"), condition("dark", "info", "<", 80, "Dark")}},
+		{ID: "sensor_streams_health", Category: "sensors", Name: "Sensor streams", Description: "Individual freshness of DHT11 temperature, DHT11 humidity and LDR streams in Redis RAM.", Unit: "sec", Kind: "numeric", Enabled: true, CooldownSec: 1800, SuggestedAction: "Check the named sensor publisher, MQTT bridge and ingestion path.", Conditions: []RuleCondition{condition("minor", "minor", ">", 300, "Sensor delayed"), condition("major", "major", ">", 900, "Sensor stale")}},
+		{ID: "ingestor_rollup_lag", Category: "pipeline", Name: "Ingestion rollup lag", Description: "Age of the oldest dirty hour awaiting rollup, read exclusively from Redis RAM.", Unit: "sec", Kind: "numeric", Enabled: true, CooldownSec: 3600, SuggestedAction: "Inspect ingestor logs, backlog and database availability; do not query telemetry tables from the watchdog.", Conditions: []RuleCondition{condition("minor", "minor", ">", 5400, "Rollup delayed"), condition("major", "major", ">", 10800, "Rollup stalled")}},
+		{ID: "node_disk_usage", Category: "cluster", Name: "Node root disk", Description: "Real root filesystem usage on the-bear and vaio-server, with capacity and growth context.", Unit: "%", Kind: "numeric", Enabled: true, Hysteresis: 2, DurationSec: 120, CooldownSec: 1800, SuggestedAction: "Inspect filesystem growth and retention; prune unused images/logs only after operator review.", Conditions: []RuleCondition{condition("minor", "minor", ">", 70, "Disk filling"), condition("major", "major", ">", 82, "Disk nearly full"), condition("critical", "critical", ">", 92, "Disk critically full")}},
+		{ID: "node_memory_usage", Category: "cluster", Name: "Node RAM", Description: "Host RAM utilization from MemTotal minus MemAvailable on each node.", Unit: "%", Kind: "numeric", Enabled: true, Hysteresis: 2, DurationSec: 180, CooldownSec: 1800, SuggestedAction: "Inspect memory-heavy workloads and limits before restarting or rescheduling anything.", Conditions: []RuleCondition{condition("minor", "minor", ">", 82, "RAM high"), condition("major", "major", ">", 90, "RAM very high"), condition("critical", "critical", ">", 95, "RAM critical")}},
+		{ID: "node_ready", Category: "cluster", Name: "Node Ready", Description: "Kubernetes node Ready condition on each node.", Kind: "boolean", Enabled: true, DurationSec: 60, CooldownSec: 1800, SuggestedAction: "Inspect node conditions, kubelet, network connectivity and power before recovery actions.", Conditions: []RuleCondition{condition("not_ready", "critical", "bool", 0, "Node NotReady")}},
+		{ID: "cluster_workload_health", Category: "cluster", Name: "Workload availability", Description: "Unavailable Deployment/StatefulSet replicas in monitored namespaces, with failing workload names.", Unit: "count", Kind: "numeric", Enabled: true, DurationSec: 120, CooldownSec: 1800, SuggestedAction: "Inspect the named workloads' events, readiness probes and resource requests.", Conditions: []RuleCondition{condition("major", "major", ">", 0, "1+ unavailable replica"), condition("critical", "critical", ">", 1, "2+ unavailable replicas")}},
+		{ID: "postgres_backup_health", Category: "cluster", Name: "PostgreSQL backup", Description: "Terminal result of the latest postgres-backup CronJob execution.", Kind: "boolean", Enabled: true, CooldownSec: 21600, SuggestedAction: "Inspect the latest backup Job logs and destination capacity, then verify a usable backup.", Conditions: []RuleCondition{condition("failed", "critical", "bool", 0, "Latest backup failed")}},
 	}
-	p := WatchdogPolicy{SchemaVersion: watchdogPolicySchema, Enabled: true, Recipients: "all", NotifyMinSeverity: "warning", IgnoredNamespaces: "mq-why,storage-system", Rules: map[string]WatchdogRuleConfig{}}
-	for _, rule := range rules {
-		p.Rules[rule.ID] = rule
+	p := WatchdogPolicy{SchemaVersion: 2, Enabled: true, Recipients: "all", NotifySeverities: map[string]bool{"info": false, "minor": false, "major": true, "critical": true, "cleared": true}, IgnoredNamespaces: "mq-why,storage-system", Rules: map[string]WatchdogRule{}}
+	for _, r := range rules {
+		p.Rules[r.ID] = r
 	}
 	return p
 }
-
-func (p WatchdogPolicy) clone() WatchdogPolicy { p.Rules = cloneRules(p.Rules); return p }
-func cloneRules(rules map[string]WatchdogRuleConfig) map[string]WatchdogRuleConfig {
-	out := make(map[string]WatchdogRuleConfig, len(rules))
-	for id, r := range rules {
-		out[id] = r
+func (p WatchdogPolicy) clone() WatchdogPolicy {
+	p.Rules = cloneRules(p.Rules)
+	p.NotifySeverities = cloneBools(p.NotifySeverities)
+	return p
+}
+func cloneBools(in map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+func cloneRules(in map[string]WatchdogRule) map[string]WatchdogRule {
+	out := map[string]WatchdogRule{}
+	for k, v := range in {
+		v.Conditions = append([]RuleCondition{}, v.Conditions...)
+		out[k] = v
 	}
 	return out
 }
 func policyDoc(p WatchdogPolicy) map[string]any {
 	raw, _ := json.Marshal(p)
-	var doc map[string]any
-	_ = json.Unmarshal(raw, &doc)
-	return doc
+	var d map[string]any
+	_ = json.Unmarshal(raw, &d)
+	return d
 }
 func watchdogScopeDefaults() map[string]any { return policyDoc(defaultWatchdogPolicy()) }
-
 func watchdogScope() scopeDefinition {
-	return scopeDefinition{Name: "watchdog", Title: "Watchdog & Alarm Policy", Help: "Per-rule thresholds, severity, timing and Signal delivery. Open the dedicated Watchdog page to edit the complete policy.", Section: "watchdog", ApplyMode: "hot-reload", DefaultDoc: watchdogScopeDefaults, Validate: validateWatchdogDoc,
-		Fields: []FieldSpec{{Name: "enabled", Label: "Enabled", Type: FieldBool, Default: true}, {Name: "recipients", Label: "Recipients", Type: FieldText, Default: "all"}, {Name: "notify_min_severity", Label: "Minimum Signal severity", Type: FieldEnum, Options: []string{"critical", "warning", "info"}, Default: "warning"}}}
+	return scopeDefinition{Name: "watchdog", Title: "Watchdog & Alarm Policy", Help: "Multi-condition alarms, lifecycle and independent Signal delivery tiers.", Section: "watchdog", ApplyMode: "hot-reload", DefaultDoc: watchdogScopeDefaults, Validate: validateWatchdogDoc, Fields: []FieldSpec{{Name: "enabled", Label: "Enabled", Type: FieldBool, Default: true}, {Name: "recipients", Label: "Recipients", Type: FieldText, Default: "all"}}}
 }
 
 var signalRecipientRE = regexp.MustCompile(`^(\+[1-9][0-9]{7,14}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$`)
 var namespaceRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+var conditionIDRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 func severityRank(s string) int {
 	switch s {
 	case "info":
 		return 1
-	case "warning":
+	case "minor":
 		return 2
-	case "critical":
+	case "major":
 		return 3
+	case "critical":
+		return 4
 	}
 	return 0
 }
 func validateWatchdogPolicy(p WatchdogPolicy) error {
-	if p.SchemaVersion != watchdogPolicySchema {
-		return fmt.Errorf("unsupported watchdog schema_version")
+	if p.SchemaVersion != 2 {
+		return fmt.Errorf("unsupported watchdog schema")
 	}
-	if severityRank(p.NotifyMinSeverity) == 0 {
-		return fmt.Errorf("notify_min_severity must be critical, warning or info")
+	if len(p.NotifySeverities) != 5 {
+		return fmt.Errorf("notify_severities must contain all five tiers")
+	}
+	for _, s := range alarmSeverities {
+		if _, ok := p.NotifySeverities[s]; !ok {
+			return fmt.Errorf("missing delivery tier %s", s)
+		}
 	}
 	if p.MutedUntil < 0 || p.MutedUntil > 253402300799 {
 		return fmt.Errorf("invalid muted_until")
@@ -108,10 +149,10 @@ func validateWatchdogPolicy(p WatchdogPolicy) error {
 	if len(p.Recipients) > 4096 {
 		return fmt.Errorf("recipients too long")
 	}
-	if p.Recipients != "self" && p.Recipients != "all" {
-		for _, r := range strings.Split(p.Recipients, ",") {
-			if !signalRecipientRE.MatchString(strings.TrimSpace(r)) {
-				return fmt.Errorf("recipients must be all, self or an E.164/UUID CSV")
+	if p.Recipients != "all" && p.Recipients != "self" {
+		for _, v := range strings.Split(p.Recipients, ",") {
+			if !signalRecipientRE.MatchString(strings.TrimSpace(v)) {
+				return fmt.Errorf("invalid recipient CSV")
 			}
 		}
 	}
@@ -119,76 +160,105 @@ func validateWatchdogPolicy(p WatchdogPolicy) error {
 		return fmt.Errorf("ignored_namespaces too long")
 	}
 	if p.IgnoredNamespaces != "" {
-		for _, ns := range strings.Split(p.IgnoredNamespaces, ",") {
-			if !namespaceRE.MatchString(strings.TrimSpace(ns)) {
-				return fmt.Errorf("invalid ignored namespace")
+		for _, v := range strings.Split(p.IgnoredNamespaces, ",") {
+			if !namespaceRE.MatchString(strings.TrimSpace(v)) {
+				return fmt.Errorf("invalid namespace")
 			}
 		}
 	}
-	defaults := defaultWatchdogPolicy().Rules
-	if len(p.Rules) != len(defaults) {
-		return fmt.Errorf("rules must contain the complete Watchdog catalog")
+	defs := defaultWatchdogPolicy().Rules
+	if len(p.Rules) != len(defs) {
+		return fmt.Errorf("rules must include the complete metric catalog")
 	}
 	for id, r := range p.Rules {
-		def, ok := defaults[id]
-		if !ok || r.ID != id || r.Category != def.Category {
-			return fmt.Errorf("invalid rule identity/category: %s", id)
+		d, ok := defs[id]
+		if !ok || r.ID != id || r.Category != d.Category || r.Kind != d.Kind || r.Unit != d.Unit {
+			return fmt.Errorf("invalid metric identity: %s", id)
 		}
-		if len(strings.TrimSpace(r.Name)) == 0 || len(r.Name) > 120 || len(r.Description) > 1000 {
-			return fmt.Errorf("invalid rule name/description: %s", id)
+		if strings.TrimSpace(r.Name) == "" || len(r.Name) > 120 || len(r.Description) > 1000 || len(r.SuggestedAction) > 2000 {
+			return fmt.Errorf("invalid rule text: %s", id)
 		}
-		if severityRank(r.Severity) == 0 {
-			return fmt.Errorf("invalid severity: %s", id)
+		if !finite(r.Hysteresis) || r.Hysteresis < 0 || r.Hysteresis > 1e6 || r.DurationSec < 0 || r.DurationSec > 86400 || r.CooldownSec < 0 || r.CooldownSec > 31*86400 {
+			return fmt.Errorf("invalid timing/hysteresis: %s", id)
 		}
-		if math.IsNaN(r.Threshold) || math.IsInf(r.Threshold, 0) || r.Threshold < 0 || r.Threshold > 1e9 {
-			return fmt.Errorf("invalid threshold: %s", id)
+		if len(r.Conditions) == 0 || len(r.Conditions) > 20 {
+			return fmt.Errorf("each rule needs 1..20 conditions")
 		}
-		if r.DurationSec < 0 || r.DurationSec > 86400 || r.CooldownSec < 0 || r.CooldownSec > 31*86400 {
-			return fmt.Errorf("invalid duration/cooldown: %s", id)
-		}
-		switch id {
-		case "cudy_band_ca":
-			if r.Threshold < 1 || r.Threshold > 256 || math.Trunc(r.Threshold) != r.Threshold {
-				return fmt.Errorf("target band must be an integer from 1 to 256")
+		seen := map[string]bool{}
+		for _, c := range r.Conditions {
+			if !conditionIDRE.MatchString(c.ID) || seen[c.ID] || severityRank(c.Severity) == 0 || !finite(c.Threshold) || math.Abs(c.Threshold) > 1e12 || len(c.Label) > 200 || c.DurationSec < 0 || c.DurationSec > 86400 {
+				return fmt.Errorf("invalid condition: %s/%s", id, c.ID)
 			}
-		case "cudy_quota_warn", "cudy_quota_crit":
-			if r.Threshold <= 0 || r.Threshold > 100 {
-				return fmt.Errorf("quota threshold must be within (0,100]")
+			seen[c.ID] = true
+			switch c.Op {
+			case ">", "<":
+				if r.Kind == "boolean" || id == "cudy_band_ca" {
+					return fmt.Errorf("boolean/band rules require bool conditions")
+				}
+			case "bool":
+				if r.Kind != "boolean" && id != "cudy_band_ca" {
+					return fmt.Errorf("bool operator needs boolean/band rule")
+				}
+			case "stalled", "pace_low":
+				if id != "cudy_quota" {
+					return fmt.Errorf("pace/stalled only applies to quota")
+				}
+			default:
+				return fmt.Errorf("invalid condition operator")
 			}
-		case "cudy_bandwidth_hog", "cudy_collector_stale", "sensor_stream_stale", "ingestor_rollup_lag", "cudy_reconnects":
-			if r.Threshold <= 0 {
-				return fmt.Errorf("threshold must be positive: %s", id)
+			if id == "cudy_band_ca" && (c.Threshold < 1 || c.Threshold > 256 || math.Trunc(c.Threshold) != c.Threshold) {
+				return fmt.Errorf("invalid target band")
+			}
+			if id == "cudy_quota" && c.Op != "stalled" && (c.Threshold < 0 || c.Threshold > 100) {
+				return fmt.Errorf("quota percentages must be 0..100")
+			}
+			if c.Op == "stalled" && c.Threshold != 0 {
+				return fmt.Errorf("stalled threshold must be zero")
 			}
 		}
-	}
-	if p.Rules["cudy_quota_warn"].Threshold >= p.Rules["cudy_quota_crit"].Threshold {
-		return fmt.Errorf("quota warning must be below critical")
 	}
 	return nil
 }
-
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 func decodeWatchdogPolicy(raw []byte) (WatchdogPolicy, error) {
 	var p WatchdogPolicy
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return p, err
 	}
-	for _, key := range []string{"enabled", "recipients", "notify_min_severity", "muted_until", "ignored_namespaces", "rules"} {
-		value, ok := fields[key]
-		if !ok || string(value) == "null" {
-			return p, fmt.Errorf("policy field %s is required", key)
+	for _, k := range []string{"enabled", "recipients", "notify_severities", "muted_until", "ignored_namespaces", "rules"} {
+		if v, ok := fields[k]; !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return p, fmt.Errorf("required policy field: %s", k)
 		}
 	}
+	// Reject null/missing values rather than silently turning them into false/0.
 	var rules map[string]map[string]json.RawMessage
 	if err := json.Unmarshal(fields["rules"], &rules); err != nil {
 		return p, err
 	}
-	for id, rule := range rules {
-		for _, key := range []string{"id", "category", "name", "description", "enabled", "severity", "threshold", "duration_sec", "cooldown_sec"} {
-			value, ok := rule[key]
-			if !ok || string(value) == "null" {
-				return p, fmt.Errorf("rule %s field %s is required", id, key)
+	for id, r := range rules {
+		for _, k := range []string{"id", "category", "name", "description", "unit", "kind", "enabled", "hysteresis", "duration_sec", "cooldown_sec", "suggested_action", "conditions"} {
+			if v, ok := r[k]; !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+				return p, fmt.Errorf("required rule field: %s/%s", id, k)
 			}
+		}
+		var cs []map[string]json.RawMessage
+		if err := json.Unmarshal(r["conditions"], &cs); err != nil {
+			return p, err
+		}
+		for _, c := range cs {
+			for _, k := range []string{"id", "enabled", "severity", "op", "threshold", "label"} {
+				if v, ok := c[k]; !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+					return p, fmt.Errorf("required condition field: %s", k)
+				}
+			}
+		}
+	}
+	var tiers map[string]json.RawMessage
+	_ = json.Unmarshal(fields["notify_severities"], &tiers)
+	for _, v := range tiers {
+		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return p, fmt.Errorf("delivery tiers must be booleans")
 		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -197,18 +267,15 @@ func decodeWatchdogPolicy(raw []byte) (WatchdogPolicy, error) {
 		return p, err
 	}
 	if err := dec.Decode(new(any)); err != io.EOF {
-		return p, fmt.Errorf("expected one policy document")
+		return p, fmt.Errorf("expected one document")
 	}
 	if p.SchemaVersion == 0 {
-		p.SchemaVersion = watchdogPolicySchema
+		p.SchemaVersion = 2
 	}
 	return p, validateWatchdogPolicy(p)
 }
-func validateWatchdogDoc(doc map[string]any) error {
-	if doc == nil {
-		return fmt.Errorf("policy document required")
-	}
-	raw, err := json.Marshal(doc)
+func validateWatchdogDoc(d map[string]any) error {
+	raw, err := json.Marshal(d)
 	if err != nil {
 		return err
 	}
@@ -216,45 +283,124 @@ func validateWatchdogDoc(doc map[string]any) error {
 	return err
 }
 
-// Flat v1 documents are migrated once. A schema-2 operator selection of self
-// remains self; migration never rewrites a later explicit routing choice.
+// Both flat v1 and the deployed single-threshold prototype migrate once.
+// Operator overrides survive; obsolete prototype defaults become the new defaults.
 func migrateWatchdogPolicy(raw []byte) (WatchdogPolicy, bool, error) {
+	p := defaultWatchdogPolicy()
 	if len(raw) == 0 {
-		return defaultWatchdogPolicy(), true, nil
+		return p, true, nil
 	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return WatchdogPolicy{}, false, err
+	var d map[string]any
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return p, false, err
 	}
-	if _, ok := doc["rules"]; ok {
+	if _, ok := d["notify_severities"]; ok {
 		p, err := decodeWatchdogPolicy(raw)
 		return p, false, err
 	}
-	p := defaultWatchdogPolicy()
-	if v, ok := doc["enabled"].(bool); ok {
+	if v, ok := d["enabled"].(bool); ok {
 		p.Enabled = v
 	}
-	if v, ok := doc["recipients"].(string); ok && v != "self" {
+	if v, ok := d["recipients"].(string); ok {
 		p.Recipients = v
 	}
-	if v, ok := doc["ignored_namespaces"].(string); ok {
+	if v, ok := d["ignored_namespaces"].(string); ok {
 		p.IgnoredNamespaces = v
 	}
-	p.MutedUntil = int64(number(doc["muted_until"]))
-	for _, group := range []string{"cudy", "sensors", "cluster"} {
-		if doc[group+"_enabled"] == false {
-			for id, r := range p.Rules {
-				if r.Category == group {
-					r.Enabled = false
-					p.Rules[id] = r
+	p.MutedUntil = int64(number(d["muted_until"]))
+	if minimum, ok := d["notify_min_severity"].(string); ok && minimum != "warning" {
+		switch minimum {
+		case "info":
+			p.NotifySeverities["info"] = true
+			p.NotifySeverities["minor"] = true
+		case "critical":
+			p.NotifySeverities["major"] = false
+		}
+	}
+	oldRules := object(d["rules"])
+	rename := map[string]string{"cudy_collector_stale": "cudy_collector_freshness", "sensor_stream_stale": "sensor_streams_health", "cluster_node_health": "node_ready"}
+	for old, rawRule := range oldRules {
+		id := old
+		if v := rename[old]; v != "" {
+			id = v
+		}
+		r, ok := p.Rules[id]
+		if !ok {
+			continue
+		}
+		v := object(rawRule)
+		if b, ok := v["enabled"].(bool); ok {
+			r.Enabled = b
+		}
+		if n, ok := v["duration_sec"]; ok {
+			r.DurationSec = int(number(n))
+		}
+		if n, ok := v["cooldown_sec"]; ok {
+			r.CooldownSec = int(number(n))
+		}
+		// Preserve non-default scalar overrides in the first relevant condition.
+		oldDefaults := map[string]float64{"cudy_band_ca": 7, "cudy_bandwidth_hog": 30, "cudy_reconnects": 3, "cudy_collector_stale": 300, "sensor_stream_stale": 600, "ingestor_rollup_lag": 7200, "cluster_node_health": 0, "cluster_workload_health": 0, "cudy_cellular_wan": 0, "cudy_wired_wan": 0, "postgres_backup_health": 0}
+		if n, ok := v["threshold"]; ok && number(n) != oldDefaults[old] {
+			r.Conditions[0].Threshold = number(n)
+			if old == "cudy_reconnects" {
+				r.Conditions[0].Threshold--
+			}
+		}
+		if severity, ok := v["severity"].(string); ok {
+			oldS := map[string]string{"cudy_cellular_wan": "critical", "cudy_wired_wan": "warning", "cudy_band_ca": "warning", "cudy_bandwidth_hog": "info", "cudy_reconnects": "warning", "cudy_collector_stale": "critical", "sensor_stream_stale": "warning", "ingestor_rollup_lag": "warning", "cluster_node_health": "critical", "cluster_workload_health": "critical", "postgres_backup_health": "critical"}
+			if severity != oldS[old] {
+				if severity == "warning" {
+					severity = "major"
+				}
+				for i := range r.Conditions {
+					r.Conditions[i].Severity = severity
 				}
 			}
 		}
+		p.Rules[id] = r
 	}
-	for field, id := range map[string]string{"band_target": "cudy_band_ca", "hog_mbps": "cudy_bandwidth_hog", "quota_warn_pct": "cudy_quota_warn", "quota_crit_pct": "cudy_quota_crit", "sensor_stale_sec": "sensor_stream_stale"} {
-		if v, ok := doc[field]; ok {
+	// Merge two old quota limits into one metric; preserve custom values/routing.
+	for old, idx := range map[string]int{"cudy_quota_warn": 0, "cudy_quota_crit": 2} {
+		if v := object(oldRules[old]); v != nil {
+			r := p.Rules["cudy_quota"]
+			def := 80.0
+			if idx == 2 {
+				def = 95
+			}
+			if t, ok := v["threshold"]; ok && number(t) != def {
+				r.Conditions[idx].Threshold = number(t)
+			}
+			if v["enabled"] == false {
+				r.Conditions[idx].Enabled = false
+			}
+			p.Rules[r.ID] = r
+		}
+	}
+	if oldRules != nil {
+		a, b := object(oldRules["cudy_quota_warn"]), object(oldRules["cudy_quota_crit"])
+		if a["enabled"] == false && b["enabled"] == false {
+			r := p.Rules["cudy_quota"]
+			r.Enabled = false
+			p.Rules[r.ID] = r
+		}
+	}
+	for group, ids := range map[string][]string{"cudy": {"cudy_cellular_wan", "cudy_quota", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_reconnects", "cudy_collector_freshness", "cudy_wired_wan"}, "sensors": {"room_temperature", "room_humidity", "ambient_light", "sensor_streams_health", "ingestor_rollup_lag"}, "cluster": {"node_disk_usage", "node_memory_usage", "node_ready", "cluster_workload_health", "postgres_backup_health"}} {
+		if d[group+"_enabled"] == false {
+			for _, id := range ids {
+				r := p.Rules[id]
+				r.Enabled = false
+				p.Rules[id] = r
+			}
+		}
+	}
+	for field, id := range map[string]string{"band_target": "cudy_band_ca", "hog_mbps": "cudy_bandwidth_hog", "sensor_stale_sec": "sensor_streams_health", "quota_warn_pct": "cudy_quota", "quota_crit_pct": "cudy_quota"} {
+		if v, ok := d[field]; ok {
 			r := p.Rules[id]
-			r.Threshold = number(v)
+			idx := 0
+			if field == "quota_crit_pct" {
+				idx = 2
+			}
+			r.Conditions[idx].Threshold = number(v)
 			p.Rules[id] = r
 		}
 	}

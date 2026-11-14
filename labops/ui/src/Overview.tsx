@@ -289,7 +289,7 @@ function WatchdogPanel() {
         {result && <p className="control-error">{result}</p>}
         <DataTable columns={[
           { label: 'Check', render: c => <PrimaryCell name={c.key} detail={c.domain} /> },
-          { label: 'Status', render: c => <Chip status={{ key: c.status, label: c.status, tone: c.status === 'firing' ? 'bad' : c.status === 'healthy' ? 'ok' : c.status === 'disabled' ? 'neutral' : 'warn' }} /> },
+          { label: 'Status', render: c => <Chip status={{ key: c.status, label: c.status === 'firing' ? c.severity : c.status, tone: c.status === 'firing' ? 'bad' : c.status === 'healthy' ? 'ok' : c.status === 'disabled' ? 'neutral' : 'warn' }} /> },
           { label: 'Details', render: c => c.message },
         ]} rows={data.checks} emptyLabel="Waiting for the first Watchdog evaluation." />
         <h3>Active alerts</h3>

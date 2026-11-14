@@ -199,60 +199,46 @@ export interface ProviderStatus {
   activationMessage?: string;
 }
 
-export interface WatchdogAlert {
-  id: string;
-  rule_id: string;
-  key: string;
-  domain: string;
-  severity: Severity;
-  subject: string;
-  message: string;
-  timestamp: number;
-}
-export interface WatchdogCheck {
-  rule_id: string;
-  name: string;
-  severity: Severity;
-  measured_value: number | null;
-  pending: boolean;
-  last_state_change: number;
-  key: string;
-  domain: string;
-  status: 'healthy' | 'pending' | 'firing' | 'unknown' | 'disabled';
-  message: string;
-  since?: number;
-  updated_at: number;
-}
-export interface WatchdogSnapshot {
-  alerts: WatchdogAlert[];
-  checks: WatchdogCheck[];
-  config: WatchdogPolicy;
-  readOnly: boolean;
-}
-
-export type Severity = 'critical' | 'warning' | 'info';
-export interface WatchdogRuleConfig {
-  id: string;
-  category: 'cudy' | 'sensors' | 'cluster';
-  name: string;
-  description: string;
-  enabled: boolean;
-  severity: Severity;
-  threshold: number;
+export type Severity = 'info' | 'minor' | 'major' | 'critical' | 'cleared';
+export type AlarmSeverity = Exclude<Severity, 'cleared'>;
+export interface AlarmDiagnostic {
+  probable_cause: string;
+  trend: string;
+  suggested_action: string;
   duration_sec: number;
-  cooldown_sec: number;
+  flaps_24h: number;
+}
+export interface WatchdogAlert extends AlarmDiagnostic {
+  id: string; rule_id: string; key: string; category: string; domain: string;
+  severity: Severity; rule_name: string; subject: string; summary: string; message: string; timestamp: number;
+}
+export interface WatchdogReading extends AlarmDiagnostic {
+  entity: string; value: number | null; display_value: string; source: string;
+  status: 'healthy' | 'firing' | 'unavailable' | 'disabled'; severity: AlarmSeverity | '';
+  pending: boolean; last_state_change: number; active_conditions: string[];
+}
+export interface WatchdogCheck extends AlarmDiagnostic {
+  rule_id: string; name: string; category: string; domain: string; key: string;
+  severity: AlarmSeverity | ''; measured_value: number | null; display_value: string; unit: string;
+  status: 'healthy' | 'firing' | 'unavailable' | 'disabled'; message: string; pending: boolean;
+  last_state_change: number; updated_at: number; since?: number; readings: WatchdogReading[];
+}
+export interface RuleCondition {
+  id: string; enabled: boolean; severity: AlarmSeverity;
+  op: '>' | '<' | 'stalled' | 'pace_low' | 'bool'; threshold: number; label: string; duration_sec?: number;
+}
+export interface WatchdogRuleConfig {
+  id: string; category: 'cudy' | 'sensors' | 'pipeline' | 'cluster'; name: string; description: string;
+  unit: string; kind: 'numeric' | 'boolean'; enabled: boolean; hysteresis: number;
+  duration_sec: number; cooldown_sec: number; suggested_action: string; conditions: RuleCondition[];
 }
 export interface WatchdogPolicy {
-  schema_version: number;
-  enabled: boolean;
-  recipients: string;
-  notify_min_severity: Severity;
-  muted_until: number;
-  ignored_namespaces: string;
-  rules: Record<string, WatchdogRuleConfig>;
+  schema_version: number; enabled: boolean; recipients: string; notify_severities: Record<Severity, boolean>;
+  muted_until: number; ignored_namespaces: string; rules: Record<string, WatchdogRuleConfig>;
+}
+export interface WatchdogSnapshot {
+  alerts: WatchdogAlert[]; checks: WatchdogCheck[]; config: WatchdogPolicy; readOnly: boolean;
 }
 export interface WatchdogState extends WatchdogSnapshot {
-  policy: WatchdogPolicy;
-  version: number;
-  source: string;
+  policy: WatchdogPolicy; version: number; source: string;
 }

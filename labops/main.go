@@ -32,7 +32,7 @@ const (
 	cacheTTL            = 5 * time.Second
 	// uiVersion is reported as X-LabOps-Build on every response so a browser
 	// can never silently pin an old UI shell (no-cache forces revalidation).
-	uiVersion = "2026-11-14-watchdog2"
+	uiVersion = "2026-11-15-watchdog4"
 )
 
 //go:embed ui/dist/index.html ui/dist/assets/*

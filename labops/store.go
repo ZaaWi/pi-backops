@@ -103,7 +103,12 @@ func pgDSN() string {
 	return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=disable", user, pass, host, port, db)
 }
 
-func (s *store) redisKey(scope string) string { return "pi-mix:gateway:config:" + scope }
+func (s *store) redisKey(scope string) string {
+	if scope == "watchdog_state" {
+		return "pi-mix:watchdog:state"
+	}
+	return "pi-mix:gateway:config:" + scope
+}
 
 // connect establishes a Postgres connection, retrying through the short
 // NetworkPolicy admission lag any newly-scheduled pod hits on first contact.
@@ -143,7 +148,7 @@ func (s *store) load(ctx context.Context, scope string) ([]byte, int64, string, 
 	}
 	log.Printf("store[postgres %s]: %v", scope, err)
 	// Never overwrite a saved alarm policy with defaults after a failed read.
-	if scope == "watchdog" && !errors.Is(err, errScopeMissing) {
+	if (scope == "watchdog" || scope == "watchdog_state") && !errors.Is(err, errScopeMissing) {
 		return nil, 0, sourceDefault, err
 	}
 	s.setSource(sourceDefault)
