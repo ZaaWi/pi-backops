@@ -54,6 +54,15 @@ type auditRow struct {
 	Reason string          `json:"reason"`
 }
 
+// runtimeStore keeps the control plane testable without database connections.
+// The production store retains its existing Redis/Postgres transaction path.
+type runtimeStore interface {
+	load(context.Context, string) ([]byte, int64, string, error)
+	saveWithAudit(context.Context, string, []byte, int64, string, string, []auditEntry) error
+	auditOnly(context.Context, string, string, string, []auditEntry) error
+	recentAudit(context.Context, int) ([]auditRow, error)
+}
+
 type store struct {
 	rdb *redis.Client
 	dsn string

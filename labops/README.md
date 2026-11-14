@@ -84,3 +84,37 @@ requests require `LABOPS_MUTATIONS=1`, a catalogued scope, validation, and an
 audited reason. Secret values are write-only and responses expose only a short
 checksum (plus the final four characters for provider keys). LabOps does not
 offer arbitrary resource editing, deletion, or shell access.
+
+## Unified Watchdog
+
+LabOps evaluates router, sensor ingestion, and cluster checks every 30 seconds.
+The Overview page shows healthy, pending, firing, unknown, and disabled checks,
+plus active alerts. Control → Watchdog edits thresholds, domain enable flags,
+recipients, exclusions, and mute state through the existing audited `appdb`
+configuration store. Overview's quick mute requires a change reason. All writes,
+including Signal mute commands, respect `LABOPS_MUTATIONS`.
+
+Telemetry ticks read the IoT API and Redis RAM only, never sensor PostgreSQL
+history. Freshness checks cover temperature, humidity, and light. Dirty-hour
+checks cover the audited Pi and Cudy metric inventory, including inactive
+wireless counters; no wildcard Redis discovery permission is required. Workload
+checks cover the explicitly RBAC-bound overview namespaces, including `cudy`,
+`database`, and `monitoring`. Missing/failed reads appear as unknown rather than
+healthy. Cooldowns use expiring `SET NX` keys under `pi-mix:watchdog:*`, with an
+in-memory fallback. The latest 100 alert events remain in process memory.
+
+Signal Bot polls `GET /api/alerts?since=<seconds>` every 15 seconds using
+`LABOPS_URL`. Recipients resolve at delivery time: `self` is the active account,
+`all` adds enabled authorized senders, and explicit CSV entries accept E.164 or
+Signal UUID identifiers. No destination is compiled into the service. Muted or
+disabled alerts advance the cursor without delivery. Redis cursor persistence
+uses only `GET`/`SET` under `integrations:signal:alert_cursor`, retaining IDs at
+the boundary second. A missing cursor starts at the current time. Delivery
+retries pending events and is at least once across crashes; the bounded feed is
+not a durable notification queue.
+
+`/cudy` reads live router state/usage/events, `/alerts` shows Watchdog health,
+and `/mute [minutes|off]` updates the shared audited mute through
+`POST /api/alerts/mute`. Commands and alerts bypass inference. Alert delivery
+uses the same outbound timestamp registry as ordinary replies, including each
+successful chunk before a later chunk can fail, to suppress self-talk echoes.

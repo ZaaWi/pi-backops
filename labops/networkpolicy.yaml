@@ -12,8 +12,7 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  # Only the existing Traefik instance may reach the application. The two
-  # selectors below are ANDed; other kube-system pods are not allowed.
+  # Each peer ANDs namespace and workload selectors.
   ingress:
     - from:
         - namespaceSelector:
@@ -26,7 +25,27 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: integrations
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: signal-bot
+      ports:
+        - protocol: TCP
+          port: 8080
   egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: iot
+          podSelector:
+            matchLabels:
+              app: api-server
+      ports:
+        - protocol: TCP
+          port: 8080
     - to:
         - namespaceSelector:
             matchLabels:

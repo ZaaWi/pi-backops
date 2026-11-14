@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+import uuid
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import bot
+
+
+class MemoryRedis:
+    def __init__(self):
+        self.values = {}
+        self.calls = []
+        self.events = []
+        self.fail = False
+
+    def execute(self, command, key, *args):
+        self.calls.append((command, key, *args))
+        if self.fail:
+            raise bot.RedisError("unavailable")
+        if command == "GET":
+            return self.values.get(key)
+        if command == "SET":
+            self.values[key] = args[0]
+            return "OK"
+        raise AssertionError("Alert cursor must use GET/SET only")
+
+    def audit(self, events):
+        self.events.extend(events)
+
+
+def configured_bot():
+    # Synthetic test identities are generated, never real operator PII.
+    account = "+" + str(10**10 + 1)
+    configured = bot.Bot(bot.Settings(signal_account=account))
+    configured.redis = MemoryRedis()
+    configured._get_backend = mock.Mock(side_effect=AssertionError("alerts must never invoke inference"))
+    configured._get_agent_backend = configured._get_backend
+    return configured
+
+
+def alert(identity="a", stamp=101):
+    return {"id": identity, "key": "cudy.wan", "severity": "critical", "subject": "WAN down", "message": "Disconnected", "timestamp": stamp}
+
+
+def snapshot(events, enabled=True, muted_until=0, recipients="self"):
+    return {"config": {"enabled": enabled, "muted_until": muted_until, "recipients": recipients}, "alerts": events, "checks": [{"key": "cudy.wan", "status": "firing", "message": "Disconnected"}]}
+
+
+class AlertPollerTests(unittest.TestCase):
+    def test_initial_boot_skips_history_and_uses_only_get_set(self):
+        configured = configured_bot()
+        with mock.patch.object(bot.time, "time", return_value=100), mock.patch.object(bot, "labops_request", return_value=snapshot([alert(stamp=90), alert(stamp=100)])), mock.patch.object(configured, "_send_reply") as send:
+            configured.alert_poller.poll_once()
+        send.assert_not_called()
+        self.assertEqual(configured.alert_poller.cursor, 100)
+        self.assertIn(("SET", bot.ALERT_CURSOR_KEY, "100"), configured.redis.calls)
+        self.assertTrue(all(call[0] in ("GET", "SET") and call[1].startswith("integrations:") for call in configured.redis.calls))
+
+    def test_delivery_persists_boundary_ids_and_survives_restart(self):
+        configured = configured_bot()
+        configured.redis.values[bot.ALERT_CURSOR_KEY] = "100"
+        with mock.patch.object(bot, "labops_request", return_value=snapshot([alert()])), mock.patch.object(bot, "signal_send", return_value=[1001]) as send:
+            configured.alert_poller.poll_once()
+            configured.alert_poller.poll_once()
+        self.assertEqual(send.call_count, 1)
+        self.assertTrue(configured._is_outbound(1001))
+        self.assertEqual(json.loads(configured.redis.values[bot.ALERT_CURSOR_KEY])["ids"], ["a"])
+        restarted = bot.AlertPoller(configured)
+        with mock.patch.object(bot, "labops_request", return_value=snapshot([alert(), alert("b")])), mock.patch.object(bot, "signal_send", return_value=[1002]) as send:
+            restarted.poll_once()
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(restarted.boundary_ids, {"a", "b"})
+        self.assertEqual(len(configured.redis.events), 2)
+
+    def test_mute_and_disable_advance_cursor_without_sending(self):
+        for options in ({"enabled": False}, {"muted_until": 1000}):
+            configured = configured_bot()
+            configured.redis.values[bot.ALERT_CURSOR_KEY] = "100"
+            with mock.patch.object(bot.time, "time", return_value=102), mock.patch.object(bot, "labops_request", return_value=snapshot([alert()], **options)), mock.patch.object(configured, "_send_reply") as send:
+                configured.alert_poller.poll_once()
+            self.assertEqual(configured.alert_poller.cursor, 101)
+            send.assert_not_called()
+
+    def test_failed_send_retains_cursor_and_retries_only_failed_targets(self):
+        configured = configured_bot()
+        configured.redis.values[bot.ALERT_CURSOR_KEY] = "100"
+        other = str(uuid.uuid5(uuid.NAMESPACE_DNS, "test-sender.invalid"))
+        with configured.runtime._lock:
+            configured.runtime._config["allowed"] = [other]
+        with mock.patch.object(bot, "labops_request", return_value=snapshot([alert()], recipients="all")), mock.patch.object(configured, "_send_reply", side_effect=[None, RuntimeError("send failed")]) as send:
+            with self.assertRaises(RuntimeError):
+                configured.alert_poller.poll_once()
+        self.assertEqual(configured.alert_poller.cursor, 100)
+        with mock.patch.object(bot, "labops_request", return_value=snapshot([alert()], recipients="all")), mock.patch.object(configured, "_send_reply") as send:
+            configured.alert_poller.poll_once()
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(send.call_args.args[1], other)
+        self.assertEqual(configured.alert_poller.cursor, 101)
+
+    def test_redis_outage_keeps_in_memory_cursor(self):
+        configured = configured_bot()
+        configured.redis.fail = True
+        with mock.patch.object(bot.time, "time", return_value=100), mock.patch.object(bot, "labops_request", return_value=snapshot([alert()])), mock.patch.object(configured, "_send_reply") as send:
+            configured.alert_poller.poll_once()
+            configured.alert_poller.poll_once()
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(configured.alert_poller.cursor, 101)
+
+    def test_outbound_echo_never_reaches_inference(self):
+        configured = configured_bot()
+        account = configured.runtime.signal_account
+        config = configured.runtime.config
+        with mock.patch.object(bot, "signal_send", return_value=[12345]):
+            configured._send_reply(config, account, "watchdog alert")
+        envelope = json.dumps({"envelope": {"source": account, "timestamp": 12345, "syncMessage": {"sentMessage": {"destination": account, "message": "watchdog alert"}}}})
+        configured.process_envelope(envelope)
+        self.assertEqual(configured.metrics.snapshot()["signal_messages_received_total"], 0)
+        configured._get_backend.assert_not_called()
+
+    def test_successful_chunk_is_registered_before_a_later_failure(self):
+        configured = configured_bot()
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"timestamp":12346}'
+        with mock.patch.object(bot.urllib.request, "urlopen", side_effect=[response, OSError("second chunk failed")]):
+            with self.assertRaises(RuntimeError):
+                configured._send_reply(configured.runtime.config, configured.runtime.signal_account, "x" * 5000)
+        self.assertTrue(configured._is_outbound(12346))
+
+    def test_start_adds_one_daemon_alert_thread(self):
+        configured = configured_bot()
+        with mock.patch.object(configured.runtime, "refresh"), mock.patch.object(bot.threading, "Thread") as thread:
+            configured.start()
+            configured.start()
+        targets = {call.kwargs["name"]: call.kwargs for call in thread.call_args_list}
+        self.assertEqual(targets["watchdog-alerts"]["target"], configured.alert_poller.run_forever)
+        self.assertTrue(all(value["daemon"] for value in targets.values()))
+
+
+class RecipientAndCommandTests(unittest.TestCase):
+    def test_recipients_self_all_csv_and_invalid(self):
+        account = "+" + str(10**10 + 1)
+        other = str(uuid.uuid5(uuid.NAMESPACE_DNS, "authorized.invalid"))
+        config = {"account": account, "allowed": [account, other, "invalid"]}
+        self.assertEqual(bot.resolve_alert_recipients("self", config), [account])
+        self.assertEqual(bot.resolve_alert_recipients("all", config), [account, other])
+        self.assertEqual(bot.resolve_alert_recipients(f"{other}, {account},{other}", config), [other, account])
+        with self.assertRaises(ValueError):
+            bot.resolve_alert_recipients("invalid", config)
+        raw = json.dumps({"version": 1, "senders": [{"uuid": other, "enabled": True}, {"number": account, "enabled": False}]})
+        self.assertEqual(bot.parse_allowed_senders_document(raw), [other])
+
+    def test_alerts_and_mute_commands_are_deterministic(self):
+        configured = configured_bot()
+        config = configured.runtime.config
+        with mock.patch.object(bot, "labops_request", return_value=snapshot([alert()])) as request:
+            _, reply = configured._command_reply("source", "/alerts", config)
+            self.assertIn("1 firing", reply)
+            self.assertIn("Disconnected", reply)
+            for text, minutes in (("/mute", 60), ("/mute 30", 30), ("/mute off", 0)):
+                configured._command_reply("source", text, config)
+                self.assertEqual(request.call_args.args[1:], ("/api/alerts/mute", {"minutes": minutes}))
+            count = request.call_count
+            for command in ("/mute -1", "/mute forever", "/mute 999999"):
+                self.assertIn("Usage", configured._command_reply("source", command, config)[1])
+            self.assertEqual(request.call_count, count)
+        configured._get_backend.assert_not_called()
+
+    def test_cudy_command_and_direct_answers_use_live_http(self):
+        configured = configured_bot()
+        now = int(bot.time.time())
+        payloads = {
+            "/api/state": {"cudy": {"cellular": {"ts": now, "connected": True, "band": 7, "ca_count": 2, "rsrp": -75, "sinr": 20}, "clients": {"clients": [{"hostname": "test-device", "down_kbps": 20000, "up_kbps": 15000}]}, "modem": {"reconnects_24h": 3}}},
+            "/api/cudy/usage": {"used_bytes": 80, "plan_cap_bytes": 100},
+            "/api/cudy/events?limit=10": {"events": [{"kind": "reboot", "ts": now}]},
+        }
+        with mock.patch.object(configured.knowledge, "_get", side_effect=lambda path: payloads[path]) as get:
+            _, reply = configured._command_reply("source", "/cudy", configured.runtime.config)
+            for expected in ("band 7", "CA active", "RSRP -75", "80.0%", "35.0 Mbps", "reboot"):
+                self.assertIn(expected, reply)
+            for term in bot.CUDY_TERMS:
+                self.assertIn("Cudy live", configured.knowledge.direct_answer(f"current {term}"))
+        self.assertEqual(set(call.args[0] for call in get.call_args_list), set(payloads))
+        configured._get_backend.assert_not_called()
+
+    def test_control_api_failure_is_not_reported_as_success(self):
+        configured = configured_bot()
+        with mock.patch.object(bot, "labops_request", side_effect=OSError("offline")):
+            self.assertIn("unavailable", configured._command_reply("source", "/alerts", configured.runtime.config)[1])
+            self.assertIn("failed", configured._command_reply("source", "/mute", configured.runtime.config)[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

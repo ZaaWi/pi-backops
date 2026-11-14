@@ -63,8 +63,8 @@ func TestControlCatalogListsScopes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &cat); err != nil {
 		t.Fatal(err)
 	}
-	if len(cat.Scopes) != 4 {
-		t.Fatalf("expected 4 scopes, got %d", len(cat.Scopes))
+	if len(cat.Scopes) != 5 {
+		t.Fatalf("expected 5 scopes, got %d", len(cat.Scopes))
 	}
 	if !cat.Mutations || cat.ReadOnly {
 		t.Error("mutations=true should have mutations=true readOnly=false")

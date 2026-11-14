@@ -1,5 +1,8 @@
+import { useState } from 'preact/hooks';
+import { api } from './api';
+import { href } from './router';
 import { computed } from '@preact/signals';
-import { lastRefreshedAt, overview, overviewError, searchTerm } from './store';
+import { alerts, alertsError, refreshAlerts, submitScope, lastRefreshedAt, overview, overviewError, searchTerm } from './store';
 import type {
   AutomationSummary,
   NodeSummary,
@@ -177,14 +180,14 @@ function WarningsPanel({ warnings }: { warnings: WarningSummary[] }) {
 function WorkloadsPanel({ workloads }: { workloads: WorkloadSummary[] }) {
   const rows = workloads.filter(w => matches([w.namespace, w.name, ...(w.images || [])].join(' ')));
   const columns: TableColumn<WorkloadSummary>[] = [
-    { label: 'Workload', render: w => <PrimaryCell name={w.name} detail={w.namespace} /> },
+    { label: 'Workload', render: w => <PrimaryCell name={w.name} detail={`${w.namespace} · ${w.kind ?? 'deployments'}`} /> },
     { label: 'Ready', render: w => `${w.ready} / ${w.desired}` },
     { label: 'State', render: w => <Chip status={workloadStatus(w)} /> },
     { label: 'Container image', render: w => <Truncated value={(w.images || []).join(', ') || 'No image reported'} /> },
   ];
   return (
     <section className="panel" id="workloads">
-      <PanelHeader title="Workloads" caption="Deployment readiness across the reviewed namespaces" count={rows.length} total={workloads.length} noun="workload" />
+      <PanelHeader title="Workloads" caption="Deployment and StatefulSet readiness across the reviewed namespaces" count={rows.length} total={workloads.length} noun="workload" />
       <div className="panel-body">
         <DataTable columns={columns} rows={rows} emptyLabel={filtering() ? 'No workloads match this filter.' : 'No workloads found.'} />
       </div>
@@ -255,6 +258,47 @@ function InventoryPlaceholder() {
   );
 }
 
+function WatchdogPanel() {
+  const data = alerts.value;
+  const error = alertsError.value;
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState('');
+  const muted = !!data && data.config.muted_until > Date.now() / 1000;
+  const activeKeys = new Set(data?.checks.filter(c => c.status === 'firing').map(c => c.key));
+  const activeAlerts = (data?.alerts ?? []).filter(a => activeKeys.has(a.key)).slice(-20).reverse();
+  const changeMute = async () => {
+    setBusy(true); setResult('');
+    try {
+      const current = await api.scope('watchdog');
+      await submitScope('watchdog', { reason: reason.trim(), doc: { ...current.doc, muted_until: muted ? 0 : Math.floor(Date.now() / 1000) + 3600 } });
+      setReason(''); await refreshAlerts();
+    } catch (error) { setResult(error instanceof Error ? error.message : String(error)); }
+    finally { setBusy(false); }
+  };
+  return <section className="panel" id="watchdog">
+    <div className="panel-header"><div><h2 className="panel-title">Watchdog</h2><p className="panel-caption">Router, sensor ingestion, and cluster health · checks every 30 seconds</p></div><a href={href('control', 'watchdog')}>Configure Watchdog</a></div>
+    <div className="panel-body">
+      {error && <p className="control-error">Watchdog update failed: {error}</p>}
+      {!data ? <EmptyState text="Loading Watchdog checks…" /> : <>
+        <p>{data.config.enabled ? 'Enabled' : 'Disabled'} · {muted ? `Muted until ${new Date(data.config.muted_until * 1000).toLocaleString()}` : 'Alerts unmuted'}</p>
+        <div className="control-actions">
+          <label className="setting-field">Change reason<input value={reason} placeholder="Reason for mute change" disabled={data.readOnly || busy} onInput={e => setReason((e.target as HTMLInputElement).value)} /></label>
+          <button className="btn" type="button" disabled={data.readOnly || busy || reason.trim().length < 8} onClick={() => void changeMute()}>{muted ? 'Unmute' : 'Mute for 60 minutes'}</button>
+        </div>
+        {result && <p className="control-error">{result}</p>}
+        <DataTable columns={[
+          { label: 'Check', render: c => <PrimaryCell name={c.key} detail={c.domain} /> },
+          { label: 'Status', render: c => <Chip status={{ key: c.status, label: c.status, tone: c.status === 'firing' ? 'bad' : c.status === 'healthy' ? 'ok' : c.status === 'disabled' ? 'neutral' : 'warn' }} /> },
+          { label: 'Details', render: c => c.message },
+        ]} rows={data.checks} emptyLabel="Waiting for the first Watchdog evaluation." />
+        <h3>Active alerts</h3>
+        {activeAlerts.length ? activeAlerts.map(a => <p key={a.id}><strong>{a.severity}</strong> · {new Date(a.timestamp * 1000).toLocaleString()} · {a.message}</p>) : <EmptyState text="No active alerts." />}
+      </>}
+    </div>
+  </section>;
+}
+
 export function OverviewPage() {
   const o = overview.value;
   const err = overviewError.value;
@@ -271,6 +315,7 @@ export function OverviewPage() {
   return (
     <>
       <StatsGrid />
+      <WatchdogPanel />
       <div className="overview-grid">
         <NodesPanel nodes={o.nodes} />
         <WarningsPanel warnings={o.warnings} />

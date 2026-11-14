@@ -21,6 +21,7 @@ export interface NodeSummary {
 }
 
 export interface WorkloadSummary {
+  kind?: string;
   namespace: string;
   name: string;
   desired: number;
@@ -196,4 +197,28 @@ export interface ProviderStatus {
   message: string;
   activationState?: 'reachable' | 'unreachable' | 'credential_missing' | 'api_error' | 'unavailable';
   activationMessage?: string;
+}
+
+export interface WatchdogAlert {
+  id: string;
+  key: string;
+  domain: string;
+  severity: string;
+  subject: string;
+  message: string;
+  timestamp: number;
+}
+export interface WatchdogCheck {
+  key: string;
+  domain: string;
+  status: 'healthy' | 'pending' | 'firing' | 'unknown' | 'disabled';
+  message: string;
+  since?: number;
+  updated_at: number;
+}
+export interface WatchdogSnapshot {
+  alerts: WatchdogAlert[];
+  checks: WatchdogCheck[];
+  config: { enabled: boolean; recipients: string; muted_until: number };
+  readOnly: boolean;
 }

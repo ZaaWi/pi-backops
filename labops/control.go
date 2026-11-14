@@ -344,7 +344,11 @@ func (s *server) activateGatewayCredential(ctx context.Context) error {
 // writeDocumentScope implements §9 for store-backed scopes: validate, diff,
 // store+audit atomically, then apply to the live target with rollback.
 func (s *server) writeDocumentScope(w http.ResponseWriter, r *http.Request, d scopeDefinition, body controlPut, actor, reason string) {
-	if s.st == nil || s.writer == nil {
+	if d.Name == "watchdog" {
+		s.watchdogControlMu.Lock()
+		defer s.watchdogControlMu.Unlock()
+	}
+	if s.st == nil || (s.writer == nil && d.Name != "watchdog") {
 		writeJSONError(w, http.StatusServiceUnavailable, "store or writer not configured")
 		return
 	}
@@ -430,6 +434,12 @@ func (s *server) writeDocumentScope(w http.ResponseWriter, r *http.Request, d sc
 // config, persist it, hot-apply breaker-only changes, or roll out structural
 // routing changes, and then verify dependent consumers.
 func (s *server) applyDocument(ctx context.Context, d scopeDefinition, doc map[string]any) error {
+	if d.Name == "watchdog" {
+		if s.watchdog != nil {
+			s.watchdog.setConfig(doc)
+		}
+		return nil
+	}
 	if d.ConfigMap != nil {
 		return s.applyLiveConfigMap(ctx, d, doc)
 	}

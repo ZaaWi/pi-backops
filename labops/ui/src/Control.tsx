@@ -197,7 +197,7 @@ function DocumentEditor({ def, st }: DocumentEditorProps) {
     if (reason.trim().length < 8) { setResult({ ok: false, msg: 'A change reason of at least 8 characters is required (§7).' }); return; }
     try {
       const out = await submitScope(def.name, { reason: reason.trim(), doc: values });
-      setResult({ ok: true, msg: out.message || 'Settings applied and verified.' });
+      setResult({ ok: true, msg: out.message || 'Settings applied and audited.' });
       setDirty(false);
       setReason('');
     } catch (error) {
@@ -227,10 +227,10 @@ function DocumentEditor({ def, st }: DocumentEditorProps) {
         ))}
       </div>
       <div className="control-actions document-actions">
-        <span className="apply-mode"><StatusChip tone="ok">hot reload</StatusChip> Observed by the bot in about 10 seconds</span>
+        <span className="apply-mode"><StatusChip tone="ok">hot reload</StatusChip> {def.name === 'watchdog' ? 'Used on the next Watchdog check' : 'Observed by the bot in about 10 seconds'}</span>
         <div className="actions-right">
           <textarea className="kd-reason" placeholder="Change reason (required and audited)" value={reason} disabled={readOnly} onInput={e => setReason((e.target as HTMLTextAreaElement).value)} />
-          <button className="btn primary" type="button" disabled={readOnly || mutationBusy.value || !dirty || reason.trim().length < 8} onClick={() => void submit()}>Apply Signal settings</button>
+          <button className="btn primary" type="button" disabled={readOnly || mutationBusy.value || !dirty || reason.trim().length < 8} onClick={() => void submit()}>Apply {def.name === 'watchdog' ? 'Watchdog' : 'Signal'} settings</button>
         </div>
       </div>
       {result && <p className={result.ok ? 'control-ok' : 'control-error'}>{result.msg}</p>}
@@ -415,7 +415,7 @@ export function ControlSection() {
   return (
     <section className="panel" id="control">
       <div className="panel-header">
-        <div><h2 className="panel-title">Runtime control</h2><p className="panel-caption">Governed changes to gateway routing and provider keys. Every change is audited (§7).</p></div>
+        <div><h2 className="panel-title">Runtime control</h2><p className="panel-caption">Watchdog settings, gateway routing, and provider keys. Every change is audited (§7).</p></div>
         <span className="section-count">{(catalog.value && !catalog.value.readOnly) ? 'audited changes enabled' : 'read-only'}</span>
       </div>
       <div className="panel-body">

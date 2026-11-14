@@ -7,6 +7,7 @@ import type {
   SignalAccountsResponse,
   SignalSendersResponse,
   ProviderStatus,
+  WatchdogSnapshot,
 } from './types';
 
 export class ApiError extends Error {
@@ -55,6 +56,7 @@ async function mutateJSON<T>(method: 'POST' | 'PUT' | 'DELETE', url: string, bod
 }
 
 export const api = {
+  alerts: () => getJSON<WatchdogSnapshot>('/api/alerts'),
   overview: () => getJSON<Overview>('/api/overview'),
   control: () => getJSON<ControlCatalog>('/api/control'),
   scope: (name: string) => getJSON<ScopeState>(`/api/control/${encodeURIComponent(name)}`),

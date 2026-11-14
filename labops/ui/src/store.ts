@@ -1,9 +1,20 @@
 import { computed, signal } from '@preact/signals';
 import { api } from './api';
-import type { AuditRow, ControlCatalog, ControlResult, Overview, ScopeState, ScopeView } from './types';
+import type { WatchdogSnapshot, AuditRow, ControlCatalog, ControlResult, Overview, ScopeState, ScopeView } from './types';
 
 // Global keyed state — one signal per domain section. UI components subscribe
 // declaratively; nothing is mutated by direct DOM access.
+
+export const alerts = signal<WatchdogSnapshot | null>(null);
+export const alertsError = signal<string | null>(null);
+let alertsLoading = false;
+export async function refreshAlerts(): Promise<void> {
+  if (alertsLoading) return;
+  alertsLoading = true;
+  try { alerts.value = await api.alerts(); alertsError.value = null; }
+  catch (error) { alertsError.value = error instanceof Error ? error.message : String(error); }
+  finally { alertsLoading = false; }
+}
 
 export const overview = signal<Overview | null>(null);
 export const overviewError = signal<string | null>(null);
@@ -82,7 +93,7 @@ export async function submitScope(name: string, body: Record<string, unknown>): 
   mutationBusy.value = true;
   try {
     const result = await api.put(name, body);
-    await refreshControl();
+    await Promise.all([refreshControl(), refreshAlerts()]);
     return result;
   } finally {
     mutationBusy.value = false;
@@ -90,6 +101,7 @@ export async function submitScope(name: string, body: Record<string, unknown>): 
 }
 
 export function refreshAll(): void {
+  void refreshAlerts();
   void refreshOverview();
   void refreshControl();
 }

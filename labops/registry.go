@@ -92,6 +92,7 @@ func newRegistry() *registry {
 	r.add(keysScope("keys.nvidia", "NVIDIA NIM API key",
 		"Optional class B/C cloud lane. Stored masked in gateway/litellm-keys.",
 		SecretRef{Namespace: "gateway", Name: "litellm-keys", Key: "NVIDIA_NIM_API_KEY"}, "gateway"))
+	r.add(watchdogScope())
 	return r
 }
 

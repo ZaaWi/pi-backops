@@ -17,9 +17,11 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -36,7 +38,7 @@ const (
 //go:embed ui/dist/index.html ui/dist/assets/*
 var staticFiles embed.FS
 
-var overviewNamespaces = []string{"llms", "gateway", "integrations", "iot", "agent-ui", "opencode"}
+var overviewNamespaces = []string{"llms", "gateway", "integrations", "iot", "agent-ui", "opencode", "cudy", "database", "monitoring"}
 
 type kubeReader interface {
 	Get(context.Context, string, any) error
@@ -200,6 +202,7 @@ type nodeSummary struct {
 }
 
 type workloadSummary struct {
+	Kind      string   `json:"kind"`
 	Namespace string   `json:"namespace"`
 	Name      string   `json:"name"`
 	Desired   int      `json:"desired"`
@@ -250,17 +253,19 @@ type overview struct {
 }
 
 type server struct {
-	api        kubeReader
-	writer     kubeWriter
-	st         *store
-	reg        *registry
-	mutations  bool
-	mu         sync.Mutex
-	cached     overview
-	cacheAt    time.Time
-	http       *http.Client
-	signalURL  string
-	liteLLMURL string
+	api               kubeReader
+	writer            kubeWriter
+	st                runtimeStore
+	watchdog          *watchdog
+	watchdogControlMu sync.Mutex
+	reg               *registry
+	mutations         bool
+	mu                sync.Mutex
+	cached            overview
+	cacheAt           time.Time
+	http              *http.Client
+	signalURL         string
+	liteLLMURL        string
 }
 
 func (s *server) operator() string {
@@ -269,8 +274,9 @@ func (s *server) operator() string {
 
 func initControl(api kubeReader) (*server, error) {
 	kube, ok := api.(*kubeClient)
+	runtime := newStore()
 	server := &server{
-		api: api, st: newStore(), reg: newRegistry(),
+		api: api, st: runtime, reg: newRegistry(),
 		http:       &http.Client{Timeout: 20 * time.Second},
 		signalURL:  strings.TrimRight(env("SIGNAL_API_URL", "http://signal-api.integrations.svc.cluster.local:8080"), "/"),
 		liteLLMURL: strings.TrimRight(env("LITELLM_URL", defaultLiteLLMURL), "/"),
@@ -281,6 +287,7 @@ func initControl(api kubeReader) (*server, error) {
 		server.writer = kube
 		server.mutations = envBool("LABOPS_MUTATIONS")
 	}
+	server.watchdog = newWatchdog(api, runtime.rdb, env("IOT_API_URL", "http://api-server.iot.svc.cluster.local:8080"))
 	return server, nil
 }
 
@@ -335,21 +342,27 @@ func (s *server) collect(ctx context.Context) overview {
 }
 
 func (s *server) collectNamespace(ctx context.Context, o *overview, namespace string) {
-	var deployments deploymentList
-	path := "/apis/apps/v1/namespaces/" + namespace + "/deployments"
-	if err := s.api.Get(ctx, path, &deployments); err != nil {
-		o.Warnings = append(o.Warnings, warningSummary{Namespace: namespace, Message: "deployments: " + safeError(err)})
-	} else {
-		for _, d := range deployments.Items {
-			desired := 0
-			if d.Spec.Replicas != nil {
-				desired = *d.Spec.Replicas
+	for _, kind := range []string{"deployments", "statefulsets"} {
+		var deployments deploymentList
+		path := "/apis/apps/v1/namespaces/" + namespace + "/" + kind
+		if err := s.api.Get(ctx, path, &deployments); err != nil {
+			o.Warnings = append(o.Warnings, warningSummary{Namespace: namespace, Message: "deployments: " + safeError(err)})
+		} else {
+			for _, d := range deployments.Items {
+				desired := 0
+				if d.Spec.Replicas != nil {
+					desired = *d.Spec.Replicas
+				}
+				images := make([]string, 0, len(d.Spec.Template.Spec.Containers))
+				for _, c := range d.Spec.Template.Spec.Containers {
+					images = append(images, c.Image)
+				}
+				available := d.Status.AvailableReplicas
+				if kind == "statefulsets" {
+					available = d.Status.ReadyReplicas
+				}
+				o.Workloads = append(o.Workloads, workloadSummary{Kind: kind, Namespace: namespace, Name: d.Metadata.Name, Desired: desired, Ready: d.Status.ReadyReplicas, Available: available, Updated: d.Status.UpdatedReplicas, Images: images})
 			}
-			images := make([]string, 0, len(d.Spec.Template.Spec.Containers))
-			for _, c := range d.Spec.Template.Spec.Containers {
-				images = append(images, c.Image)
-			}
-			o.Workloads = append(o.Workloads, workloadSummary{Namespace: namespace, Name: d.Metadata.Name, Desired: desired, Ready: d.Status.ReadyReplicas, Available: d.Status.AvailableReplicas, Updated: d.Status.UpdatedReplicas, Images: images})
 		}
 	}
 
@@ -375,7 +388,7 @@ func (s *server) collectNamespace(ctx context.Context, o *overview, namespace st
 			}
 			o.Automations = append(o.Automations, automationSummary{Namespace: namespace, Name: job.Metadata.Name, Schedule: job.Spec.Schedule, Suspended: suspended, Active: len(job.Status.Active), LastScheduleTime: job.Status.LastScheduleTime})
 		}
-	} else if namespace == "iot" || namespace == "opencode" {
+	} else if namespace == "iot" || namespace == "opencode" || namespace == "database" || namespace == "cudy" || namespace == "monitoring" {
 		o.Warnings = append(o.Warnings, warningSummary{Namespace: namespace, Message: "cronjobs: " + safeError(err)})
 	}
 }
@@ -424,6 +437,8 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/healthz", s.healthz)
 	mux.HandleFunc("/readyz", s.healthz)
 	mux.HandleFunc("/api/overview", s.overview)
+	mux.HandleFunc("/api/alerts", s.alertsHandler)
+	mux.HandleFunc("/api/alerts/mute", s.alertsMuteHandler)
 	mux.HandleFunc("/api/control", s.controlCatalogHandler)
 	mux.HandleFunc("/api/control/audit", s.controlAuditHandler)
 	mux.HandleFunc("/api/control/{scope}", s.controlScopeHandler)
@@ -511,9 +526,21 @@ func main() {
 		IdleTimeout:  60 * time.Second,
 	}
 	log.Printf("LabOps control plane listening on :%s (%s)", port, mode)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	watchdogDone := make(chan struct{})
+	go func() { defer close(watchdogDone); s.runWatchdog(ctx) }()
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		_ = httpServer.Shutdown(shutdownCtx)
+	}()
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+	cancel()
+	<-watchdogDone
 }
 
 // env returns the environment variable value or the default.

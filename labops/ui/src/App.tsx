@@ -1,7 +1,7 @@
 import { Fragment } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { computed, signal } from '@preact/signals';
-import { catalog, overview, overviewLoading, refreshAll } from './store';
+import { catalog, overview, overviewLoading, refreshAll, refreshAlerts } from './store';
 import { href, isActive, navigate, route } from './router';
 import type { PageName } from './router';
 import { OverviewPage, WorkloadsPage, ServicesPage, AutomationPage, ConfigurationPage, HeroSide } from './Overview';
@@ -59,7 +59,7 @@ const PAGE_META: Record<PageName, { label: string; breadcrumb: string; caption: 
   automation: { label: 'Automation', breadcrumb: 'Automation', caption: 'Scheduled jobs and suspension state.' },
   configuration: { label: 'Configuration', breadcrumb: 'Configuration', caption: 'Approved runtime configuration metadata — values stay private.' },
   signal: { label: 'Signal Bot', breadcrumb: 'Signal Bot', caption: 'Live assistant behavior, routing, privacy, and access settings — no YAML edits or bot restart.' },
-  control: { label: 'Control', breadcrumb: 'Control', caption: 'Governed runtime changes, audited (§7).' },
+  control: { label: 'Control', breadcrumb: 'Control', caption: 'Watchdog settings and governed gateway changes, with a reason recorded for each change.' },
   audit: { label: 'Audit', breadcrumb: 'Audit', caption: 'Append-only change history.' },
 };
 
@@ -104,7 +104,7 @@ const NAV_SECTIONS: { label: string; items: { page: PageName; icon: string; labe
   ] },
   { label: 'Operations', items: [
     { page: 'signal', icon: '◉', label: 'Signal Bot' },
-    { page: 'control', icon: '✎', label: 'AI gateway' },
+    { page: 'control', icon: '✎', label: 'Runtime controls' },
     { page: 'audit', icon: '▤', label: 'Audit log' },
   ] },
 ];
@@ -207,6 +207,8 @@ function Page() {
 export default function App() {
   useEffect(() => {
     void refreshAll();
+    const timer = window.setInterval(() => void refreshAlerts(), 15000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {

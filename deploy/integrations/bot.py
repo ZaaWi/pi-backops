@@ -50,7 +50,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -104,6 +104,7 @@ class Settings:
     opencode_password: str = ""
     ollama_url: str = "http://ollama.llms.svc.cluster.local:11434"
     ollama_model: str = "qwen2.5-coder:1.5b"
+    labops_url: str = "http://labops.labops.svc.cluster.local:8080"
     iot_api_url: str = "http://api-server.iot.svc.cluster.local:8080"
     knowledge_report_limit: int = KNOWLEDGE_REPORT_LIMIT
     knowledge_max_chars: int = KNOWLEDGE_MAX_CHARS
@@ -137,6 +138,7 @@ class Settings:
             opencode_password=os.environ.get("OPENCODE_PASSWORD", ""),
             ollama_url=os.environ.get("OLLAMA_URL", cls.ollama_url),
             ollama_model=os.environ.get("OLLAMA_MODEL", cls.ollama_model),
+            labops_url=os.environ.get("LABOPS_URL", cls.labops_url).rstrip("/"),
             iot_api_url=os.environ.get("IOT_API_URL", cls.iot_api_url),
             knowledge_report_limit=max(
                 1, int(os.environ.get("KNOWLEDGE_REPORT_LIMIT", KNOWLEDGE_REPORT_LIMIT))
@@ -315,7 +317,7 @@ def parse_allowed_numbers(raw: str) -> Iterator[str]:
 
 
 def parse_allowed_senders_document(raw: str) -> list[str]:
-    """Return enabled E.164 senders from the versioned Secret document.
+    """Return enabled E.164/UUID senders from the versioned Secret document.
 
     LabOps stores labels and stable row identifiers next to each number so the
     UI can manage entries individually.  The bot deliberately consumes only
@@ -335,7 +337,7 @@ def parse_allowed_senders_document(raw: str) -> list[str]:
     for row in rows:
         if not isinstance(row, dict) or row.get("enabled", True) is not True:
             continue
-        number = normalize_phone_number(row.get("number"))
+        number = normalize_signal_recipient(row.get("number") or row.get("uuid"))
         if number:
             numbers.append(number)
     return list(dict.fromkeys(numbers))
@@ -793,6 +795,62 @@ def compact_state_value(value: object) -> object:
     return encoded if len(encoded) <= 160 else encoded[:159] + "…"
 
 
+CUDY_TERMS = {"cudy", "router", "lte", "band", "rsrp", "sinr", "quota", "wan"}
+
+
+def cudy_number(values: dict, *keys: str) -> float:
+    for key in keys:
+        if key in values:
+            try:
+                return float(values[key])
+            except (TypeError, ValueError):
+                return 0
+    return 0
+
+
+def format_cudy_summary(state: dict, usage: dict, events: dict) -> str:
+    cudy = state.get("cudy", {})
+    if not isinstance(cudy, dict) or not cudy:
+        return "Live Cudy router telemetry is currently unavailable."
+    cellular = cudy.get("cellular") or {}
+    wan = cudy.get("wan") or {}
+    modem = cudy.get("modem") or {}
+    clients = (cudy.get("clients") or {}).get("clients", [])
+    connected = cellular.get("connected")
+    if wan.get("connected") is False:
+        connected = False
+    status = "connected" if connected is True else "disconnected" if connected is False else "unknown"
+    ca = cudy_number(cellular, "ca_count") > 1 or cudy_number(cellular, "scc_count") > 0 or cellular.get("ca_active") is True
+    lines = [
+        f"Cudy live: cellular/WAN {status}; LTE band {cellular.get('band', 'unknown')}; CA {'active' if ca else 'inactive'}.",
+        f"RSRP {cellular.get('rsrp', 'unknown')} dBm; SINR {cellular.get('sinr', 'unknown')} dB.",
+        f"Clients: {len(clients)}; reconnects (24h): {modem.get('reconnects_24h', 'unknown')}.",
+    ]
+    cycle = usage.get("cycle") or usage
+    config = usage.get("config") or {}
+    cap = cudy_number(usage, "plan_cap_bytes", "cap_bytes") or cudy_number(cycle, "plan_cap_bytes", "cap_bytes") or cudy_number(config, "plan_cap_bytes")
+    used = cudy_number(cycle, "used_bytes", "cycle_used_bytes", "cycle_bytes", "cycle_total_bytes", "monthly_bytes")
+    pct = cudy_number(cycle, "used_pct", "usage_pct", "pct")
+    if cap > 0:
+        lines.append(f"Billing quota: {used / (1 << 30):.2f} / {cap / (1 << 30):.2f} GiB ({used / cap * 100:.1f}%).")
+    elif pct:
+        lines.append(f"Billing quota used: {pct:.1f}%.")
+    else:
+        lines.append("Billing quota: unavailable or not configured.")
+    if clients:
+        top = max(clients, key=lambda c: cudy_number(c, "down_kbps") + cudy_number(c, "up_kbps"))
+        rate = (cudy_number(top, "down_kbps") + cudy_number(top, "up_kbps")) / 1000
+        lines.append(f"Top client: {top.get('hostname') or top.get('mac') or 'unknown'} ({rate:.1f} Mbps combined).")
+    stamps = [int(cudy_number(area, "ts")) for area in cudy.values() if isinstance(area, dict)]
+    latest = max(stamps, default=0)
+    lines.append(f"Collector age: {max(0, int(time.time()) - latest)}s." if latest else "Collector timestamp unavailable.")
+    recent = events.get("events", [])
+    if recent:
+        last = max(recent, key=lambda e: cudy_number(e, "ts", "timestamp"))
+        lines.append(f"Latest event: {last.get('kind', 'unknown')} at {int(cudy_number(last, 'ts', 'timestamp'))}.")
+    return "\n".join(lines)
+
+
 class ReportKnowledge:
     """Fetch and compact the dashboard's report feed and live sensor state."""
 
@@ -813,6 +871,19 @@ class ReportKnowledge:
             timeout = int(self.runtime.config["knowledge-timeout-seconds"])
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read())
+
+    def cudy_summary(self) -> str:
+        paths = ("/api/state", "/api/cudy/usage", "/api/cudy/events?limit=10")
+        values = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="cudy") as executor:
+            futures = [executor.submit(self._get, path) for path in paths]
+            for future in futures:
+                try:
+                    value = future.result()
+                    values.append(value if isinstance(value, dict) else {})
+                except (urllib.error.URLError, OSError, ValueError):
+                    values.append({})
+        return format_cudy_summary(*values)
 
     def snapshot(self) -> dict:
         now = time.monotonic()
@@ -864,6 +935,8 @@ class ReportKnowledge:
             return None
 
         words = set(re.findall(r"[a-z0-9_]+", query.lower()))
+        if words & CUDY_TERMS:
+            return self.cudy_summary()
         if words & HISTORICAL_REQUEST_TERMS:
             return None
 
@@ -1146,8 +1219,8 @@ class RuntimeConfig:
             account = self.signal_account
             gateway_key = self.gateway_api_key
         merged = load_runtime_config(payload.get("data") or {})
-        allowed_env = parse_allowed_numbers(self._allowed_secret)
-        allowed_cm = parse_allowed_numbers(merged["allowed-numbers"])
+        allowed_env = (v for raw in re.split(r"[,;\n]", self._allowed_secret) if (v := normalize_signal_recipient(raw)))
+        allowed_cm = (v for raw in re.split(r"[,;\n]", merged["allowed-numbers"]) if (v := normalize_signal_recipient(raw)))
         merged["allowed"] = list(
             dict.fromkeys([*document_numbers, *allowed_env, *allowed_cm])
         )
@@ -1199,6 +1272,7 @@ def signal_send(
     account: str | None = None,
     chunk_size: int = MAX_REPLY_CHARS,
     max_chunks: int | None = None,
+    on_sent: Callable[[list[int]], None] | None = None,
 ) -> list[int]:
     """Send a text message over the Signal REST API, chunked if too long.
 
@@ -1235,7 +1309,10 @@ def signal_send(
         except json.JSONDecodeError:
             parsed = {}
         if isinstance(parsed, dict) and parsed.get("timestamp"):
-            timestamps.append(int(parsed["timestamp"]))
+            stamp = int(parsed["timestamp"])
+            timestamps.append(stamp)
+            if on_sent is not None:
+                on_sent([stamp])
     return timestamps
 
 
@@ -1487,6 +1564,8 @@ def parse_envelope(raw: str, account: str = "") -> dict | None:
     source = str(
         envelope.get("sourceNumber")
         or envelope.get("source_number")
+        or envelope.get("sourceUuid")
+        or envelope.get("source_uuid")
         or envelope.get("source")
         or ""
     ).strip()
@@ -2158,6 +2237,168 @@ class BotMetrics:
         return "".join(f"{name} {value}\n" for name, value in values.items())
 
 
+# Alert delivery deliberately consumes HTTP and Redis GET/SET only. It never
+# invokes an inference backend or writes into the telemetry keyspace.
+ALERT_POLL_SECONDS = 15
+ALERT_CURSOR_KEY = "integrations:signal:alert_cursor"
+
+
+def normalize_signal_recipient(value: object) -> str | None:
+    raw = str(value or "").strip()
+    if re.fullmatch(r"\+[1-9][0-9]{7,14}", raw):
+        return raw
+    try:
+        return str(uuid.UUID(raw)) if re.fullmatch(r"[0-9a-fA-F-]{36}", raw) else None
+    except ValueError:
+        return None
+
+
+def resolve_alert_recipients(selector: str, config: dict) -> list[str]:
+    if selector == "self":
+        candidates = [config.get("account", "")]
+    elif selector == "all":
+        candidates = [config.get("account", ""), *config.get("allowed", [])]
+    else:
+        candidates = selector.split(",")
+        if not candidates or any(normalize_signal_recipient(v) is None for v in candidates):
+            raise ValueError("invalid alert recipient selector")
+    return list(dict.fromkeys(v for item in candidates if (v := normalize_signal_recipient(item))))
+
+
+def labops_request(settings: Settings, path: str, payload: dict | None = None) -> dict:
+    request = urllib.request.Request(
+        settings.labops_url.rstrip("/") + path,
+        data=json.dumps(payload).encode() if payload is not None else None,
+        headers={"Accept": "application/json", "Content-Type": "application/json"},
+        method="POST" if payload is not None else "GET",
+    )
+    with urllib.request.urlopen(request, timeout=min(settings.http_timeout, 15)) as response:
+        decoded = json.loads(response.read(2 << 20))
+    if not isinstance(decoded, dict):
+        raise ValueError("invalid Watchdog response")
+    return decoded
+
+
+def format_watchdog_alert(alert: dict) -> str:
+    return (
+        f"Watchdog [{alert.get('severity', 'warning')}] — {alert.get('subject', alert.get('key', 'Alert'))}\n"
+        f"{alert.get('message', '')}\n"
+        f"{datetime.fromtimestamp(int(alert['timestamp']), timezone.utc).isoformat()}"
+    )
+
+
+def format_watchdog_status(snapshot: dict) -> str:
+    config = snapshot.get("config", {})
+    muted_until = int(config.get("muted_until", 0))
+    mute = (
+        "muted until " + datetime.fromtimestamp(muted_until, timezone.utc).isoformat()
+        if muted_until > time.time() else "unmuted"
+    )
+    checks = snapshot.get("checks", [])
+    lines = [f"Watchdog {'enabled' if config.get('enabled') else 'disabled'}; {mute}."]
+    counts = {status: sum(c.get("status") == status for c in checks) for status in ("healthy", "pending", "firing", "unknown", "disabled")}
+    lines.append("Checks: " + ", ".join(f"{count} {status}" for status, count in counts.items()))
+    active = {c.get("key") for c in checks if c.get("status") == "firing"}
+    for check in checks:
+        if check.get("status") in ("firing", "pending", "unknown"):
+            lines.append(f"{check.get('status')}: {check.get('key')} — {check.get('message', '')}")
+    for alert in snapshot.get("alerts", [])[-10:]:
+        if alert.get("key") in active:
+            lines.append(f"Alert [{alert.get('severity')}]: {alert.get('message', '')}")
+    return "\n".join(lines[:30])
+
+
+class AlertPoller:
+    """Deliver a bounded alert feed using a persistent timestamp/ID cursor.
+
+    IDs at the boundary second prevent both duplicates and lost same-second
+    events. A legacy integer cursor is accepted; a missing cursor starts now.
+    The process-local recipient set avoids resending successful targets during
+    a partial delivery retry. Crash recovery is intentionally at-least-once.
+    """
+
+    def __init__(self, bot: "Bot"):
+        self.bot = bot
+        self.cursor: int | None = None
+        self.boundary_ids: set[str] = set()
+        self.skip_boundary = False
+        self.delivered: dict[str, set[str]] = {}
+        self.stop = threading.Event()
+
+    def _save(self) -> None:
+        raw = json.dumps({"timestamp": self.cursor, "ids": sorted(self.boundary_ids), "skip_boundary": self.skip_boundary}, separators=(",", ":"))
+        try:
+            self.bot.redis.execute("SET", ALERT_CURSOR_KEY, raw)
+        except (RedisError, OSError):
+            LOG.warning("Alert cursor write failed; retained in memory")
+
+    def _load(self) -> None:
+        try:
+            raw = self.bot.redis.execute("GET", ALERT_CURSOR_KEY)
+            decoded = json.loads(raw) if raw is not None else None
+            if isinstance(decoded, dict):
+                self.cursor = int(decoded["timestamp"])
+                self.boundary_ids = {str(v) for v in decoded.get("ids", [])}
+                self.skip_boundary = bool(decoded.get("skip_boundary", False))
+            elif isinstance(decoded, int) and not isinstance(decoded, bool):
+                self.cursor = decoded
+                self.skip_boundary = True
+        except (RedisError, OSError, TypeError, ValueError, KeyError):
+            LOG.warning("Alert cursor unavailable; starting from current time")
+        if self.cursor is None or self.cursor < 0:
+            self.cursor = int(time.time())
+            self.skip_boundary = True
+            try:
+                self.bot.redis.execute("SET", ALERT_CURSOR_KEY, str(self.cursor))
+            except (RedisError, OSError):
+                LOG.warning("Initial alert cursor retained in memory")
+
+    def poll_once(self) -> None:
+        if self.cursor is None:
+            self._load()
+        snapshot = labops_request(self.bot.settings, f"/api/alerts?since={self.cursor}")
+        config = snapshot.get("config")
+        if not isinstance(config, dict) or not isinstance(config.get("enabled"), bool):
+            raise ValueError("missing Watchdog delivery configuration")
+        cfg = self.bot.runtime.config
+        cfg["account"] = self.bot.runtime.signal_account
+        suppressed = not config["enabled"] or int(config.get("muted_until", 0)) > int(time.time())
+        recipients = [] if suppressed else resolve_alert_recipients(str(config.get("recipients", "self")), cfg)
+        alerts = snapshot.get("alerts", [])
+        if not isinstance(alerts, list):
+            raise ValueError("invalid alert list")
+        alerts = sorted(alerts, key=lambda a: (int(a["timestamp"]), str(a["id"])))
+        for alert in alerts:
+            stamp, identity = int(alert["timestamp"]), str(alert["id"])
+            if stamp < self.cursor or (stamp == self.cursor and (self.skip_boundary or identity in self.boundary_ids)):
+                continue
+            if not suppressed:
+                if not recipients:
+                    return  # retain pending alerts until an account is available
+                sent = self.delivered.setdefault(identity, set())
+                for recipient in recipients:
+                    if recipient in sent:
+                        continue
+                    self.bot._send_reply(cfg, recipient, format_watchdog_alert(alert))
+                    sent.add(recipient)
+                    self.bot.redis.audit([{"event": "watchdog_alert", "alert_id": identity, "sender_id": self.bot._sender_id(recipient), "timestamp": int(time.time())}])
+            if stamp > self.cursor:
+                self.cursor, self.boundary_ids = stamp, set()
+                self.skip_boundary = False
+            self.boundary_ids.add(identity)
+            self.delivered.pop(identity, None)
+            self._save()
+        self._save()  # retry persistence even if there are no new alerts
+
+    def run_forever(self) -> None:
+        while not self.stop.is_set():
+            try:
+                self.poll_once()
+            except Exception as exc:  # preserve this daemon across delivery failures
+                LOG.warning("Watchdog poll/delivery failed (%s); retrying", type(exc).__name__)
+            self.stop.wait(ALERT_POLL_SECONDS)
+
+
 class Bot:
     """Own the Signal receive loop and a bounded serial inference queue."""
 
@@ -2180,6 +2421,37 @@ class Bot:
         )
         self._outbound: dict[int, float] = {}
         self._outbound_lock = threading.Lock()
+        self._send_lock = threading.RLock()
+        self.alert_poller = AlertPoller(self)
+        self._started = False
+
+    def _send_reply(self, config: dict, recipient: str, text: str) -> None:
+        # Serialize sends with echo checks so an echo received during an HTTP
+        # send waits until its returned timestamp has been registered.
+        with self._send_lock:
+            timestamps = signal_send(
+                self.settings, recipient, text,
+                timeout=int(config["signal-send-timeout-seconds"]),
+                account=config.get("account") or self.runtime.signal_account,
+                chunk_size=int(config["max-reply-chars"]),
+                max_chunks=int(config["max-reply-chunks"]),
+                on_sent=self._record_outbound,
+            )
+            self._record_outbound(timestamps)
+
+    def start(self) -> None:
+        if self._started:
+            return
+        self.runtime.refresh()
+        self._started = True
+        for name, target in (
+            ("config-watcher", self.runtime.run_forever),
+            ("signal-receiver", self.run_receiver),
+            ("message-processor", self.run_processor),
+            ("model-napper", self.run_napper),
+            ("watchdog-alerts", self.alert_poller.run_forever),
+        ):
+            threading.Thread(target=target, name=name, daemon=True).start()
 
     def _record_outbound(self, timestamps: list[int]) -> None:
         now = time.time()
@@ -2194,7 +2466,7 @@ class Bot:
             key = int(timestamp)
         except (TypeError, ValueError):
             return False
-        with self._outbound_lock:
+        with self._send_lock, self._outbound_lock:
             return key in self._outbound
 
     def _get_backend(self) -> Backend:
@@ -2263,6 +2535,9 @@ class Bot:
                 "Available commands:\n"
                 "/status — show the active backend and conversation mode\n"
                 "/reset — forget your saved conversation and agent session\n"
+                "/cudy — live LTE, WAN, clients and quota\n"
+                "/alerts — Watchdog health and mute status\n"
+                "/mute [minutes|off] — mute alerts (default 60 minutes)\n"
                 "/help — show this message"
                 + agent_help,
             )
@@ -2280,6 +2555,26 @@ class Bot:
                 f"Agent mode: {agent_status}. "
                 f"Queue: {self._message_queue.qsize()}/{self.settings.message_queue_size}.",
             )
+        if command == "/cudy":
+            return (command, self.knowledge.cudy_summary())
+        if command == "/alerts":
+            try:
+                return (command, format_watchdog_status(labops_request(self.settings, "/api/alerts")))
+            except (urllib.error.URLError, OSError, ValueError):
+                return (command, "Watchdog status is currently unavailable.")
+        if command == "/mute":
+            arg = text.split(maxsplit=1)[1].strip().lower() if len(text.split(maxsplit=1)) == 2 else "60"
+            if arg == "off":
+                minutes = 0
+            elif re.fullmatch(r"[0-9]{1,5}", arg) and 0 <= int(arg) <= 43200:
+                minutes = int(arg)
+            else:
+                return (command, "Usage: /mute [0–43200 minutes|off] (default 60).")
+            try:
+                labops_request(self.settings, "/api/alerts/mute", {"minutes": minutes})
+                return (command, f"Watchdog alerts muted for {minutes} minutes." if minutes else "Watchdog alerts unmuted.")
+            except (urllib.error.URLError, OSError, ValueError):
+                return (command, "Watchdog mute update failed; mute state was not confirmed.")
         if command == "/reset":
             self.conversations.clear(source)
             with self._backend_lock:
@@ -2344,7 +2639,7 @@ class Bot:
 
         is_self = event["self"] and config.get("self-talk")
         allowed = config["allowed"]
-        source_number = normalize_phone_number(event["source"])
+        source_number = normalize_signal_recipient(event["source"])
         if not is_self and source_number not in allowed:
             self.metrics.increment("signal_messages_denied_total")
             self.redis.audit(
@@ -2429,16 +2724,7 @@ class Bot:
                         f"Reference: {request_id}"
                     )
             try:
-                timestamps = signal_send(
-                    self.settings,
-                    event["source"],
-                    reply,
-                    timeout=int(config["signal-send-timeout-seconds"]),
-                    account=account,
-                    chunk_size=int(config["max-reply-chars"]),
-                    max_chunks=int(config["max-reply-chunks"]),
-                )
-                self._record_outbound(timestamps)
+                self._send_reply({**config, "account": account}, event["source"], reply)
                 self.metrics.increment("signal_messages_answered_total")
             except RuntimeError as exc:
                 self.metrics.increment("signal_send_errors_total")
@@ -2623,13 +2909,8 @@ def main() -> None:
     bot = Bot(settings)
     HealthHandler.bot = bot
 
-    # Load the whitelist and backend configuration before opening Signal so a
-    # message arriving during startup cannot be evaluated against defaults.
-    bot.runtime.refresh()
-    threading.Thread(target=bot.runtime.run_forever, name="config-watcher", daemon=True).start()
-    threading.Thread(target=bot.run_receiver, name="signal-receiver", daemon=True).start()
-    threading.Thread(target=bot.run_processor, name="message-processor", daemon=True).start()
-    threading.Thread(target=bot.run_napper, name="model-napper", daemon=True).start()
+    # Load current access policy before opening any receive/delivery threads.
+    bot.start()
 
     httpd = ThreadingHTTPServer(("0.0.0.0", settings.port), HealthHandler)
     LOG.info("signal-bot listening on :%d (account configured)", settings.port)

@@ -158,6 +158,8 @@ spec:
               value: http://ollama.llms.svc.cluster.local:11434
             - name: OLLAMA_MODEL
               value: qwen2.5-coder:1.5b
+            - name: LABOPS_URL
+              value: "http://labops.labops.svc.cluster.local:8080"
             - name: IOT_API_URL
               value: http://api-server.iot.svc.cluster.local:8080
             - name: KNOWLEDGE_REPORT_LIMIT
@@ -275,6 +277,16 @@ spec:
   policyTypes:
     - Egress
   egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: labops
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: labops
+      ports:
+        - protocol: TCP
+          port: 8080
     - to:
         - namespaceSelector:
             matchLabels:
