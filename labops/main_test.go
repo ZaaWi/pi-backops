@@ -99,6 +99,10 @@ func TestEmbeddedUIExposesSafeOperatorSurface(t *testing.T) {
 		"refreshButton",
 		"/api/overview",
 		"/api/control",
+		"/api/watchdog",
+		"Save Watchdog Policy",
+		"Send Test Alert",
+		"Minimum severity for Signal",
 		"masked reads only",
 		"A change reason is always required.",
 	} {

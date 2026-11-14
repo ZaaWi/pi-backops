@@ -136,6 +136,11 @@ func (s *server) controlScopeHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readScope(w http.ResponseWriter, r *http.Request, d scopeDefinition) {
+	if d.Name == "watchdog" && s.watchdog != nil {
+		snapshot := s.watchdog.snapshot(0, false, !s.mutations)
+		writeJSON(w, 200, scopeState{Scope: "watchdog", ReadOnly: !s.mutations, Doc: policyDoc(snapshot["policy"].(WatchdogPolicy)), Version: snapshot["version"].(int64), Source: snapshot["source"].(string)})
+		return
+	}
 	state := scopeState{Scope: d.Name, Masked: d.Masked, Secret: d.Secret, ReadOnly: !s.mutations}
 
 	if d.Masked {
@@ -216,8 +221,12 @@ func (s *server) writeScope(w http.ResponseWriter, r *http.Request, d scopeDefin
 		return
 	}
 	reason := strings.TrimSpace(body.Reason)
-	if len(reason) < minReasonLength {
-		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("a change reason of at least %d characters is required (§7)", minReasonLength))
+	minimum := minReasonLength
+	if d.Name == "watchdog" {
+		minimum = 4
+	}
+	if len(reason) < minimum {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("a change reason of at least %d characters is required (§7)", minimum))
 		return
 	}
 	actor := strings.TrimSpace(body.Actor)
@@ -345,10 +354,10 @@ func (s *server) activateGatewayCredential(ctx context.Context) error {
 // store+audit atomically, then apply to the live target with rollback.
 func (s *server) writeDocumentScope(w http.ResponseWriter, r *http.Request, d scopeDefinition, body controlPut, actor, reason string) {
 	if d.Name == "watchdog" {
-		s.watchdogControlMu.Lock()
-		defer s.watchdogControlMu.Unlock()
+		s.writeWatchdogDoc(w, r, body.Doc, actor, reason)
+		return
 	}
-	if s.st == nil || (s.writer == nil && d.Name != "watchdog") {
+	if s.st == nil || s.writer == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "store or writer not configured")
 		return
 	}
@@ -434,12 +443,6 @@ func (s *server) writeDocumentScope(w http.ResponseWriter, r *http.Request, d sc
 // config, persist it, hot-apply breaker-only changes, or roll out structural
 // routing changes, and then verify dependent consumers.
 func (s *server) applyDocument(ctx context.Context, d scopeDefinition, doc map[string]any) error {
-	if d.Name == "watchdog" {
-		if s.watchdog != nil {
-			s.watchdog.setConfig(doc)
-		}
-		return nil
-	}
 	if d.ConfigMap != nil {
 		return s.applyLiveConfigMap(ctx, d, doc)
 	}

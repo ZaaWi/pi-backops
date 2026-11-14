@@ -1,13 +1,13 @@
 import { signal } from '@preact/signals';
 
-export type PageName = 'overview' | 'workloads' | 'services' | 'automation' | 'configuration' | 'signal' | 'control' | 'audit';
+export type PageName = 'overview' | 'workloads' | 'services' | 'automation' | 'configuration' | 'signal' | 'control' | 'audit' | 'watchdog';
 
 export interface RouteState {
   page: PageName;
   scope?: string;
 }
 
-const PAGES: PageName[] = ['overview', 'workloads', 'services', 'automation', 'configuration', 'signal', 'control', 'audit'];
+const PAGES: PageName[] = ['overview', 'workloads', 'services', 'automation', 'configuration', 'signal', 'control', 'audit', 'watchdog'];
 
 function splitHash(hash: string): string[] {
   return hash.replace(/^#\/?/, '').split('/').filter(Boolean);

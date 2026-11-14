@@ -1,11 +1,12 @@
 import { Fragment } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { computed, signal } from '@preact/signals';
-import { catalog, overview, overviewLoading, refreshAll, refreshAlerts } from './store';
+import { catalog, overview, overviewLoading, refreshAll, refreshAlerts, watchdogState } from './store';
 import { href, isActive, navigate, route } from './router';
 import type { PageName } from './router';
 import { OverviewPage, WorkloadsPage, ServicesPage, AutomationPage, ConfigurationPage, HeroSide } from './Overview';
 import { ControlPage, ControlScopePage, AuditPage, SignalPage } from './Control';
+import { WatchdogPage } from './Watchdog';
 import { StatusChip } from './Shared';
 
 const connectionState = signal<string>('Connecting');
@@ -59,6 +60,7 @@ const PAGE_META: Record<PageName, { label: string; breadcrumb: string; caption: 
   automation: { label: 'Automation', breadcrumb: 'Automation', caption: 'Scheduled jobs and suspension state.' },
   configuration: { label: 'Configuration', breadcrumb: 'Configuration', caption: 'Approved runtime configuration metadata — values stay private.' },
   signal: { label: 'Signal Bot', breadcrumb: 'Signal Bot', caption: 'Live assistant behavior, routing, privacy, and access settings — no YAML edits or bot restart.' },
+  watchdog: { label: 'Watchdog', breadcrumb: 'Watchdog', caption: 'Live checks and audited alarm policies for the router, sensors, and cluster.' },
   control: { label: 'Control', breadcrumb: 'Control', caption: 'Watchdog settings and governed gateway changes, with a reason recorded for each change.' },
   audit: { label: 'Audit', breadcrumb: 'Audit', caption: 'Append-only change history.' },
 };
@@ -103,6 +105,7 @@ const NAV_SECTIONS: { label: string; items: { page: PageName; icon: string; labe
     { page: 'configuration', icon: '⚙', label: 'Configuration' },
   ] },
   { label: 'Operations', items: [
+    { page: 'watchdog', icon: '◈', label: 'Watchdog' },
     { page: 'signal', icon: '◉', label: 'Signal Bot' },
     { page: 'control', icon: '✎', label: 'Runtime controls' },
     { page: 'audit', icon: '▤', label: 'Audit log' },
@@ -112,7 +115,7 @@ const NAV_SECTIONS: { label: string; items: { page: PageName; icon: string; labe
 function ScopeSubnav() {
   const r = route.value;
   if (r.page !== 'control') return null;
-  const defs = (catalog.value?.scopes ?? []).filter(def => def.section !== 'signal');
+  const defs = (catalog.value?.scopes ?? []).filter(def => def.section !== 'signal' && def.section !== 'watchdog');
   return (
     <nav className="scope-subnav" aria-label="Control scopes">
       {defs.map(def => (
@@ -146,6 +149,7 @@ function Sidebar() {
                 >
                   <span className="nav-icon" aria-hidden="true">{item.icon}</span>
                   <span>{item.label}</span>
+                  {item.page === 'watchdog' && !!watchdogState.value?.checks.some(c => c.status === 'firing') && <span className="wd-nav-badge">{watchdogState.value.checks.filter(c => c.status === 'firing').length}</span>}
                 </a>
                 {item.page === 'control' && <ScopeSubnav />}
               </Fragment>
@@ -195,6 +199,7 @@ function Page() {
     case 'services': return <ServicesPage />;
     case 'automation': return <AutomationPage />;
     case 'configuration': return <ConfigurationPage />;
+    case 'watchdog': return <WatchdogPage />;
     case 'signal': return <SignalPage />;
     case 'control':
       return r.scope ? <ControlScopePage scopeName={r.scope} /> : <ControlPage />;

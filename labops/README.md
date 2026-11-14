@@ -85,36 +85,60 @@ audited reason. Secret values are write-only and responses expose only a short
 checksum (plus the final four characters for provider keys). LabOps does not
 offer arbitrary resource editing, deletion, or shell access.
 
-## Unified Watchdog
+## Watchdog & Alarm Policy
 
-LabOps evaluates router, sensor ingestion, and cluster checks every 30 seconds.
-The Overview page shows healthy, pending, firing, unknown, and disabled checks,
-plus active alerts. Control → Watchdog edits thresholds, domain enable flags,
-recipients, exclusions, and mute state through the existing audited `appdb`
-configuration store. Overview's quick mute requires a change reason. All writes,
-including Signal mute commands, respect `LABOPS_MUTATIONS`.
+The dedicated **Watchdog** page contains routing, per-rule enable/severity/
+threshold/duration/cooldown controls, live measured values, mute actions, test
+alerts, and a change-reason save bar. Overview links to the same policy. A
+sidebar badge counts firing rules. Changes apply without a process restart.
 
-Telemetry ticks read the IoT API and Redis RAM only, never sensor PostgreSQL
-history. Freshness checks cover temperature, humidity, and light. Dirty-hour
-checks cover the audited Pi and Cudy metric inventory, including inactive
-wireless counters; no wildcard Redis discovery permission is required. Workload
-checks cover the explicitly RBAC-bound overview namespaces, including `cudy`,
-`database`, and `monitoring`. Missing/failed reads appear as unknown rather than
-healthy. Cooldowns use expiring `SET NX` keys under `pi-mix:watchdog:*`, with an
-in-memory fallback. The latest 100 alert events remain in process memory.
+`GET /api/watchdog` returns `policy`, `checks`, all recent `alerts`, and a policy
+`version`. `PUT /api/watchdog` accepts `{policy, reason, version}`; the reason
+must contain at least four characters. `/api/watchdog/policy` is an alias, and
+`/api/control/watchdog` uses the same validation and audited persistence path.
+Versions reject stale editor saves. Schema-1 flat settings migrate once to the
+structured rule map; the old default `self` becomes `all`. A later explicit
+schema-2 choice of `self` is preserved. Migration and edits persist in
+`appdb.gateway_config`, `appdb.audit_log`, and the Redis hot cache. All mutation
+endpoints respect `LABOPS_MUTATIONS`.
 
-Signal Bot polls `GET /api/alerts?since=<seconds>` every 15 seconds using
-`LABOPS_URL`. Recipients resolve at delivery time: `self` is the active account,
-`all` adds enabled authorized senders, and explicit CSV entries accept E.164 or
-Signal UUID identifiers. No destination is compiled into the service. Muted or
-disabled alerts advance the cursor without delivery. Redis cursor persistence
-uses only `GET`/`SET` under `integrations:signal:alert_cursor`, retaining IDs at
-the boundary second. A missing cursor starts at the current time. Delivery
-retries pending events and is at least once across crashes; the bounded feed is
-not a durable notification queue.
+Policy defaults enable cellular connectivity, RF/band/CA, quota, reconnect,
+collector freshness, sensor/ingestion, node/workload and backup checks. The
+wired DHCP WAN rule is disabled for LTE-primary installations. The existing
+router-reboot rule is also configurable. Bandwidth hogs default to `info`;
+the default minimum Signal severity is `warning`. Every alert remains in the
+bounded 100-event UI ring even when it is below the delivery threshold.
 
-`/cudy` reads live router state/usage/events, `/alerts` shows Watchdog health,
-and `/mute [minutes|off]` updates the shared audited mute through
-`POST /api/alerts/mute`. Commands and alerts bypass inference. Alert delivery
-uses the same outbound timestamp registry as ordinary replies, including each
-successful chunk before a later chunk can fail, to suppress self-talk echoes.
+Telemetry ticks read HTTP, Redis RAM, and Kubernetes only. They never query
+sensor PostgreSQL history. The quota adapter reads the plan/reset day from
+`/api/cudy/config`, requests `/api/cudy/usage?since=<cycle_start>`, and uses
+`cycle.delta_bytes`. Its message states the first observed timestamp when
+history does not cover the full billing cycle. Router monthly counters are a
+fallback only when monthly statistics are enabled and the reset days agree.
+Reconnects use deduplicated `connectivity`/`up` events in the last hour, with
+`summary.reconnects_24h` deltas as a fallback. No nonexistent `modem` state is
+required. Missing source data remains visibly `unknown`, never fabricated as
+healthy. Pending sustained conditions expose `pending=true` until duration is
+met; last state changes and live values are shown in the rules table.
+
+Sensor checks cover temperature, humidity and light. Dirty-hour checks read
+the bounded audited Pi/Cudy metric inventory without wildcard Redis discovery.
+Cluster checks use the explicitly RBAC-bound overview namespaces. Cooldowns
+use expiring `SET NX` keys with an in-memory fallback. Only enabled rules fetch
+and evaluate their sources. Routing/mute changes preserve sustained evidence.
+
+Signal Bot polls `GET /api/alerts?since=<seconds>` every 15 seconds. This feed
+filters by `notify_min_severity` and includes a cursor watermark for omitted
+UI-only events. The bot also checks severity defensively, advancing its cursor
+past filtered events to prevent later replay. A missing cursor starts at
+`int(time.time()) - 60`; timestamp-boundary IDs are persisted with `GET`/`SET`
+under `integrations:signal:alert_cursor`. `all` resolves the active account and
+all enabled authorized senders, deduplicating E.164 and UUID identifiers.
+`/alerts` shows each rule's severity and the current Signal filter; `/mute`
+updates the same audited policy. Delivery registers outbound timestamps before
+self-talk echoes can be processed and never invokes inference.
+
+`POST /api/alerts/test` creates an audited critical test event. It respects the
+saved routing, master enable and mute policy. Test alerts do not change rule
+health. The feed is bounded in memory and delivery is at least once across
+crashes; it is not a durable notification queue.

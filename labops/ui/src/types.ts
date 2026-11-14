@@ -73,7 +73,7 @@ export interface ScopeView {
   name: string;
   title: string;
   help: string;
-  section?: 'signal' | 'gateway';
+  section?: 'signal' | 'gateway' | 'watchdog';
   applyMode?: 'hot-reload' | 'rolling-restart';
   aliasSchema?: boolean;
   masked: boolean;
@@ -201,14 +201,21 @@ export interface ProviderStatus {
 
 export interface WatchdogAlert {
   id: string;
+  rule_id: string;
   key: string;
   domain: string;
-  severity: string;
+  severity: Severity;
   subject: string;
   message: string;
   timestamp: number;
 }
 export interface WatchdogCheck {
+  rule_id: string;
+  name: string;
+  severity: Severity;
+  measured_value: number | null;
+  pending: boolean;
+  last_state_change: number;
   key: string;
   domain: string;
   status: 'healthy' | 'pending' | 'firing' | 'unknown' | 'disabled';
@@ -219,6 +226,33 @@ export interface WatchdogCheck {
 export interface WatchdogSnapshot {
   alerts: WatchdogAlert[];
   checks: WatchdogCheck[];
-  config: { enabled: boolean; recipients: string; muted_until: number };
+  config: WatchdogPolicy;
   readOnly: boolean;
+}
+
+export type Severity = 'critical' | 'warning' | 'info';
+export interface WatchdogRuleConfig {
+  id: string;
+  category: 'cudy' | 'sensors' | 'cluster';
+  name: string;
+  description: string;
+  enabled: boolean;
+  severity: Severity;
+  threshold: number;
+  duration_sec: number;
+  cooldown_sec: number;
+}
+export interface WatchdogPolicy {
+  schema_version: number;
+  enabled: boolean;
+  recipients: string;
+  notify_min_severity: Severity;
+  muted_until: number;
+  ignored_namespaces: string;
+  rules: Record<string, WatchdogRuleConfig>;
+}
+export interface WatchdogState extends WatchdogSnapshot {
+  policy: WatchdogPolicy;
+  version: number;
+  source: string;
 }

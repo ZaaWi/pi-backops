@@ -3,6 +3,8 @@ import { catalog, catalogError, mutationBusy, submitScope, scopeErrors, scopes, 
 import type { AliasDescriptor, ScopeState, ScopeView } from './types';
 import { Code, EmptyState, PaginationBar, StatusChip } from './Shared';
 import { api } from './api';
+import { WatchdogPage } from './Watchdog';
+import { href } from './router';
 import type { SignalAccount, SignalSender } from './types';
 
 function validAliasName(name: string): boolean {
@@ -328,6 +330,7 @@ function KeyEditor({ def, st }: KeyEditorProps) {
 }
 
 function ControlItem({ def }: { def: ScopeView }) {
+  if (def.name === 'watchdog') return <section className="control-item"><h3>{def.title}</h3><p>{def.help}</p><a className="btn" href={href('watchdog')}>Open Watchdog policy</a></section>;
   const st = scopes.value[def.name];
   const err = scopeErrors.value[def.name];
   if (err) {
@@ -438,6 +441,7 @@ export function ControlPage() {
 }
 
 export function ControlScopePage({ scopeName }: { scopeName: string }) {
+  if (scopeName === 'watchdog') return <WatchdogPage />;
   const err = catalogError.value;
   if (err && !catalog.value) return <EmptyState text={`Control surface unavailable: ${err}`} icon="⚠" />;
   if (!catalog.value) return <EmptyState text="Loading control surface…" icon="⌁" />;

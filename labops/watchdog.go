@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -22,110 +24,9 @@ import (
 
 const watchdogInterval = 30 * time.Second
 
-func watchdogScope() scopeDefinition {
-	boolField := func(name, label string) FieldSpec {
-		return FieldSpec{Name: name, Label: label, Type: FieldBool, Default: true}
-	}
-	numberField := func(name, label string, value, min, max float64) FieldSpec {
-		return FieldSpec{Name: name, Label: label, Type: FieldNumber, Default: value, Min: floatPtr(min), Max: floatPtr(max), Required: true}
-	}
-	fields := []FieldSpec{
-		boolField("enabled", "Enable Watchdog"),
-		{Name: "recipients", Label: "Signal recipients", Type: FieldText, Default: "self", Help: "self = active account; all = account and authorized senders; or an explicit comma-separated E.164/UUID list."},
-		numberField("muted_until", "Mute until (Unix seconds)", 0, 0, 253402300799),
-		boolField("cudy_enabled", "Check Cudy router"), boolField("sensors_enabled", "Check sensors and ingestion"), boolField("cluster_enabled", "Check cluster workloads"),
-		numberField("band_target", "Target LTE band", 7, 1, 256), numberField("hog_mbps", "Client throughput threshold (Mbps)", 30, 0.1, 100000),
-		numberField("quota_warn_pct", "Quota warning (%)", 80, 1, 100), numberField("quota_crit_pct", "Quota critical (%)", 95, 1, 100),
-		numberField("sensor_stale_sec", "Sensor staleness (seconds)", 600, 30, 86400),
-		{Name: "ignored_namespaces", Label: "Ignored namespaces", Type: FieldText, Default: "mq-why,storage-system", Help: "Comma-separated namespaces to exclude from workload checks."},
-	}
-	fields[7].Step = floatPtr(0.1)
-	return scopeDefinition{Name: "watchdog", Title: "Watchdog", Help: "Router, sensor ingestion and cluster health checks with shared Signal delivery and mute controls.", Section: "watchdog", ApplyMode: "hot-reload", Fields: fields,
-		DefaultDoc: func() map[string]any {
-			doc := map[string]any{}
-			for _, f := range fields {
-				doc[f.Name] = f.Default
-			}
-			return doc
-		}, Validate: validateWatchdogDoc}
-}
-
-var signalRecipientRE = regexp.MustCompile(`^(\+[1-9][0-9]{7,14}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$`)
-var namespaceRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
-
-func validateWatchdogDoc(doc map[string]any) error {
-	if doc == nil {
-		return fmt.Errorf("empty document")
-	}
-	d := watchdogScopeDefaults()
-	for key, value := range doc {
-		if _, ok := d[key]; !ok {
-			return fmt.Errorf("unknown watchdog field %s", key)
-		}
-		d[key] = value
-	}
-	for _, key := range []string{"enabled", "cudy_enabled", "sensors_enabled", "cluster_enabled"} {
-		if _, ok := d[key].(bool); !ok {
-			return fmt.Errorf("%s must be true or false", key)
-		}
-	}
-	for _, r := range []struct {
-		key      string
-		min, max float64
-	}{{"muted_until", 0, 253402300799}, {"band_target", 1, 256}, {"quota_warn_pct", 1, 100}, {"quota_crit_pct", 1, 100}, {"sensor_stale_sec", 30, 86400}, {"hog_mbps", 0.1, 100000}} {
-		n, ok := d[r.key].(float64)
-		if !ok || math.IsNaN(n) || math.IsInf(n, 0) || n < r.min || n > r.max || (r.key != "hog_mbps" && math.Trunc(n) != n) {
-			return fmt.Errorf("invalid %s", r.key)
-		}
-	}
-	if d["quota_warn_pct"].(float64) >= d["quota_crit_pct"].(float64) {
-		return fmt.Errorf("quota_warn_pct must be below quota_crit_pct")
-	}
-	recipients, ok := d["recipients"].(string)
-	if !ok || len(recipients) > 4096 {
-		return fmt.Errorf("invalid recipients")
-	}
-	if recipients != "self" && recipients != "all" {
-		for _, v := range strings.Split(recipients, ",") {
-			if !signalRecipientRE.MatchString(strings.TrimSpace(v)) {
-				return fmt.Errorf("recipients must be self, all or an E.164/UUID CSV")
-			}
-		}
-	}
-	ignored, ok := d["ignored_namespaces"].(string)
-	if !ok || len(ignored) > 4096 {
-		return fmt.Errorf("invalid ignored_namespaces")
-	}
-	if ignored != "" {
-		for _, ns := range strings.Split(ignored, ",") {
-			if !namespaceRE.MatchString(strings.TrimSpace(ns)) {
-				return fmt.Errorf("invalid ignored namespace")
-			}
-		}
-	}
-	return nil
-}
-
-// Separate defaults avoid recursion between catalog construction and validation.
-func watchdogScopeDefaults() map[string]any { return watchdogScope().DefaultDoc() }
-
-type watchdogConfig struct {
-	Enabled           bool    `json:"enabled"`
-	Recipients        string  `json:"recipients"`
-	MutedUntil        int64   `json:"muted_until"`
-	CudyEnabled       bool    `json:"cudy_enabled"`
-	SensorsEnabled    bool    `json:"sensors_enabled"`
-	ClusterEnabled    bool    `json:"cluster_enabled"`
-	BandTarget        int     `json:"band_target"`
-	HogMbps           float64 `json:"hog_mbps"`
-	QuotaWarnPct      int     `json:"quota_warn_pct"`
-	QuotaCritPct      int     `json:"quota_crit_pct"`
-	SensorStaleSec    int     `json:"sensor_stale_sec"`
-	IgnoredNamespaces string  `json:"ignored_namespaces"`
-}
-
-type watchdogAlert struct {
+type AlertEvent struct {
 	ID        string `json:"id"`
+	RuleID    string `json:"rule_id"`
 	Key       string `json:"key"`
 	Domain    string `json:"domain"`
 	Severity  string `json:"severity"`
@@ -133,54 +34,62 @@ type watchdogAlert struct {
 	Message   string `json:"message"`
 	Timestamp int64  `json:"timestamp"`
 }
-
 type watchdogCheck struct {
-	Key       string `json:"key"`
-	Domain    string `json:"domain"`
-	Status    string `json:"status"` // healthy, pending, firing, unknown, disabled
-	Message   string `json:"message"`
-	Since     int64  `json:"since,omitempty"`
-	UpdatedAt int64  `json:"updated_at"`
+	Key             string   `json:"key"`
+	RuleID          string   `json:"rule_id"`
+	Domain          string   `json:"domain"`
+	Name            string   `json:"name"`
+	Severity        string   `json:"severity"`
+	Status          string   `json:"status"`
+	MeasuredValue   *float64 `json:"measured_value"`
+	Message         string   `json:"message"`
+	Pending         bool     `json:"pending"`
+	Since           int64    `json:"since,omitempty"`
+	LastStateChange int64    `json:"last_state_change"`
+	UpdatedAt       int64    `json:"updated_at"`
 }
-
 type watchdogRedis interface {
 	Get(context.Context, string) *redis.StringCmd
 	SetNX(context.Context, string, interface{}, time.Duration) *redis.BoolCmd
 	ZRangeWithScores(context.Context, string, int64, int64) *redis.ZSliceCmd
 	HGetAll(context.Context, string) *redis.MapStringStringCmd
 }
-
 type watchdog struct {
 	mu              sync.Mutex
-	config          watchdogConfig
-	alerts          []watchdogAlert
+	policy          WatchdogPolicy
+	version         int64
+	source          string
+	alerts          []AlertEvent
 	checks          map[string]watchdogCheck
 	since           map[string]int64
 	cooldowns       map[string]int64
-	reconnects      []reconnectDelta
-	lastReconnect   int64
-	reconnectSeeded bool
-	started         int64
 	sequence        uint64
+	instance        string
+	wake            chan struct{}
 	api             kubeReader
 	rdb             watchdogRedis
 	http            *http.Client
 	iotURL          string
+	started         int64
+	reconnects      []reconnectDelta
+	lastReconnect   int64
+	reconnectSeeded bool
 }
-
 type reconnectDelta struct{ ts, count int64 }
 type watchdogInput struct {
-	State     map[string]any
-	Usage     map[string]any
-	Events    []map[string]any
-	Latest    map[string]int64
-	Dirty     map[string]map[string]string
-	Nodes     nodeList
-	Workloads map[string]deploymentList
-	Jobs      backupJobList
-	Errors    map[string]string
+	State        map[string]any
+	Usage        map[string]any
+	Plan         map[string]any
+	Events       []map[string]any
+	EventSummary map[string]any
+	Reboots      []map[string]any
+	Latest       map[string]int64
+	Dirty        map[string]map[string]string
+	Nodes        nodeList
+	Workloads    map[string]deploymentList
+	Jobs         backupJobList
+	Errors       map[string]string
 }
-
 type backupJobList struct {
 	Items []struct {
 		Metadata struct {
@@ -201,54 +110,91 @@ type backupJobList struct {
 }
 
 func newWatchdog(api kubeReader, rdb watchdogRedis, iotURL string) *watchdog {
-	w := &watchdog{api: api, rdb: rdb, http: &http.Client{Timeout: 5 * time.Second}, iotURL: strings.TrimRight(iotURL, "/"), started: time.Now().Unix(), alerts: []watchdogAlert{}, checks: map[string]watchdogCheck{}, since: map[string]int64{}, cooldowns: map[string]int64{}}
-	w.setConfig(watchdogScopeDefaults())
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:])
+	w := &watchdog{api: api, rdb: rdb, http: &http.Client{Timeout: 5 * time.Second}, iotURL: strings.TrimRight(iotURL, "/"), started: time.Now().Unix(), instance: hex.EncodeToString(nonce[:]), wake: make(chan struct{}, 1), checks: map[string]watchdogCheck{}, since: map[string]int64{}, cooldowns: map[string]int64{}, alerts: []AlertEvent{}}
+	w.setPolicy(defaultWatchdogPolicy(), 0, sourceDefault)
 	return w
 }
-
-func (w *watchdog) setConfig(doc map[string]any) {
-	d := watchdogScope().normalizeDoc(doc)
-	raw, _ := json.Marshal(d)
-	var cfg watchdogConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		log.Printf("watchdog config decode failed: %v", err)
-		return
-	}
+func (w *watchdog) policySnapshot() WatchdogPolicy {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	// Delivery-only changes must preserve observations and reconnect history.
-	previous := w.config
-	previous.Recipients, previous.MutedUntil = cfg.Recipients, cfg.MutedUntil
-	if previous != cfg {
-		w.since = map[string]int64{}
-		w.checks = map[string]watchdogCheck{}
-		w.reconnects = nil
-		w.reconnectSeeded = false
+	return w.policy.clone()
+}
+func (w *watchdog) setPolicy(p WatchdogPolicy, version int64, source string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	initialized := w.policy.Rules != nil
+	now := time.Now().Unix()
+	for id, r := range p.Rules {
+		old, exists := w.policy.Rules[id]
+		if !exists || old.Enabled != r.Enabled || old.Threshold != r.Threshold || p.Enabled != w.policy.Enabled || (r.Category == "cluster" && p.IgnoredNamespaces != w.policy.IgnoredNamespaces) {
+			if id == "cudy_reconnects" {
+				w.reconnectSeeded = false
+				w.reconnects = nil
+			}
+			for key := range w.since {
+				if key == id || strings.HasPrefix(key, id+":") {
+					delete(w.since, key)
+				}
+			}
+			check := watchdogCheck{Key: id, RuleID: id, Domain: r.Category, Name: r.Name, Severity: r.Severity, Status: "healthy", Message: "Waiting for a sample under the saved policy", LastStateChange: now, UpdatedAt: now}
+			if !p.Enabled || !r.Enabled {
+				check.Status = "disabled"
+				check.Message = "Disabled by policy"
+			}
+			w.checks[id] = check
+		} else {
+			check := w.checks[id]
+			check.Severity = r.Severity
+			check.Name = r.Name
+			w.checks[id] = check
+		}
 	}
-	w.config = cfg
+	w.policy = p.clone()
+	w.version = version
+	w.source = source
+	if initialized {
+		select {
+		case w.wake <- struct{}{}:
+		default:
+		}
+	}
 }
 
-func (w *watchdog) configSnapshot() watchdogConfig { w.mu.Lock(); defer w.mu.Unlock(); return w.config }
-
-// Configuration is hydrated once. Every subsequent operator write hot-applies
-// the in-memory config; telemetry ticks never enter the PostgreSQL store.
+// Load/migrate configuration once. Telemetry ticks never read PostgreSQL.
 func (s *server) runWatchdog(ctx context.Context) {
 	s.watchdogControlMu.Lock()
 	if s.st != nil {
-		loadCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		raw, _, _, err := s.st.load(loadCtx, "watchdog")
-		cancel()
-		if err == nil && len(raw) > 0 {
-			var doc map[string]any
-			if json.Unmarshal(raw, &doc) == nil && validateWatchdogDoc(doc) == nil {
-				s.watchdog.setConfig(doc)
+		loadCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		raw, version, source, err := s.st.load(loadCtx, "watchdog")
+		if err == nil {
+			p, migrate, parseErr := migrateWatchdogPolicy(raw)
+			if parseErr == nil {
+				if migrate && s.mutations {
+					next, _ := json.Marshal(p)
+					var before map[string]any
+					_ = json.Unmarshal(raw, &before)
+					entries := diffDocs(before, policyDoc(p))
+					if saveErr := s.st.saveWithAudit(loadCtx, "watchdog", next, version+1, "system", "Migrate Watchdog policy to schema 2", entries); saveErr == nil {
+						version++
+						source = sourceRedis
+					} else {
+						log.Printf("watchdog policy migration persistence failed: %v", saveErr)
+					}
+				}
+				s.watchdog.setPolicy(p, version, source)
+			} else {
+				log.Printf("watchdog stored policy invalid: %v", parseErr)
 			}
+		} else {
+			log.Printf("watchdog config load failed: %v", err)
 		}
+		cancel()
 	}
 	s.watchdogControlMu.Unlock()
 	s.watchdog.run(ctx)
 }
-
 func (w *watchdog) run(ctx context.Context) {
 	ticker := time.NewTicker(watchdogInterval)
 	defer ticker.Stop()
@@ -257,20 +203,20 @@ func (w *watchdog) run(ctx context.Context) {
 			return
 		}
 		tickCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-		cfg := w.configSnapshot()
-		input := w.collect(tickCtx, cfg)
+		p := w.policySnapshot()
+		in := w.collect(tickCtx, p)
 		if ctx.Err() == nil {
-			w.evaluate(tickCtx, time.Now().Unix(), cfg, input)
+			w.evaluate(tickCtx, time.Now().Unix(), p, in)
 		}
 		cancel()
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-w.wake:
 		}
 	}
 }
-
 func (w *watchdog) getJSON(ctx context.Context, path string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, w.iotURL+path, nil)
 	if err != nil {
@@ -303,84 +249,6 @@ func watchdogDirtyMetrics() []string {
 		}
 	}
 	return names
-}
-
-func (w *watchdog) collect(ctx context.Context, cfg watchdogConfig) watchdogInput {
-	in := watchdogInput{Errors: map[string]string{}, Latest: map[string]int64{}, Dirty: map[string]map[string]string{}, Workloads: map[string]deploymentList{}}
-	if !cfg.Enabled {
-		return in
-	}
-	if cfg.CudyEnabled {
-		var state map[string]any
-		if err := w.getJSON(ctx, "/api/state", &state); err != nil {
-			in.Errors["cudy"] = safeError(err)
-		} else {
-			in.State = object(state["cudy"])
-		}
-		if err := w.getJSON(ctx, "/api/cudy/usage", &in.Usage); err != nil {
-			in.Errors["cudy.quota"] = safeError(err)
-		}
-		var events struct {
-			Events []map[string]any `json:"events"`
-		}
-		if err := w.getJSON(ctx, "/api/cudy/events?since="+strconv.FormatInt(w.started-300, 10)+"&limit=100", &events); err != nil {
-			in.Errors["cudy.events"] = safeError(err)
-		} else {
-			in.Events = events.Events
-		}
-	}
-	if cfg.SensorsEnabled {
-		if w.rdb == nil {
-			in.Errors["sensors"] = "Redis reader unavailable"
-		} else {
-			for _, sensor := range watchdogSensorNames {
-				samples, err := w.rdb.ZRangeWithScores(ctx, "pi-mix:raw:"+sensor, -1, -1).Result()
-				if err != nil {
-					in.Errors["sensors."+sensor] = safeError(err)
-				} else if len(samples) > 0 {
-					in.Latest[sensor] = int64(samples[0].Score)
-				}
-			}
-			for _, metric := range watchdogDirtyMetrics() {
-				fields, err := w.rdb.HGetAll(ctx, "pi-mix:dirty:"+metric).Result()
-				if err != nil {
-					in.Errors["sensors.dirty"] = safeError(err)
-					break
-				}
-				in.Dirty[metric] = fields
-			}
-		}
-	}
-	if cfg.ClusterEnabled {
-		if w.api == nil {
-			in.Errors["cluster"] = "Kubernetes reader unavailable"
-			return in
-		}
-		if err := w.api.Get(ctx, "/api/v1/nodes", &in.Nodes); err != nil {
-			in.Errors["cluster.nodes"] = safeError(err)
-		}
-		ignored := csvSet(cfg.IgnoredNamespaces)
-		for _, ns := range overviewNamespaces {
-			if ignored[ns] {
-				continue
-			}
-			for _, kind := range []string{"deployments", "statefulsets"} {
-				key := ns + "/" + kind
-				var items deploymentList
-				if err := w.api.Get(ctx, "/apis/apps/v1/namespaces/"+ns+"/"+kind, &items); err != nil {
-					in.Errors["cluster."+key] = safeError(err)
-				} else {
-					in.Workloads[key] = items
-				}
-			}
-		}
-		if !ignored["database"] {
-			if err := w.api.Get(ctx, "/apis/batch/v1/namespaces/database/jobs", &in.Jobs); err != nil {
-				in.Errors["cluster.backup"] = safeError(err)
-			}
-		}
-	}
-	return in
 }
 
 func csvSet(raw string) map[string]bool {
@@ -423,290 +291,315 @@ func text(v any) string {
 	return fmt.Sprint(v)
 }
 
-func (w *watchdog) unknown(key, domain, message string, now int64) {
-	delete(w.since, key)
-	w.checks[key] = watchdogCheck{Key: key, Domain: domain, Status: "unknown", Message: message, UpdatedAt: now}
-}
-
-func (w *watchdog) observe(ctx context.Context, now int64, key, domain, severity, message string, bad bool, after, cooldown int64) {
-	check := watchdogCheck{Key: key, Domain: domain, Status: "healthy", Message: message, UpdatedAt: now}
-	if !bad {
-		delete(w.since, key)
-		w.checks[key] = check
-		return
+func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput {
+	in := watchdogInput{Errors: map[string]string{}, Latest: map[string]int64{}, Dirty: map[string]map[string]string{}, Workloads: map[string]deploymentList{}}
+	enabled := func(id string) bool { return p.Enabled && p.Rules[id].Enabled }
+	stateRules := []string{"cudy_cellular_wan", "cudy_wired_wan", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_collector_stale"}
+	needState := false
+	for _, id := range stateRules {
+		needState = needState || enabled(id)
 	}
-	since, ok := w.since[key]
-	if !ok {
-		since = now
-		w.since[key] = now
-	}
-	check.Since = since
-	check.Status = "pending"
-	if now-since >= after {
-		check.Status = "firing"
-		w.emit(ctx, now, key, domain, severity, message, cooldown)
-	}
-	w.checks[key] = check
-}
-
-func (w *watchdog) emit(ctx context.Context, now int64, key, domain, severity, message string, cooldown int64) {
-	if w.cooldowns[key] > now {
-		return
-	}
-	expiry := now + cooldown
-	if w.rdb != nil {
-		digest := sha256.Sum256([]byte(key))
-		redisKey := "pi-mix:watchdog:cooldown:" + hex.EncodeToString(digest[:])
-		claimed, err := w.rdb.SetNX(ctx, redisKey, expiry, time.Duration(cooldown)*time.Second).Result()
-		if err == nil && !claimed {
-			if raw, err := w.rdb.Get(ctx, redisKey).Int64(); err == nil && raw > now {
-				expiry = raw
+	if needState {
+		var state map[string]any
+		if err := w.getJSON(ctx, "/api/state", &state); err != nil {
+			for _, id := range stateRules {
+				if enabled(id) {
+					in.Errors[id] = safeError(err)
+				}
 			}
-			w.cooldowns[key] = expiry
-			return
+		} else {
+			in.State = object(state["cudy"])
 		}
 	}
-	w.cooldowns[key] = expiry
-	w.sequence++
-	w.alerts = append(w.alerts, watchdogAlert{ID: fmt.Sprintf("%d-%d", now, w.sequence), Key: key, Domain: domain, Severity: severity, Subject: "Watchdog: " + key, Message: message, Timestamp: now})
-	if len(w.alerts) > 100 {
-		w.alerts = append([]watchdogAlert{}, w.alerts[len(w.alerts)-100:]...)
-	}
-}
-
-func (w *watchdog) evaluate(ctx context.Context, now int64, cfg watchdogConfig, in watchdogInput) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	// A control write while collection was in flight invalidates this sample.
-	if w.config != cfg {
-		return
-	}
-	oldChecks := w.checks
-	w.checks = map[string]watchdogCheck{}
-	for _, domain := range []struct {
-		name    string
-		enabled bool
-	}{{"cudy", cfg.CudyEnabled}, {"sensors", cfg.SensorsEnabled}, {"cluster", cfg.ClusterEnabled}} {
-		if !cfg.Enabled || !domain.enabled {
-			w.checks[domain.name] = watchdogCheck{Key: domain.name, Domain: domain.name, Status: "disabled", Message: "Checks disabled", UpdatedAt: now}
-			continue
+	if enabled("cudy_quota_warn") || enabled("cudy_quota_crit") {
+		err := w.getJSON(ctx, "/api/cudy/config", &in.Plan)
+		if err == nil {
+			start, _ := watchdogCycleBounds(time.Now().UTC(), int(number(in.Plan["reset_day"])))
+			err = w.getJSON(ctx, "/api/cudy/usage?days=1&since="+strconv.FormatInt(start, 10), &in.Usage)
 		}
-		switch domain.name {
-		case "cudy":
-			w.evaluateCudy(ctx, now, cfg, in)
-		case "sensors":
-			w.evaluateSensors(ctx, now, cfg, in)
-		case "cluster":
-			w.evaluateCluster(ctx, now, cfg, in)
+		if err != nil {
+			in.Errors["cudy_quota_warn"] = safeError(err)
+			in.Errors["cudy_quota_crit"] = safeError(err)
 		}
 	}
-	for key := range w.since {
-		if _, ok := w.checks[key]; !ok {
-			delete(w.since, key)
+	if enabled("cudy_reconnects") {
+		var payload struct {
+			Events  []map[string]any `json:"events"`
+			Summary map[string]any   `json:"summary"`
+		}
+		if err := w.getJSON(ctx, "/api/cudy/events?since="+strconv.FormatInt(time.Now().Unix()-3600, 10)+"&kind=connectivity&limit=1000", &payload); err != nil {
+			in.Errors["cudy_reconnects"] = safeError(err)
+		} else {
+			in.Events = payload.Events
+			in.EventSummary = payload.Summary
 		}
 	}
-	// Preserve disappeared checks as unknown for a failed source, never healthy.
-	for key, check := range oldChecks {
-		if _, ok := w.checks[key]; ok {
-			continue
+	if enabled("cudy_router_reboot") {
+		var payload struct {
+			Events []map[string]any `json:"events"`
 		}
-		for source := range in.Errors {
-			if strings.HasPrefix(key, source) {
-				check.Status = "unknown"
-				check.Message = in.Errors[source]
-				check.Since = 0
-				check.UpdatedAt = now
-				w.checks[key] = check
+		if err := w.getJSON(ctx, "/api/cudy/events?since="+strconv.FormatInt(w.started, 10)+"&kind=reboot&limit=100", &payload); err != nil {
+			in.Errors["cudy_router_reboot"] = safeError(err)
+		} else {
+			in.Reboots = payload.Events
+		}
+	}
+	for _, id := range []string{"sensor_stream_stale", "ingestor_rollup_lag"} {
+		if enabled(id) && w.rdb == nil {
+			in.Errors[id] = "Redis reader unavailable"
+		}
+	}
+	if enabled("sensor_stream_stale") && w.rdb != nil {
+		for _, name := range watchdogSensorNames {
+			rows, err := w.rdb.ZRangeWithScores(ctx, "pi-mix:raw:"+name, -1, -1).Result()
+			if err != nil {
+				in.Errors["sensor_stream_stale"] = safeError(err)
+			} else if len(rows) > 0 {
+				in.Latest[name] = int64(rows[0].Score)
+			}
+		}
+	}
+	if enabled("ingestor_rollup_lag") && w.rdb != nil {
+		for _, name := range watchdogDirtyMetrics() {
+			fields, err := w.rdb.HGetAll(ctx, "pi-mix:dirty:"+name).Result()
+			if err != nil {
+				in.Errors["ingestor_rollup_lag"] = safeError(err)
 				break
 			}
+			in.Dirty[name] = fields
 		}
 	}
-	for key, expiry := range w.cooldowns {
-		if expiry <= now {
-			delete(w.cooldowns, key)
+	for _, id := range []string{"cluster_node_health", "cluster_workload_health", "postgres_backup_health"} {
+		if enabled(id) && w.api == nil {
+			in.Errors[id] = "Kubernetes reader unavailable"
 		}
 	}
+	if enabled("cluster_node_health") && w.api != nil {
+		if err := w.api.Get(ctx, "/api/v1/nodes", &in.Nodes); err != nil {
+			in.Errors["cluster_node_health"] = safeError(err)
+		}
+	}
+	ignored := csvSet(p.IgnoredNamespaces)
+	if enabled("cluster_workload_health") && w.api != nil {
+		for _, ns := range overviewNamespaces {
+			if ignored[ns] {
+				continue
+			}
+			for _, kind := range []string{"deployments", "statefulsets"} {
+				var rows deploymentList
+				if err := w.api.Get(ctx, "/apis/apps/v1/namespaces/"+ns+"/"+kind, &rows); err != nil {
+					in.Errors["cluster_workload_health"] = safeError(err)
+				} else {
+					in.Workloads[ns+"/"+kind] = rows
+				}
+			}
+		}
+	}
+	if enabled("postgres_backup_health") && w.api != nil && !ignored["database"] {
+		if err := w.api.Get(ctx, "/apis/batch/v1/namespaces/database/jobs", &in.Jobs); err != nil {
+			in.Errors["postgres_backup_health"] = safeError(err)
+		}
+	}
+	return in
 }
 
-func (w *watchdog) evaluateCudy(ctx context.Context, now int64, cfg watchdogConfig, in watchdogInput) {
-	if err := in.Errors["cudy"]; err != "" {
-		w.unknown("cudy", "cudy", err, now)
-		w.reconnectSeeded = false
-		w.reconnects = nil
-		return
+func watchdogCycleBounds(now time.Time, day int) (int64, int64) {
+	if day < 1 || day > 31 {
+		day = 1
 	}
-	cellular := object(in.State["cellular"])
-	latest := int64(0)
-	for _, area := range in.State {
-		if ts := int64(number(object(area)["ts"])); ts > latest {
-			latest = ts
-		}
+	boundary := func(year int, month time.Month) time.Time {
+		first := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
+		last := first.AddDate(0, 1, -1).Day()
+		return time.Date(first.Year(), first.Month(), min(day, last), 0, 0, 0, 0, time.UTC)
 	}
-	w.observe(ctx, now, "cudy.collector_stale", "cudy", "warning", fmt.Sprintf("Collector telemetry age %ds (limit 300s)", now-latest), latest == 0 || now-latest > 300, 0, 3600)
-	if cellular == nil || now-int64(number(cellular["ts"])) > 300 {
-		w.unknown("cudy.wan", "cudy", "Fresh cellular telemetry unavailable", now)
-		w.unknown("cudy.band_ca", "cudy", "Fresh cellular telemetry unavailable", now)
-	} else {
-		connected, known := cellular["connected"].(bool)
-		wan := object(in.State["wan"])
-		if value, ok := wan["connected"].(bool); ok && now-int64(number(wan["ts"])) <= 300 {
-			if known {
-				connected = connected && value
-			} else {
-				connected = value
-			}
-			known = true
-		}
-		if !known {
-			w.unknown("cudy.wan", "cudy", "Connection status unavailable", now)
-		} else {
-			w.observe(ctx, now, "cudy.wan", "cudy", "critical", fmt.Sprintf("Cellular/WAN connected=%t", connected), !connected, 60, 3600)
-			if connected {
-				band := int(number(cellular["band"]))
-				if band == 0 {
-					parts := regexp.MustCompile(`[0-9]+`).FindString(text(cellular["band"]))
-					band, _ = strconv.Atoi(parts)
-				}
-				ca := number(cellular["ca_count"]) > 1 || number(cellular["scc_count"]) > 0 || cellular["ca_active"] == true
-				if band == 0 {
-					w.unknown("cudy.band_ca", "cudy", "LTE band unavailable", now)
-				} else {
-					w.observe(ctx, now, "cudy.band_ca", "cudy", "warning", fmt.Sprintf("LTE band %d (target %d), carrier aggregation %t", band, cfg.BandTarget, ca), band != cfg.BandTarget || !ca, 300, 3600)
-				}
-			}
-		}
+	start := boundary(now.Year(), now.Month())
+	if now.Before(start) {
+		start = boundary(now.Year(), now.Month()-1)
 	}
-	clients := object(in.State["clients"])
-	if clients != nil && now-int64(number(clients["ts"])) <= 300 {
-		entries, _ := clients["clients"].([]any)
+	next := time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	return start.Unix(), boundary(next.Year(), next.Month()).Unix()
+}
+
+type ruleSample struct {
+	entity  string
+	value   float64
+	bad     bool
+	message string
+}
+
+func sample(value float64, bad bool, message string) []ruleSample {
+	return []ruleSample{{value: value, bad: bad, message: message}}
+}
+
+// ruleSamples adapts the actual Pi API schema. Policy carries every alarm
+// threshold and timing value; source failures are surfaced rather than hidden.
+func (w *watchdog) ruleSamples(now int64, p WatchdogPolicy, r WatchdogRuleConfig, in watchdogInput) ([]ruleSample, error) {
+	if message := in.Errors[r.ID]; message != "" {
+		return nil, fmt.Errorf("%s", message)
+	}
+	freshArea := func(name string) (map[string]any, error) {
+		area := object(in.State[name])
+		ts := int64(number(area["ts"]))
+		if area == nil || ts == 0 || now-ts > int64(p.Rules["cudy_collector_stale"].Threshold) {
+			return nil, fmt.Errorf("fresh %s telemetry unavailable", name)
+		}
+		return area, nil
+	}
+	switch r.ID {
+	case "cudy_cellular_wan", "cudy_wired_wan":
+		area := "cellular"
+		if r.ID == "cudy_wired_wan" {
+			area = "wan"
+		}
+		values, err := freshArea(area)
+		if err != nil {
+			return nil, err
+		}
+		up, ok := values["connected"].(bool)
+		if !ok {
+			return nil, fmt.Errorf("%s connection state unavailable", area)
+		}
+		value := 0.0
+		if up {
+			value = 1
+		}
+		return sample(value, value <= r.Threshold, fmt.Sprintf("%s connected=%t", area, up)), nil
+	case "cudy_band_ca":
+		values, err := freshArea("cellular")
+		if err != nil {
+			return nil, err
+		}
+		band := number(values["band"])
+		if band == 0 {
+			n := regexp.MustCompile(`[0-9]+`).FindString(text(values["band"]))
+			band, _ = strconv.ParseFloat(n, 64)
+		}
+		if band == 0 {
+			return nil, fmt.Errorf("LTE band unavailable")
+		}
+		ca := number(values["ca_count"]) > 1 || number(values["scc_count"]) > 0 || values["ca_active"] == true
+		return sample(band, band != r.Threshold || !ca, fmt.Sprintf("LTE band %.0f (target %.0f); CA active=%t", band, r.Threshold, ca)), nil
+	case "cudy_bandwidth_hog":
+		values, err := freshArea("clients")
+		if err != nil {
+			return nil, err
+		}
+		entries, ok := values["clients"].([]any)
+		if !ok {
+			return nil, fmt.Errorf("client list unavailable")
+		}
+		out := []ruleSample{}
 		for _, entry := range entries {
 			client := object(entry)
 			mac := text(client["mac"])
 			if mac == "" {
 				continue
 			}
-			mbps := (number(client["down_kbps"]) + number(client["up_kbps"])) / 1000
-			w.observe(ctx, now, "cudy.hog."+mac, "cudy", "warning", fmt.Sprintf("Client %s combined throughput %.1f Mbps (threshold %.1f)", mac, mbps, cfg.HogMbps), mbps > cfg.HogMbps, 180, 1800)
+			value := (number(client["up_kbps"]) + number(client["down_kbps"])) / 1000
+			out = append(out, ruleSample{mac, value, value > r.Threshold, fmt.Sprintf("Client %s: %.1f Mbps combined", mac, value)})
 		}
-	} else {
-		w.unknown("cudy.clients", "cudy", "Fresh client telemetry unavailable", now)
-	}
-	w.evaluateQuota(ctx, now, cfg, in)
-	modem := object(in.State["modem"])
-	if modem != nil && now-int64(number(modem["ts"])) <= 300 {
-		count := int64(number(modem["reconnects_24h"]))
-		if w.reconnectSeeded && count > w.lastReconnect {
-			w.reconnects = append(w.reconnects, reconnectDelta{now, count - w.lastReconnect})
+		if len(out) == 0 {
+			return sample(0, false, "No active client traffic"), nil
 		}
-		w.lastReconnect = count
-		w.reconnectSeeded = true
-		total := int64(0)
-		kept := w.reconnects[:0]
-		for _, delta := range w.reconnects {
-			if delta.ts > now-3600 {
-				kept = append(kept, delta)
-				total += delta.count
+		return out, nil
+	case "cudy_quota_warn", "cudy_quota_crit":
+		capBytes := number(in.Plan["plan_cap_bytes"])
+		if capBytes <= 0 {
+			return nil, fmt.Errorf("plan capacity is not configured")
+		}
+		cycle := object(in.Usage["cycle"])
+		used := 0.0
+		description := ""
+		if cycle["available"] == true {
+			delta, ok := cycle["delta_bytes"]
+			if !ok {
+				return nil, fmt.Errorf("cycle delta_bytes unavailable")
+			}
+			used = number(delta)
+			description = fmt.Sprintf("observed since %s", time.Unix(int64(number(cycle["start_ts"])), 0).UTC().Format("2006-01-02"))
+		} else {
+			config := object(in.Usage["config"])
+			usage := object(in.Usage["usage"])
+			if config["monthly_stats_enabled"] != true || int(number(config["start_date"])) != int(number(in.Plan["reset_day"])) {
+				return nil, fmt.Errorf("billing-cycle history unavailable")
+			}
+			var ok bool
+			var raw any
+			raw, ok = config["monthly_used_bytes"]
+			if !ok {
+				raw, ok = usage["monthly_bytes"]
+			}
+			if !ok {
+				return nil, fmt.Errorf("monthly usage unavailable")
+			}
+			used = number(raw)
+			description = "router monthly counter"
+		}
+		pct := used / capBytes * 100
+		return sample(pct, pct >= r.Threshold, fmt.Sprintf("Cycle usage %.2f%%: %.2f / %.2f GiB (%s)", pct, used/(1<<30), capBytes/(1<<30), description)), nil
+	case "cudy_reconnects":
+		count := 0.0
+		if in.Events != nil {
+			seen := map[string]bool{}
+			for _, event := range in.Events {
+				ts := int64(number(event["ts"]))
+				if text(event["kind"]) != "connectivity" || text(event["state"]) != "up" || ts < now-3600 || ts > now {
+					continue
+				}
+				id := text(event["id"])
+				if id == "" {
+					id = fmt.Sprint(ts)
+				}
+				if !seen[id] {
+					seen[id] = true
+					count++
+				}
+			}
+		} else if raw, ok := in.EventSummary["reconnects_24h"]; ok {
+			value := int64(number(raw))
+			if w.reconnectSeeded && value > w.lastReconnect {
+				w.reconnects = append(w.reconnects, reconnectDelta{now, value - w.lastReconnect})
+			}
+			w.lastReconnect = value
+			w.reconnectSeeded = true
+			kept := w.reconnects[:0]
+			for _, v := range w.reconnects {
+				if v.ts >= now-3600 {
+					kept = append(kept, v)
+					count += float64(v.count)
+				}
+			}
+			w.reconnects = kept
+		} else {
+			return nil, fmt.Errorf("connectivity events/summary unavailable")
+		}
+		return sample(count, count >= r.Threshold, fmt.Sprintf("%.0f reconnects in the last hour", count)), nil
+	case "cudy_collector_stale":
+		latest := int64(0)
+		for _, area := range in.State {
+			latest = max(latest, int64(number(object(area)["ts"])))
+		}
+		value := float64(max(int64(0), now-latest))
+		return sample(value, value > r.Threshold, fmt.Sprintf("Newest router sample age %.0fs", value)), nil
+	case "cudy_router_reboot":
+		count := 0.0
+		for _, event := range in.Reboots {
+			ts := int64(number(event["ts"]))
+			if text(event["kind"]) == "reboot" && ts >= w.started && ts <= now && now-ts <= 300 {
+				count++
 			}
 		}
-		w.reconnects = kept
-		w.observe(ctx, now, "cudy.reconnects", "cudy", "warning", fmt.Sprintf("%d reconnects in the last hour", total), total >= 3, 0, 3600)
-	} else {
-		w.reconnectSeeded = false
-		w.reconnects = nil
-		w.unknown("cudy.reconnects", "cudy", "Fresh modem counters unavailable", now)
-	}
-	if err := in.Errors["cudy.events"]; err != "" {
-		w.unknown("cudy.events", "cudy", err, now)
-	} else {
-		for _, event := range in.Events {
-			ts := int64(firstNumber(event, "ts", "timestamp"))
-			if text(event["kind"]) != "reboot" || ts < w.started || ts > now || now-ts > 300 {
-				continue
-			}
-			key := "cudy.reboot." + strconv.FormatInt(ts, 10)
-			w.observe(ctx, now, key, "cudy", "warning", "Router reboot reported", true, 0, 32*86400)
+		return sample(count, count > r.Threshold, fmt.Sprintf("%.0f recent router reboot events", count)), nil
+	case "sensor_stream_stale":
+		out := []ruleSample{}
+		for _, name := range watchdogSensorNames {
+			age := float64(max(int64(0), now-in.Latest[name]))
+			out = append(out, ruleSample{name, age, age > r.Threshold, fmt.Sprintf("%s latest sample age %.0fs", name, age)})
 		}
-	}
-}
-
-func (w *watchdog) evaluateQuota(ctx context.Context, now int64, cfg watchdogConfig, in watchdogInput) {
-	if in.Errors["cudy.quota"] != "" {
-		w.unknown("cudy.quota", "cudy", in.Errors["cudy.quota"], now)
-		return
-	}
-	usage := in.Usage
-	cycle := object(usage["cycle"])
-	if cycle == nil {
-		cycle = usage
-	}
-	capBytes := firstNumber(usage, "plan_cap_bytes", "cap_bytes")
-	if capBytes == 0 {
-		capBytes = firstNumber(cycle, "plan_cap_bytes", "cap_bytes")
-	}
-	if capBytes == 0 {
-		capBytes = number(object(usage["config"])["plan_cap_bytes"])
-	}
-	used := firstNumber(cycle, "used_bytes", "cycle_used_bytes", "cycle_bytes", "cycle_total_bytes", "monthly_bytes")
-	pct := firstNumber(cycle, "used_pct", "usage_pct", "pct")
-	if capBytes > 0 {
-		pct = used / capBytes * 100
-	}
-	start := int64(firstNumber(cycle, "start_ts", "cycle_start_ts", "cycle_start"))
-	end := int64(firstNumber(cycle, "end_ts", "cycle_end_ts", "cycle_end"))
-	if start == 0 {
-		start = int64(firstNumber(usage, "cycle_start_ts", "cycle_start"))
-	}
-	if start == 0 || (capBytes <= 0 && pct <= 0) {
-		w.unknown("cudy.quota", "cudy", "Billing cycle or configured quota unavailable", now)
-		return
-	}
-	if end <= now {
-		end = nextWatchdogCycle(start)
-		if end <= now {
-			w.unknown("cudy.quota", "cudy", "Billing cycle is out of date", now)
-			return
-		}
-	}
-	for _, tier := range []struct {
-		name, severity string
-		threshold      int
-	}{{"warn", "warning", cfg.QuotaWarnPct}, {"crit", "critical", cfg.QuotaCritPct}} {
-		key := fmt.Sprintf("cudy.quota.%s.%d", tier.name, start)
-		w.observe(ctx, now, key, "cudy", tier.severity, fmt.Sprintf("Billing cycle usage %.1f%% (threshold %d%%)", pct, tier.threshold), pct >= float64(tier.threshold), 0, end-now)
-	}
-}
-
-// Clamp month-end cycles (e.g. January 31 -> February 28), rather than
-// allowing AddDate to overflow into the following billing month.
-func nextWatchdogCycle(start int64) int64 {
-	t := time.Unix(start, 0).UTC()
-	next := time.Date(t.Year(), t.Month()+1, 1, t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
-	day := t.Day()
-	if last := next.AddDate(0, 1, -1).Day(); day > last {
-		day = last
-	}
-	return time.Date(next.Year(), next.Month(), day, t.Hour(), t.Minute(), t.Second(), 0, time.UTC).Unix()
-}
-
-func (w *watchdog) evaluateSensors(ctx context.Context, now int64, cfg watchdogConfig, in watchdogInput) {
-	if err := in.Errors["sensors"]; err != "" {
-		w.unknown("sensors", "sensors", err, now)
-		return
-	}
-	for _, sensor := range watchdogSensorNames {
-		key := "sensors." + sensor
-		if err := in.Errors[key]; err != "" {
-			w.unknown(key, "sensors", err, now)
-			continue
-		}
-		ts := in.Latest[sensor]
-		w.observe(ctx, now, key, "sensors", "warning", fmt.Sprintf("%s latest sample age %ds (limit %ds)", sensor, now-ts, cfg.SensorStaleSec), ts == 0 || now-ts > int64(cfg.SensorStaleSec), 0, 1800)
-	}
-	if err := in.Errors["sensors.dirty"]; err != "" {
-		w.unknown("sensors.dirty", "sensors", err, now)
-	} else {
+		return out, nil
+	case "ingestor_rollup_lag":
 		oldest := now
-		metric := ""
+		metric := "none"
 		for name, fields := range in.Dirty {
 			for field := range fields {
 				ts, err := strconv.ParseInt(field, 10, 64)
@@ -716,179 +609,195 @@ func (w *watchdog) evaluateSensors(ctx context.Context, now int64, cfg watchdogC
 				}
 			}
 		}
-		w.observe(ctx, now, "sensors.dirty", "sensors", "warning", fmt.Sprintf("Oldest unrolled hour %s: age %ds", metric, now-oldest), now-oldest > 7200, 0, 3600)
-	}
-}
-
-func (w *watchdog) evaluateCluster(ctx context.Context, now int64, cfg watchdogConfig, in watchdogInput) {
-	for key, message := range in.Errors {
-		if strings.HasPrefix(key, "cluster") {
-			w.unknown(key, "cluster", message, now)
+		age := float64(now - oldest)
+		return sample(age, age > r.Threshold, fmt.Sprintf("Oldest dirty hour: %s, age %.0fs", metric, age)), nil
+	case "cluster_node_health":
+		if len(in.Nodes.Items) == 0 {
+			return nil, fmt.Errorf("node inventory unavailable")
 		}
-	}
-	for _, node := range in.Nodes.Items {
-		ready := false
-		pressure := false
-		for _, c := range node.Status.Conditions {
-			if c.Type == "Ready" {
-				ready = c.Status == "True"
+		bad := []string{}
+		for _, node := range in.Nodes.Items {
+			ready := false
+			pressure := false
+			for _, c := range node.Status.Conditions {
+				if c.Type == "Ready" {
+					ready = c.Status == "True"
+				}
+				if (c.Type == "MemoryPressure" || c.Type == "DiskPressure") && c.Status == "True" {
+					pressure = true
+				}
 			}
-			if (c.Type == "MemoryPressure" || c.Type == "DiskPressure") && c.Status == "True" {
-				pressure = true
-			}
-		}
-		w.observe(ctx, now, "cluster.node."+node.Metadata.Name, "cluster", "critical", fmt.Sprintf("Node %s ready=%t pressure=%t", node.Metadata.Name, ready, pressure), !ready || pressure, 0, 3600)
-	}
-	ignored := csvSet(cfg.IgnoredNamespaces)
-	for group, items := range in.Workloads {
-		parts := strings.SplitN(group, "/", 2)
-		if len(parts) != 2 || ignored[parts[0]] {
-			continue
-		}
-		for _, d := range items.Items {
-			desired := 1
-			if d.Spec.Replicas != nil {
-				desired = *d.Spec.Replicas
-			}
-			available := d.Status.AvailableReplicas
-			if parts[1] == "statefulsets" {
-				available = d.Status.ReadyReplicas
-			}
-			key := "cluster." + group + "." + d.Metadata.Name
-			w.observe(ctx, now, key, "cluster", "critical", fmt.Sprintf("%s/%s available %d/%d", group, d.Metadata.Name, available, desired), available < desired, 120, 3600)
-		}
-	}
-	if ignored["database"] {
-		return
-	}
-	// Only the newest terminal backup job matters; an old failed job must not
-	// keep firing after a newer successful backup.
-	latest := -1
-	for i, job := range in.Jobs.Items {
-		owned := false
-		for _, owner := range job.Metadata.OwnerReferences {
-			if owner.Kind == "CronJob" && owner.Name == "postgres-backup" {
-				owned = true
+			if !ready || pressure {
+				bad = append(bad, node.Metadata.Name)
 			}
 		}
-		terminal := false
-		for _, c := range job.Status.Conditions {
-			if (c.Type == "Complete" || c.Type == "Failed") && c.Status == "True" {
-				terminal = true
+		sort.Strings(bad)
+		return sample(float64(len(bad)), float64(len(bad)) > r.Threshold, fmt.Sprintf("%d unhealthy nodes: %s", len(bad), strings.Join(bad, ", "))), nil
+	case "cluster_workload_health":
+		count := 0
+		names := []string{}
+		ignored := csvSet(p.IgnoredNamespaces)
+		for group, items := range in.Workloads {
+			parts := strings.SplitN(group, "/", 2)
+			if len(parts) != 2 || ignored[parts[0]] {
+				continue
+			}
+			for _, d := range items.Items {
+				desired := 1
+				if d.Spec.Replicas != nil {
+					desired = *d.Spec.Replicas
+				}
+				available := d.Status.AvailableReplicas
+				if parts[1] == "statefulsets" {
+					available = d.Status.ReadyReplicas
+				}
+				if missing := desired - available; missing > 0 {
+					count += missing
+					names = append(names, group+"/"+d.Metadata.Name)
+				}
 			}
 		}
-		if owned && terminal && (latest < 0 || job.Metadata.CreationTimestamp.After(in.Jobs.Items[latest].Metadata.CreationTimestamp)) {
-			latest = i
+		sort.Strings(names)
+		return sample(float64(count), float64(count) > r.Threshold, fmt.Sprintf("%d unavailable replicas: %s", count, strings.Join(names, ", "))), nil
+	case "postgres_backup_health":
+		if csvSet(p.IgnoredNamespaces)["database"] {
+			return sample(0, false, "Database namespace excluded by policy"), nil
 		}
-	}
-	if latest >= 0 {
+		latest := -1
+		for i, job := range in.Jobs.Items {
+			owned := false
+			for _, owner := range job.Metadata.OwnerReferences {
+				if owner.Kind == "CronJob" && owner.Name == "postgres-backup" {
+					owned = true
+				}
+			}
+			terminal := false
+			for _, c := range job.Status.Conditions {
+				if (c.Type == "Complete" || c.Type == "Failed") && c.Status == "True" {
+					terminal = true
+				}
+			}
+			if owned && terminal && (latest < 0 || job.Metadata.CreationTimestamp.After(in.Jobs.Items[latest].Metadata.CreationTimestamp)) {
+				latest = i
+			}
+		}
+		if latest < 0 {
+			return nil, fmt.Errorf("no terminal postgres-backup job found")
+		}
 		job := in.Jobs.Items[latest]
-		failed := false
+		value := 0.0
 		for _, c := range job.Status.Conditions {
 			if c.Type == "Failed" && c.Status == "True" {
-				failed = true
+				value = 1
 			}
 		}
-		key := "cluster.backup." + job.Metadata.Name
-		w.observe(ctx, now, key, "cluster", "critical", "Latest postgres-backup job: "+job.Metadata.Name, failed, 0, 86400)
-	} else if in.Errors["cluster.backup"] == "" {
-		w.unknown("cluster.backup", "cluster", "No terminal postgres-backup job found", now)
+		return sample(value, value > r.Threshold, fmt.Sprintf("Latest backup %s: failed=%t", job.Metadata.Name, value > 0)), nil
 	}
+	return nil, fmt.Errorf("unimplemented rule %s", r.ID)
 }
 
-func (s *server) alertsHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "GET only")
+func (w *watchdog) evaluate(ctx context.Context, now int64, p WatchdogPolicy, in watchdogInput) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !reflect.DeepEqual(w.policy, p) {
 		return
 	}
-	if s.watchdog == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "watchdog unavailable")
+	activeTimers := map[string]bool{}
+	for _, id := range watchdogRuleOrder {
+		r := p.Rules[id]
+		old := w.checks[id]
+		c := watchdogCheck{Key: id, RuleID: id, Domain: r.Category, Name: r.Name, Severity: r.Severity, Status: "healthy", LastStateChange: now, UpdatedAt: now}
+		if !p.Enabled || !r.Enabled {
+			c.Status = "disabled"
+			c.Message = "Disabled by policy"
+		} else {
+			samples, err := w.ruleSamples(now, p, r, in)
+			if err != nil {
+				c.Status = "unknown"
+				c.Message = err.Error()
+			} else {
+				worst := -1.0
+				for _, s := range samples {
+					if math.IsNaN(s.value) || math.IsInf(s.value, 0) {
+						c.Status = "unknown"
+						c.Message = "Invalid measured value"
+						continue
+					}
+					if s.value > worst {
+						worst = s.value
+						c.MeasuredValue = floatPtr(s.value)
+						c.Message = s.message
+					}
+					key := id
+					if s.entity != "" {
+						key += ":" + s.entity
+					}
+					if !s.bad {
+						continue
+					}
+					activeTimers[key] = true
+					since, exists := w.since[key]
+					if !exists {
+						since = now
+						w.since[key] = now
+					}
+					if c.Since == 0 || since < c.Since {
+						c.Since = since
+					}
+					if now-since >= int64(r.DurationSec) {
+						c.Status = "firing"
+						c.Message = s.message
+						w.emit(ctx, now, r, key, s.message)
+					} else {
+						c.Pending = true
+					}
+				}
+			}
+		}
+		if old.Status == c.Status && old.LastStateChange > 0 {
+			c.LastStateChange = old.LastStateChange
+		}
+		w.checks[id] = c
+	}
+	for key := range w.since {
+		if !activeTimers[key] {
+			delete(w.since, key)
+		}
+	}
+	for key, expiry := range w.cooldowns {
+		if expiry <= now {
+			delete(w.cooldowns, key)
+		}
+	}
+}
+func (w *watchdog) emit(ctx context.Context, now int64, r WatchdogRuleConfig, key, message string) {
+	if w.cooldowns[key] > now {
 		return
 	}
-	since := int64(0)
-	if raw := r.URL.Query().Get("since"); raw != "" {
-		var err error
-		since, err = strconv.ParseInt(raw, 10, 64)
-		if err != nil || since < 0 {
-			writeJSONError(w, http.StatusBadRequest, "invalid since")
+	expiry := now + int64(r.CooldownSec)
+	if r.CooldownSec > 0 && w.rdb != nil {
+		digest := sha256.Sum256([]byte(key))
+		redisKey := "pi-mix:watchdog:cooldown:" + hex.EncodeToString(digest[:])
+		claimed, err := w.rdb.SetNX(ctx, redisKey, expiry, time.Duration(r.CooldownSec)*time.Second).Result()
+		if err == nil && !claimed {
+			if saved, err := w.rdb.Get(ctx, redisKey).Int64(); err == nil && saved > now {
+				expiry = saved
+			}
+			w.cooldowns[key] = expiry
 			return
 		}
 	}
-	s.watchdog.mu.Lock()
-	alerts := []watchdogAlert{}
-	for _, alert := range s.watchdog.alerts {
-		if alert.Timestamp >= since {
-			alerts = append(alerts, alert)
-		}
+	if r.CooldownSec > 0 {
+		w.cooldowns[key] = expiry
 	}
-	checks := []watchdogCheck{}
-	for _, check := range s.watchdog.checks {
-		checks = append(checks, check)
-	}
-	cfg := s.watchdog.config
-	s.watchdog.mu.Unlock()
-	sort.Slice(checks, func(i, j int) bool { return checks[i].Key < checks[j].Key })
-	writeJSON(w, http.StatusOK, map[string]any{"alerts": alerts, "checks": checks, "config": cfg, "readOnly": !s.mutations})
+	w.appendAlert(now, r.ID, key, r.Category, r.Severity, r.Name, message)
 }
-
-func (s *server) alertsMuteHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "POST only")
-		return
+func (w *watchdog) appendAlert(now int64, ruleID, key, domain, severity, subject, message string) AlertEvent {
+	w.sequence++
+	event := AlertEvent{ID: fmt.Sprintf("%d-%s-%d", now, w.instance, w.sequence), RuleID: ruleID, Key: key, Domain: domain, Severity: severity, Subject: subject, Message: message, Timestamp: now}
+	w.alerts = append(w.alerts, event)
+	if len(w.alerts) > 100 {
+		w.alerts = append([]AlertEvent{}, w.alerts[len(w.alerts)-100:]...)
 	}
-	if !s.mutations {
-		writeJSONError(w, http.StatusForbidden, "read-only mode: LABOPS_MUTATIONS is not enabled")
-		return
-	}
-	if s.st == nil || s.watchdog == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "watchdog store unavailable")
-		return
-	}
-	var body struct {
-		Minutes *int `json:"minutes"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil || body.Minutes == nil || *body.Minutes < 0 || *body.Minutes > 43200 {
-		writeJSONError(w, http.StatusBadRequest, "minutes must be between 0 and 43200")
-		return
-	}
-	s.watchdogControlMu.Lock()
-	defer s.watchdogControlMu.Unlock()
-	raw, version, _, err := s.st.load(r.Context(), "watchdog")
-	if err != nil {
-		writeJSONError(w, 503, "watchdog config read failed")
-		return
-	}
-	doc := watchdogScopeDefaults()
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			writeJSONError(w, 503, "watchdog config invalid")
-			return
-		}
-	}
-	before := watchdogScope().normalizeDoc(doc)
-	next := map[string]any{}
-	for k, v := range before {
-		next[k] = v
-	}
-	until := int64(0)
-	if *body.Minutes > 0 {
-		until = time.Now().Unix() + int64(*body.Minutes)*60
-	}
-	next["muted_until"] = float64(until)
-	if err := validateWatchdogDoc(next); err != nil {
-		writeJSONError(w, 503, "watchdog config invalid")
-		return
-	}
-	payload, _ := json.Marshal(next)
-	// This endpoint has one fixed audit identity; callers cannot spoof it.
-	entries := diffDocs(before, next)
-	if len(entries) == 0 {
-		entries = []auditEntry{{Field: "muted_until", Before: mustRaw(before["muted_until"]), After: mustRaw(next["muted_until"])}}
-	}
-	if err := s.st.saveWithAudit(r.Context(), "watchdog", payload, version+1, "signal-bot", fmt.Sprintf("Signal alert mute: %d minutes", *body.Minutes), entries); err != nil {
-		writeJSONError(w, 503, "watchdog config save failed")
-		return
-	}
-	s.watchdog.setConfig(next)
-	writeJSON(w, http.StatusOK, map[string]any{"muted_until": until, "applied": true})
+	return event
 }

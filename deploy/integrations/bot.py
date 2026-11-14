@@ -2295,15 +2295,16 @@ def format_watchdog_status(snapshot: dict) -> str:
         if muted_until > time.time() else "unmuted"
     )
     checks = snapshot.get("checks", [])
-    lines = [f"Watchdog {'enabled' if config.get('enabled') else 'disabled'}; {mute}."]
+    minimum = str(config.get("notify_min_severity", "warning")).upper()
+    lines = [f"Watchdog {'enabled' if config.get('enabled') else 'disabled'}; {mute}.", f"Signal minimum severity: [{minimum}] (lower severities are UI only)."]
     counts = {status: sum(c.get("status") == status for c in checks) for status in ("healthy", "pending", "firing", "unknown", "disabled")}
     lines.append("Checks: " + ", ".join(f"{count} {status}" for status, count in counts.items()))
-    active = {c.get("key") for c in checks if c.get("status") == "firing"}
+    active = {c.get("rule_id") or c.get("key") for c in checks if c.get("status") == "firing"}
     for check in checks:
-        if check.get("status") in ("firing", "pending", "unknown"):
-            lines.append(f"{check.get('status')}: {check.get('key')} — {check.get('message', '')}")
+        severity = str(check.get("severity", "warning")).upper()
+        lines.append(f"[{severity}] {check.get('name') or check.get('rule_id') or check.get('key')}: {check.get('status')} — {check.get('message', '')}")
     for alert in snapshot.get("alerts", [])[-10:]:
-        if alert.get("key") in active:
+        if (alert.get("rule_id") or alert.get("key")) in active:
             lines.append(f"Alert [{alert.get('severity')}]: {alert.get('message', '')}")
     return "\n".join(lines[:30])
 
@@ -2312,7 +2313,7 @@ class AlertPoller:
     """Deliver a bounded alert feed using a persistent timestamp/ID cursor.
 
     IDs at the boundary second prevent both duplicates and lost same-second
-    events. A legacy integer cursor is accepted; a missing cursor starts now.
+    events. A legacy integer cursor is accepted; a missing cursor starts one minute ago.
     The process-local recipient set avoids resending successful targets during
     a partial delivery retry. Crash recovery is intentionally at-least-once.
     """
@@ -2346,7 +2347,7 @@ class AlertPoller:
         except (RedisError, OSError, TypeError, ValueError, KeyError):
             LOG.warning("Alert cursor unavailable; starting from current time")
         if self.cursor is None or self.cursor < 0:
-            self.cursor = int(time.time())
+            self.cursor = max(0, int(time.time()) - 60)
             self.skip_boundary = True
             try:
                 self.bot.redis.execute("SET", ALERT_CURSOR_KEY, str(self.cursor))
@@ -2363,6 +2364,10 @@ class AlertPoller:
         cfg = self.bot.runtime.config
         cfg["account"] = self.bot.runtime.signal_account
         suppressed = not config["enabled"] or int(config.get("muted_until", 0)) > int(time.time())
+        ranks = {"info": 1, "warning": 2, "critical": 3}
+        minimum = ranks.get(config.get("notify_min_severity", "warning"))
+        if minimum is None:
+            raise ValueError("invalid Watchdog minimum severity")
         recipients = [] if suppressed else resolve_alert_recipients(str(config.get("recipients", "self")), cfg)
         alerts = snapshot.get("alerts", [])
         if not isinstance(alerts, list):
@@ -2372,7 +2377,7 @@ class AlertPoller:
             stamp, identity = int(alert["timestamp"]), str(alert["id"])
             if stamp < self.cursor or (stamp == self.cursor and (self.skip_boundary or identity in self.boundary_ids)):
                 continue
-            if not suppressed:
+            if not suppressed and ranks.get(alert.get("severity"), 0) >= minimum:
                 if not recipients:
                     return  # retain pending alerts until an account is available
                 sent = self.delivered.setdefault(identity, set())
@@ -2388,6 +2393,19 @@ class AlertPoller:
             self.boundary_ids.add(identity)
             self.delivered.pop(identity, None)
             self._save()
+        # The server includes a watermark for UI-only events omitted from the
+        # delivery feed, preventing old info alerts from replaying when the
+        # operator later lowers the severity filter. Never advance on a send
+        # failure: those paths raise before reaching this point.
+        watermark = snapshot.get("cursor")
+        if isinstance(watermark, dict):
+            stamp = int(watermark.get("timestamp", 0))
+            identities = {str(v) for v in watermark.get("ids", [])}
+            if stamp > self.cursor:
+                self.cursor, self.boundary_ids = stamp, identities
+                self.skip_boundary = False
+            elif stamp == self.cursor:
+                self.boundary_ids.update(identities)
         self._save()  # retry persistence even if there are no new alerts
 
     def run_forever(self) -> None:

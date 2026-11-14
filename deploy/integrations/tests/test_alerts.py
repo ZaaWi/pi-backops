@@ -54,12 +54,47 @@ def snapshot(events, enabled=True, muted_until=0, recipients="self"):
 class AlertPollerTests(unittest.TestCase):
     def test_initial_boot_skips_history_and_uses_only_get_set(self):
         configured = configured_bot()
-        with mock.patch.object(bot.time, "time", return_value=100), mock.patch.object(bot, "labops_request", return_value=snapshot([alert(stamp=90), alert(stamp=100)])), mock.patch.object(configured, "_send_reply") as send:
+        with mock.patch.object(bot.time, "time", return_value=100), mock.patch.object(bot, "labops_request", return_value=snapshot([alert(stamp=39)])), mock.patch.object(configured, "_send_reply") as send:
             configured.alert_poller.poll_once()
         send.assert_not_called()
-        self.assertEqual(configured.alert_poller.cursor, 100)
-        self.assertIn(("SET", bot.ALERT_CURSOR_KEY, "100"), configured.redis.calls)
+        self.assertEqual(configured.alert_poller.cursor, 40)
+        self.assertIn(("SET", bot.ALERT_CURSOR_KEY, "40"), configured.redis.calls)
         self.assertTrue(all(call[0] in ("GET", "SET") and call[1].startswith("integrations:") for call in configured.redis.calls))
+
+    def test_first_boot_includes_last_minute(self):
+        configured = configured_bot()
+        with mock.patch.object(bot.time, "time", return_value=100), mock.patch.object(bot, "labops_request", return_value=snapshot([alert(stamp=90)])), mock.patch.object(configured, "_send_reply") as send:
+            configured.alert_poller.poll_once()
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(configured.alert_poller.cursor, 90)
+
+    def test_info_is_ui_only_and_filtered_cursor_survives_restart(self):
+        configured = configured_bot()
+        configured.redis.values[bot.ALERT_CURSOR_KEY] = "100"
+        payload = snapshot([])
+        payload["config"]["notify_min_severity"] = "warning"
+        payload["cursor"] = {"timestamp": 101, "ids": ["info"]}
+        with mock.patch.object(bot, "labops_request", return_value=payload), mock.patch.object(configured, "_send_reply") as send:
+            configured.alert_poller.poll_once()
+        send.assert_not_called()
+        restarted = bot.AlertPoller(configured)
+        info = alert("info")
+        info["severity"] = "info"
+        payload = snapshot([info])
+        payload["config"]["notify_min_severity"] = "info"
+        with mock.patch.object(bot, "labops_request", return_value=payload), mock.patch.object(configured, "_send_reply") as send:
+            restarted.poll_once()
+        send.assert_not_called()
+
+    def test_client_enforces_severity_when_old_server_does_not_filter(self):
+        configured = configured_bot()
+        configured.redis.values[bot.ALERT_CURSOR_KEY] = "100"
+        info = alert()
+        info["severity"] = "info"
+        with mock.patch.object(bot, "labops_request", return_value=snapshot([info])), mock.patch.object(configured, "_send_reply") as send:
+            configured.alert_poller.poll_once()
+        send.assert_not_called()
+        self.assertEqual(configured.alert_poller.cursor, 101)
 
     def test_delivery_persists_boundary_ids_and_survives_restart(self):
         configured = configured_bot()
@@ -160,6 +195,8 @@ class RecipientAndCommandTests(unittest.TestCase):
         with mock.patch.object(bot, "labops_request", return_value=snapshot([alert()])) as request:
             _, reply = configured._command_reply("source", "/alerts", config)
             self.assertIn("1 firing", reply)
+            self.assertIn("[WARNING]", reply)
+            self.assertIn("Signal minimum severity", reply)
             self.assertIn("Disconnected", reply)
             for text, minutes in (("/mute", 60), ("/mute 30", 30), ("/mute off", 0)):
                 configured._command_reply("source", text, config)

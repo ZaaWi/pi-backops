@@ -8,6 +8,8 @@ import type {
   SignalSendersResponse,
   ProviderStatus,
   WatchdogSnapshot,
+  WatchdogState,
+  WatchdogPolicy,
 } from './types';
 
 export class ApiError extends Error {
@@ -56,6 +58,9 @@ async function mutateJSON<T>(method: 'POST' | 'PUT' | 'DELETE', url: string, bod
 }
 
 export const api = {
+  watchdog: () => getJSON<WatchdogState>('/api/watchdog'),
+  saveWatchdog: (policy: WatchdogPolicy, reason: string, version: number) => putJSON<ControlResult>('/api/watchdog', { policy, reason, version }),
+  testAlert: (reason: string) => mutateJSON<{ message: string }>('POST', '/api/alerts/test', { reason }),
   alerts: () => getJSON<WatchdogSnapshot>('/api/alerts'),
   overview: () => getJSON<Overview>('/api/overview'),
   control: () => getJSON<ControlCatalog>('/api/control'),

@@ -28,6 +28,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+var errScopeMissing = errors.New("configuration scope not found")
+
 const (
 	sourceRedis    = "redis"
 	sourcePostgres = "postgres"
@@ -140,7 +142,10 @@ func (s *store) load(ctx context.Context, scope string) ([]byte, int64, string, 
 		return payload, version, sourcePostgres, nil
 	}
 	log.Printf("store[postgres %s]: %v", scope, err)
-
+	// Never overwrite a saved alarm policy with defaults after a failed read.
+	if scope == "watchdog" && !errors.Is(err, errScopeMissing) {
+		return nil, 0, sourceDefault, err
+	}
 	s.setSource(sourceDefault)
 	return nil, 0, sourceDefault, nil
 }
@@ -148,7 +153,7 @@ func (s *store) load(ctx context.Context, scope string) ([]byte, int64, string, 
 func (s *store) loadRedis(ctx context.Context, scope string) ([]byte, int64, error) {
 	raw, err := s.rdb.Get(ctx, s.redisKey(scope)).Result()
 	if errors.Is(err, redis.Nil) {
-		return nil, 0, errors.New("no key in redis yet")
+		return nil, 0, errScopeMissing
 	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("redis get: %w", err)
@@ -176,8 +181,8 @@ func (s *store) loadPostgres(ctx context.Context, scope string) ([]byte, int64, 
 		`SELECT payload::text, version FROM gateway_config WHERE scope = $1`,
 		scope).Scan(&payload, &version)
 	if err != nil {
-		if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
-			return nil, 0, errors.New("no row/table for scope yet")
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, 0, errScopeMissing
 		}
 		return nil, 0, fmt.Errorf("pg select: %w", err)
 	}

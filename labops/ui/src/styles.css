@@ -277,3 +277,26 @@ code { padding: 3px 6px; border-radius: 5px; background: #f2f4f7; color: #475467
   .sender-row { align-items: flex-start; flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }
+
+/* Watchdog policy */
+.wd-page { display: grid; gap: 22px; }
+.wd-nav-badge { margin-left: auto; min-width: 22px; padding: 1px 7px; border-radius: 99px; background: var(--bad); color: #fff; text-align: center; font-size: 11px; font-weight: 750; }
+.wd-quick-actions, .wd-save-buttons { display: flex; gap: 9px; flex-wrap: wrap; align-items: center; }
+.wd-quick-actions { margin-top: 20px; }
+.wd-quick-actions > span { margin-right: auto; color: var(--muted); }
+.wd-rule-group { padding: 12px 22px 20px; border-bottom: 1px solid var(--line); }
+.wd-table-wrap { overflow-x: auto; }
+.wd-rules { width: 100%; min-width: 1000px; border-collapse: collapse; text-align: left; }
+.wd-rules th { color: var(--muted); font-size: 11px; padding: 10px 8px; }
+.wd-rules td { padding: 14px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+.wd-rules td:first-child { min-width: 240px; max-width: 300px; }
+.wd-rules td:last-child { min-width: 220px; }
+.wd-rules input[type=number], .wd-rules select { border: 1px solid var(--line-strong); border-radius: 7px; padding: 7px; background: var(--surface); color: var(--ink); }
+.wd-number { width: 90px; }
+.wd-measurement { margin-top: 8px; font-size: 18px; font-weight: 700; }
+.wd-save-bar { position: sticky; bottom: 12px; display: grid; grid-template-columns: minmax(240px, 1fr) auto; align-items: center; gap: 12px 22px; padding: 18px 22px; box-shadow: var(--shadow); z-index: 2; }
+.wd-save-bar > p { grid-column: 1 / -1; margin: 0; }
+.wd-alert { display: flex; flex-wrap: wrap; gap: 8px 12px; padding: 15px 0; border-bottom: 1px solid var(--line); }
+.wd-alert time { margin-left: auto; color: var(--muted); font-size: 12px; }
+.wd-alert p, .wd-alert small { flex-basis: 100%; margin: 0; }
+@media (max-width: 760px) { .wd-save-bar { position: static; grid-template-columns: 1fr; } .wd-rule-group { padding: 10px 12px; } }

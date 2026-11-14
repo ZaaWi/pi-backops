@@ -32,7 +32,7 @@ const (
 	cacheTTL            = 5 * time.Second
 	// uiVersion is reported as X-LabOps-Build on every response so a browser
 	// can never silently pin an old UI shell (no-cache forces revalidation).
-	uiVersion = "2026-09-20-signal3"
+	uiVersion = "2026-11-14-watchdog2"
 )
 
 //go:embed ui/dist/index.html ui/dist/assets/*
@@ -437,6 +437,9 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/healthz", s.healthz)
 	mux.HandleFunc("/readyz", s.healthz)
 	mux.HandleFunc("/api/overview", s.overview)
+	mux.HandleFunc("/api/watchdog", s.watchdogHandler)
+	mux.HandleFunc("/api/watchdog/policy", s.watchdogHandler)
+	mux.HandleFunc("/api/alerts/test", s.alertsTestHandler)
 	mux.HandleFunc("/api/alerts", s.alertsHandler)
 	mux.HandleFunc("/api/alerts/mute", s.alertsMuteHandler)
 	mux.HandleFunc("/api/control", s.controlCatalogHandler)

@@ -1,17 +1,18 @@
 import { computed, signal } from '@preact/signals';
 import { api } from './api';
-import type { WatchdogSnapshot, AuditRow, ControlCatalog, ControlResult, Overview, ScopeState, ScopeView } from './types';
+import type { WatchdogState, WatchdogSnapshot, AuditRow, ControlCatalog, ControlResult, Overview, ScopeState, ScopeView } from './types';
 
 // Global keyed state — one signal per domain section. UI components subscribe
 // declaratively; nothing is mutated by direct DOM access.
 
+export const watchdogState = signal<WatchdogState | null>(null);
 export const alerts = signal<WatchdogSnapshot | null>(null);
 export const alertsError = signal<string | null>(null);
 let alertsLoading = false;
 export async function refreshAlerts(): Promise<void> {
   if (alertsLoading) return;
   alertsLoading = true;
-  try { alerts.value = await api.alerts(); alertsError.value = null; }
+  try { const data = await api.watchdog(); watchdogState.value = data; alerts.value = data; alertsError.value = null; }
   catch (error) { alertsError.value = error instanceof Error ? error.message : String(error); }
   finally { alertsLoading = false; }
 }

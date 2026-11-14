@@ -266,7 +266,7 @@ function WatchdogPanel() {
   const [result, setResult] = useState('');
   const muted = !!data && data.config.muted_until > Date.now() / 1000;
   const activeKeys = new Set(data?.checks.filter(c => c.status === 'firing').map(c => c.key));
-  const activeAlerts = (data?.alerts ?? []).filter(a => activeKeys.has(a.key)).slice(-20).reverse();
+  const activeAlerts = (data?.alerts ?? []).filter(a => activeKeys.has(a.rule_id || a.key)).slice(-20).reverse();
   const changeMute = async () => {
     setBusy(true); setResult('');
     try {
@@ -277,7 +277,7 @@ function WatchdogPanel() {
     finally { setBusy(false); }
   };
   return <section className="panel" id="watchdog">
-    <div className="panel-header"><div><h2 className="panel-title">Watchdog</h2><p className="panel-caption">Router, sensor ingestion, and cluster health · checks every 30 seconds</p></div><a href={href('control', 'watchdog')}>Configure Watchdog</a></div>
+    <div className="panel-header"><div><h2 className="panel-title">Watchdog</h2><p className="panel-caption">Router, sensor ingestion, and cluster health · checks every 30 seconds</p></div><a href={href('watchdog')}>Configure Watchdog</a></div>
     <div className="panel-body">
       {error && <p className="control-error">Watchdog update failed: {error}</p>}
       {!data ? <EmptyState text="Loading Watchdog checks…" /> : <>
