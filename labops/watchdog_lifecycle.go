@@ -42,7 +42,7 @@ func (w *watchdog) restoreState(raw []byte, version int64) error {
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return err
 	}
-	if d.SchemaVersion != 1 || len(d.States) > 128 || len(d.Alerts) > 100 {
+	if d.SchemaVersion != 1 || len(d.States) > maxWatchdogStates || len(d.Alerts) > 100 {
 		return fmt.Errorf("invalid alarm state snapshot")
 	}
 	for key, s := range d.States {
@@ -171,6 +171,8 @@ func (w *watchdog) evaluate(ctx context.Context, now int64, p WatchdogPolicy, in
 		w.mu.Unlock()
 		return
 	}
+	w.lastInput = in
+	w.lastSample = now
 	transition := false
 	for _, id := range watchdogRuleOrder {
 		r := p.Rules[id]
@@ -318,7 +320,7 @@ func (w *watchdog) evaluate(ctx context.Context, now int64, p WatchdogPolicy, in
 						reading.Status = "firing"
 						reading.Severity = best
 						reading.DurationSec = max(int64(0), now-st.Started)
-						if previous == "" || severityRank(best) > severityRank(previous) || now-st.LastEmit >= int64(r.CooldownSec) {
+						if previous == "" || severityRank(best) > severityRank(previous) || (r.ID != "known_device_presence" && now-st.LastEmit >= int64(r.CooldownSec)) {
 							d := reading.alarmDiagnostic
 							w.event(ctx, now, r, key, best, r.Name+" · "+s.Entity+": "+s.Display, d, st.Started)
 							st.LastEmit = now
@@ -378,6 +380,28 @@ func (w *watchdog) evaluate(ctx context.Context, now int64, p WatchdogPolicy, in
 			c.LastStateChange = old.LastStateChange
 		}
 		w.checks[id] = c
+	}
+	for key, st := range w.states {
+		if (strings.HasPrefix(key, "unknown_device_joined:") || strings.HasPrefix(key, "known_device_presence:")) && st.Severity == "" && st.GapSince == 0 && now-st.Changed > 86400 {
+			delete(w.states, key)
+			delete(w.history, key)
+		}
+	}
+	if len(w.states) > maxWatchdogStates {
+		idle := []string{}
+		for key, st := range w.states {
+			if (strings.HasPrefix(key, "unknown_device_joined:") || strings.HasPrefix(key, "known_device_presence:")) && st.Severity == "" && st.GapSince == 0 {
+				idle = append(idle, key)
+			}
+		}
+		sort.Slice(idle, func(i, j int) bool { return w.states[idle[i]].Changed < w.states[idle[j]].Changed })
+		for _, key := range idle {
+			if len(w.states) <= maxWatchdogStates {
+				break
+			}
+			delete(w.states, key)
+			delete(w.history, key)
+		}
 	}
 	if transition {
 		w.stateVersion++

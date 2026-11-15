@@ -17,6 +17,8 @@ import (
 var watchdogNodes = []string{"the-bear", "vaio-server"}
 
 type nodeMetric struct {
+	CPUPercent, Load1                                               *float64
+	CPUError, LoadError                                             string
 	DiskSize, DiskFree, DiskAvailable, MemoryTotal, MemoryAvailable *float64
 	DiskGrowth                                                      *float64
 	DiskError, MemoryError                                          string
@@ -188,7 +190,7 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 	if r.Category == "cluster" {
 		entity = "cluster"
 	}
-	if message := in.Errors[r.ID]; message != "" {
+	if message := in.Errors[r.ID]; message != "" && r.ID != "unknown_device_joined" && r.ID != "known_device_presence" {
 		if r.ID == "node_ready" {
 			out := []metricSample{}
 			for _, node := range watchdogNodes {
@@ -207,6 +209,8 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 		return v, nil
 	}
 	switch r.ID {
+	case "unknown_device_joined", "known_device_presence":
+		return w.deviceSamples(now, p, r, in)
 	case "cudy_cellular_wan", "cudy_wired_wan":
 		name := "cellular"
 		if r.ID == "cudy_wired_wan" {

@@ -32,7 +32,7 @@ const (
 	cacheTTL            = 5 * time.Second
 	// uiVersion is reported as X-LabOps-Build on every response so a browser
 	// can never silently pin an old UI shell (no-cache forces revalidation).
-	uiVersion = "2026-11-15-watchdog4"
+	uiVersion = "2026-11-15-watchdog5"
 )
 
 //go:embed ui/dist/index.html ui/dist/assets/*
@@ -288,6 +288,7 @@ func initControl(api kubeReader) (*server, error) {
 		server.mutations = envBool("LABOPS_MUTATIONS")
 	}
 	server.watchdog = newWatchdog(api, runtime.rdb, env("IOT_API_URL", "http://api-server.iot.svc.cluster.local:8080"))
+	server.watchdog.initializing = true
 	return server, nil
 }
 
@@ -437,6 +438,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/healthz", s.healthz)
 	mux.HandleFunc("/readyz", s.healthz)
 	mux.HandleFunc("/api/overview", s.overview)
+	mux.HandleFunc("/api/status/summary", s.statusSummaryHandler)
 	mux.HandleFunc("/api/watchdog", s.watchdogHandler)
 	mux.HandleFunc("/api/watchdog/policy", s.watchdogHandler)
 	mux.HandleFunc("/api/alerts/test", s.alertsTestHandler)

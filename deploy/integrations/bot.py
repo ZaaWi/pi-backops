@@ -2279,6 +2279,88 @@ def labops_request(settings: Settings, path: str, payload: dict | None = None) -
     return decoded
 
 
+def status_value(value: object, unit: str = "", digits: int = 1) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not float("-inf") < value < float("inf"):
+        return "unavailable"
+    return f"{value:.{digits}f}{unit}"
+
+
+def status_section(snapshot: dict, key: str) -> dict:
+    section = snapshot.get(key, {})
+    return section if isinstance(section, dict) else {}
+
+
+def format_sensor_status(snapshot: dict) -> str:
+    sensors = status_section(snapshot, "sensors")
+    ages = sensors.get("age_sec") or {}
+    lines = ["Room sensors", f"Temperature: {status_value(sensors.get('temp_c'), ' °C')} · Humidity: {status_value(sensors.get('humidity_pct'), '%')}", f"Light: {status_value(sensors.get('light_raw'), ' raw', 0)} ({sensors.get('light_classification', 'unavailable')})"]
+    labels = (("sensor_temp_c", "DHT11 temperature"), ("sensor_humidity_pct", "DHT11 humidity"), ("sensor_analog", "LDR"))
+    lines.append("Freshness: " + "; ".join(f"{label} {status_value(ages.get(key), 's', 0)}" for key, label in labels))
+    return "\n".join(lines)
+
+
+def format_node_status(snapshot: dict) -> str:
+    lines = ["Nodes"]
+    nodes = snapshot.get("nodes") or []
+    if not isinstance(nodes, list) or not nodes:
+        return "Nodes: unavailable"
+    for node in nodes:
+        lines.append(f"{node.get('name', 'Node')}: CPU {status_value(node.get('cpu_pct'), '%')} · load1 {status_value(node.get('load1'), digits=2)}")
+        resources = []
+        for key, label in (("ram", "RAM"), ("disk", "Disk /")):
+            values = node.get(key) or {}
+            resources.append(f"{label} {status_value(values.get('used_gib'))}/{status_value(values.get('total_gib'))} GiB ({status_value(values.get('used_pct'), '%')})")
+        lines.append(" · ".join(resources))
+    return "\n".join(lines)
+
+
+def format_device_status(snapshot: dict) -> str:
+    cudy = status_section(snapshot, "cudy")
+    if cudy.get("clients_error"):
+        return "Connected devices: unavailable (client telemetry missing)."
+    clients = cudy.get("clients")
+    if not isinstance(clients, list):
+        return "Connected devices: unavailable."
+    lines = [f"Connected devices ({len(clients)})"]
+    for device in clients[:30]:
+        badge = "TRUSTED" if device.get("trusted") else "UNKNOWN"
+        name = " ".join(str(device.get("friendly_name") or device.get("hostname") or device.get("mac", "Device")).split())
+        lines.append(f"[{badge}] {name}")
+        lines.append(f"IP {device.get('ip') or 'unavailable'} · MAC {device.get('mac') or 'unavailable'} · {status_value(device.get('mbps'), ' Mbps', 2)}")
+    if len(clients) > 30:
+        lines.append(f"Showing 30 of {len(clients)} clients; see LabOps for the full list.")
+    return "\n".join(lines)
+
+
+def format_lab_status(snapshot: dict) -> str:
+    cudy = status_section(snapshot, "cudy")
+    connected = cudy.get("connected")
+    link = "connected" if connected is True else "disconnected" if connected is False else "unavailable"
+    ca = cudy.get("ca_active")
+    aggregation = "active" if ca is True else "inactive" if ca is False else "unavailable"
+    quota = cudy.get("quota") or {}
+    signal = cudy.get("signal") or {}
+    lines = [f"Cudy LTE: {link} · band {status_value(cudy.get('band'), digits=0)} · CA {aggregation}", f"RSRP {status_value(signal.get('rsrp'), ' dBm')} · SINR {status_value(signal.get('sinr'), ' dB')}", f"Quota: {status_value(quota.get('used_gib'), digits=2)}/{status_value(quota.get('cap_gib'))} GiB ({status_value(quota.get('used_pct'), '%')})", "", format_sensor_status(snapshot), "", format_node_status(snapshot), ""]
+    clients = cudy.get("clients")
+    if cudy.get("clients_error") or not isinstance(clients, list):
+        lines.append("Devices: unavailable")
+    else:
+        trusted = sum(bool(client.get("trusted")) for client in clients)
+        lines.append(f"Devices: {len(clients)} connected ({trusted} trusted, {len(clients) - trusted} unknown)")
+    watchdog = status_section(snapshot, "watchdog")
+    counts = watchdog.get("counts")
+    if not isinstance(counts, dict):
+        lines.append("Watchdog: unavailable")
+    else:
+        lines.append("Watchdog: " + ", ".join(f"{counts.get(tier, 0)} {tier}" for tier in ("critical", "major", "minor", "info", "unavailable")))
+        active = watchdog.get("active_alarms") or []
+        for alarm in active[:5]:
+            lines.append(f"[{str(alarm.get('severity', '')).upper()}] {alarm.get('summary', '')} · {int(alarm.get('duration_sec', 0))}s")
+        if len(active) > 5:
+            lines.append(f"{len(active) - 5} more active alarms; see /alerts.")
+    return "\n".join(lines)
+
+
 def watchdog_delivery_tiers(config: dict) -> dict[str, bool]:
     tiers = config.get("notify_severities")
     if tiers is not None:
@@ -2575,7 +2657,10 @@ class Bot:
             return (
                 command,
                 "Available commands:\n"
-                "/status — show the active backend and conversation mode\n"
+                "/status (/lab) — LTE, quota, sensors, nodes, devices and alarms\n"
+                "/sensors (/env) — room readings and freshness\n"
+                "/nodes — CPU, RAM and root disk usage\n"
+                "/devices (/clients) — connected trusted/unknown devices\n"
                 "/reset — forget your saved conversation and agent session\n"
                 "/cudy — live LTE, WAN, clients and quota\n"
                 "/alerts — Watchdog health and mute status\n"
@@ -2583,20 +2668,18 @@ class Bot:
                 "/help — show this message"
                 + agent_help,
             )
-        if command == "/status":
-            route = (
-                f" via {config['gateway-model']}"
-                if config["backend"] == "gateway" and config.get("gateway-model")
-                else ""
-            )
-            agent_status = "enabled" if config["agent-enabled"] else "disabled"
-            return (
-                command,
-                f"Signal bot is online. Backend: {config['backend']}{route}. "
-                f"Conversation mode: {config['mode']}. "
-                f"Agent mode: {agent_status}. "
-                f"Queue: {self._message_queue.qsize()}/{self.settings.message_queue_size}.",
-            )
+        if command in {"/status", "/lab", "/sensors", "/env", "/nodes", "/devices", "/clients"}:
+            try:
+                snapshot = labops_request(self.settings, "/api/status/summary")
+                formatter = format_lab_status if command in {"/status", "/lab"} else format_sensor_status if command in {"/sensors", "/env"} else format_node_status if command == "/nodes" else format_device_status
+                reply = formatter(snapshot)
+            except (urllib.error.URLError, OSError, ValueError, TypeError):
+                reply = "LabOps status is currently unavailable."
+            if command in {"/status", "/lab"}:
+                route = f" via {config['gateway-model']}" if config["backend"] == "gateway" and config.get("gateway-model") else ""
+                agent_status = "enabled" if config["agent-enabled"] else "disabled"
+                reply += f"\nBot: {config['backend']}{route}; mode {config['mode']}. Agent mode: {agent_status}."
+            return (command, reply)
         if command == "/cudy":
             return (command, self.knowledge.cudy_summary())
         if command == "/alerts":

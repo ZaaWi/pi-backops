@@ -2,12 +2,12 @@ import { useEffect, useState } from 'preact/hooks';
 import { api } from './api';
 import { alertsError, refreshAlerts, refreshAudit, watchdogState } from './store';
 import { EmptyState } from './Shared';
-import type { AlarmSeverity, RuleCondition, Severity, WatchdogPolicy, WatchdogRuleConfig, WatchdogCheck } from './types';
+import type { AlarmSeverity, RuleCondition, Severity, WatchdogPolicy, WatchdogRuleConfig, WatchdogCheck, KnownDevice, DeviceClient } from './types';
 
 const tiers: Severity[] = ['info', 'minor', 'major', 'critical', 'cleared'];
 const alarmTiers: AlarmSeverity[] = ['info', 'minor', 'major', 'critical'];
 const groups = [{ id: 'cudy', label: 'Cudy Router' }, { id: 'sensors', label: 'Environmental Sensors' }, { id: 'pipeline', label: 'Data Pipeline' }, { id: 'cluster', label: 'Nodes & Cluster' }];
-const clone = (p: WatchdogPolicy): WatchdogPolicy => ({ ...p, notify_severities: { ...p.notify_severities }, rules: Object.fromEntries(Object.entries(p.rules).map(([id, r]) => [id, { ...r, conditions: r.conditions.map(c => ({ ...c })) }])) });
+const clone = (p: WatchdogPolicy): WatchdogPolicy => ({ ...p, known_devices: Object.fromEntries(Object.entries(p.known_devices).map(([mac, device]) => [mac, { ...device }])), notify_severities: { ...p.notify_severities }, rules: Object.fromEntries(Object.entries(p.rules).map(([id, r]) => [id, { ...r, conditions: r.conditions.map(c => ({ ...c })) }])) });
 const duration = (seconds: number) => seconds >= 3600 ? `${(seconds / 3600).toFixed(1)}h` : seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
 const title = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 function Badge({ state }: { state: string }) { return <span className={`wd-badge wd-${state.toLowerCase()}`}>{title(state)}</span>; }
@@ -47,6 +47,27 @@ function RuleCard({ rule, check, disabled, update }: { rule: WatchdogRuleConfig;
       <div className="wd-diagnostics"><div><strong>Probable cause</strong><p>{check?.probable_cause || 'No current diagnostic evidence.'}</p></div><div><strong>Trend</strong><p>{check?.trend || 'Waiting for samples.'}</p></div><label className="setting-field"><span>Suggested action</span><textarea rows={2} value={rule.suggested_action} disabled={disabled} onInput={e => patch('suggested_action', e.currentTarget.value)} /></label></div>
     </div>
   </details>;
+}
+function TrustedDevices({ devices, clients, error, disabled, update }: { devices: Record<string, KnownDevice>; clients: DeviceClient[]; error: string; disabled: boolean; update: (devices: Record<string, KnownDevice>) => void }) {
+  const [mac, setMAC] = useState('');
+  const [name, setName] = useState('');
+  const [validation, setValidation] = useState('');
+  const patch = (key: string, change: Partial<KnownDevice>) => update({ ...devices, [key]: { ...devices[key], ...change } });
+  const trust = (client: DeviceClient) => update({ ...devices, [client.mac]: { mac: client.mac, name: client.friendly_name || client.hostname || client.mac, watch_presence: false, added_at: Math.floor(Date.now() / 1000) } });
+  const add = () => {
+    const normalized = mac.trim().replace(/-/g, ':').toUpperCase();
+    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(normalized)) { setValidation('Enter a MAC address such as AA:BB:CC:DD:EE:FF.'); return; }
+    if (!name.trim()) { setValidation('Enter a friendly device name.'); return; }
+    const existing = devices[normalized];
+    update({ ...devices, [normalized]: { mac: normalized, name: name.trim(), watch_presence: existing?.watch_presence ?? false, added_at: existing?.added_at ?? Math.floor(Date.now() / 1000) } });
+    setMAC(''); setName(''); setValidation('');
+  };
+  return <section className="panel"><div className="panel-header"><div><h2 className="panel-title">Trusted network devices</h2><p className="panel-caption">Trust recognizes a MAC for alerts. Registry changes and presence watches apply after saving with an audit reason.</p></div><small>{Object.keys(devices).length} saved / draft</small></div><div className="panel-body">
+    <h3>Currently connected</h3>
+    {error ? <p className="control-error" role="status">Client snapshot unavailable: {error}</p> : clients.length ? <div className="wd-device-list">{clients.map(client => { const known = devices[client.mac]; return <article className="wd-device" key={client.mac}><div><strong>{known?.name || client.hostname || client.mac}</strong><small>{client.ip || 'IP unavailable'} · {client.mac}</small><small>{client.mbps == null ? 'Throughput unavailable' : `${client.mbps.toFixed(2)} Mbps`}</small></div><div className="wd-device-actions">{known ? <><Badge state="trusted" /><label><input type="checkbox" checked={known.watch_presence} disabled={disabled} onChange={e => patch(client.mac, { watch_presence: e.currentTarget.checked })} />Watch join/leave</label></> : <><Badge state="unknown" /><button className="btn" disabled={disabled || Object.keys(devices).length >= 256} onClick={() => trust(client)}>Trust</button></>}</div></article>; })}</div> : <EmptyState text="No connected clients in the latest snapshot." />}
+    <h3>Saved trusted devices</h3><div className="wd-device-list">{Object.entries(devices).sort(([a], [b]) => a.localeCompare(b)).map(([key, device]) => <div className="wd-device wd-saved-device" key={key}><label className="setting-field"><span>{key}</span><input aria-label={`Friendly name for ${key}`} value={device.name} maxLength={120} disabled={disabled} onInput={e => patch(key, { name: e.currentTarget.value })} /></label><label className="wd-condition-enable"><input type="checkbox" checked={device.watch_presence} disabled={disabled} onChange={e => patch(key, { watch_presence: e.currentTarget.checked })} />Watch presence</label><button className="btn" disabled={disabled} onClick={() => { const next = { ...devices }; delete next[key]; update(next); }}>Remove</button></div>)}</div>
+    <div className="wd-device-add"><label className="setting-field"><span>MAC address</span><input value={mac} disabled={disabled} placeholder="AA:BB:CC:DD:EE:FF" onInput={e => setMAC(e.currentTarget.value)} /></label><label className="setting-field"><span>Friendly name</span><input value={name} maxLength={120} disabled={disabled} onInput={e => setName(e.currentTarget.value)} /></label><button className="btn" disabled={disabled || Object.keys(devices).length >= 256} onClick={add}>Add trusted device</button></div>{validation && <p className="control-error" role="alert">{validation}</p>}
+  </div></section>;
 }
 export function WatchdogPage() {
   const data = watchdogState.value;
@@ -89,6 +110,7 @@ export function WatchdogPage() {
       {isDirty && <a href="#watchdog-save">Unsaved changes · review and save below</a>}
       {feedback && <p role="status" className={feedback.ok ? 'control-ok' : 'control-error'}>{feedback.message}</p>}
     </div></section>
+    <TrustedDevices devices={draft.known_devices} clients={data.clients ?? []} error={data.clients_error} disabled={disabled} update={known_devices => patch({ known_devices })} />
     {groups.map(group => <section className="wd-category" key={group.id}><div className="wd-category-heading"><h2>{group.label}</h2><small>{Object.values(draft.rules).filter(r => r.category === group.id).length} rules</small></div>{Object.values(draft.rules).filter(r => r.category === group.id).map(rule => <RuleCard key={rule.id} rule={rule} check={checks.get(rule.id)} disabled={disabled} update={r => patch({ rules: { ...draft.rules, [r.id]: r } })} />)}</section>)}
     {isDirty && <section className="panel wd-save-bar" id="watchdog-save"><label className="setting-field"><span>Audit reason</span><input value={reason} minLength={4} maxLength={2000} placeholder="Why are you changing this policy? (4+ characters)" disabled={disabled} onInput={e => setReason(e.currentTarget.value)} /></label><div className="wd-save-buttons"><button className="btn" disabled={busy} onClick={() => { setDraft(clone(data.policy)); setVersion(data.version); setDirty(false); setReason(''); }}>Discard</button><button className="btn primary" disabled={disabled || reason.trim().length < 4} onClick={() => void persist(draft, reason.trim(), version)}>{busy ? 'Saving…' : 'Save Watchdog Policy'}</button></div></section>}
     <section className="panel"><div className="panel-header"><h2 className="panel-title">Recent alarm transitions</h2><small>{data.checks.filter(c => c.status === 'firing').length} firing · {data.checks.filter(c => c.status === 'unavailable').length} unavailable</small></div><div className="panel-body">{data.alerts.length ? [...data.alerts].reverse().slice(0, 30).map(a => <article className="wd-alert" key={a.id}><Badge state={a.severity} /><strong>{a.rule_name || a.subject}</strong><time>{new Date(a.timestamp * 1000).toLocaleString()}</time><p>{a.summary || a.message}</p><small>{duration(a.duration_sec)} duration · {a.flaps_24h} flaps / 24h{!data.policy.notify_severities[a.severity] ? ' · UI only' : ''}</small><dl><dt>Probable cause</dt><dd>{a.probable_cause}</dd><dt>Trend</dt><dd>{a.trend}</dd><dt>Suggested action</dt><dd>{a.suggested_action}</dd></dl></article>) : <EmptyState text="No recent alarm transitions." />}</div></section>

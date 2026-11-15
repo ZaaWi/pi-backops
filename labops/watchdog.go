@@ -79,6 +79,7 @@ type watchdogRedis interface {
 	HGetAll(context.Context, string) *redis.MapStringStringCmd
 }
 type watchdog struct {
+	initializing    bool
 	mu              sync.Mutex
 	policy          WatchdogPolicy
 	version         int64
@@ -88,6 +89,8 @@ type watchdog struct {
 	states          map[string]*alarmState
 	history         map[string][]trendPoint
 	stateStore      runtimeStore
+	lastInput       watchdogInput
+	lastSample      int64
 	stateVersion    int64
 	promURL         string
 	cooldowns       map[string]int64
@@ -220,35 +223,15 @@ func (w *watchdog) setPolicy(p WatchdogPolicy, version int64, source string) {
 
 // Load/migrate configuration once. Telemetry ticks never read PostgreSQL.
 func (s *server) runWatchdog(ctx context.Context) {
-	s.watchdogControlMu.Lock()
-	if s.st != nil {
-		loadCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		raw, version, source, err := s.st.load(loadCtx, "watchdog")
-		if err == nil {
-			p, migrate, parseErr := migrateWatchdogPolicy(raw)
-			if parseErr == nil {
-				if migrate && s.mutations {
-					next, _ := json.Marshal(p)
-					var before map[string]any
-					_ = json.Unmarshal(raw, &before)
-					entries := diffDocs(before, policyDoc(p))
-					if saveErr := s.st.saveWithAudit(loadCtx, "watchdog", next, version+1, "system-migration", "Migrate Watchdog to multi-condition schema 2", entries); saveErr == nil {
-						version++
-						source = sourceRedis
-					} else {
-						log.Printf("watchdog policy migration persistence failed: %v", saveErr)
-					}
-				}
-				s.watchdog.setPolicy(p, version, source)
-			} else {
-				log.Printf("watchdog stored policy invalid: %v", parseErr)
-			}
-		} else {
-			log.Printf("watchdog config load failed: %v", err)
-		}
-		cancel()
+	s.watchdog.mu.Lock()
+	s.watchdog.initializing = true
+	s.watchdog.mu.Unlock()
+	if !s.initializeWatchdog(ctx) {
+		return
 	}
-	s.watchdogControlMu.Unlock()
+	s.watchdog.mu.Lock()
+	s.watchdog.initializing = false
+	s.watchdog.mu.Unlock()
 	if s.st != nil {
 		s.watchdog.stateStore = s.st
 		loadCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -272,7 +255,7 @@ func (w *watchdog) run(ctx context.Context) {
 		}
 		tickCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		p := w.policySnapshot()
-		in := w.collect(tickCtx, p)
+		in := w.collectWithSummary(tickCtx, p)
 		if ctx.Err() == nil {
 			w.evaluate(tickCtx, time.Now().Unix(), p, in)
 		}
@@ -362,7 +345,7 @@ func text(v any) string {
 func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput {
 	in := watchdogInput{Errors: map[string]string{}, Latest: map[string]int64{}, SensorValues: map[string]float64{}, SensorErrors: map[string]string{}, Dirty: map[string]map[string]string{}, Workloads: map[string]deploymentList{}, NodeMetrics: map[string]nodeMetric{}}
 	enabled := func(id string) bool { return p.Enabled && p.Rules[id].Enabled }
-	stateRules := []string{"cudy_cellular_wan", "cudy_wired_wan", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_collector_freshness", "cudy_quota"}
+	stateRules := []string{"cudy_cellular_wan", "cudy_wired_wan", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_collector_freshness", "cudy_quota", "unknown_device_joined", "known_device_presence"}
 	need := false
 	for _, id := range stateRules {
 		need = need || enabled(id)

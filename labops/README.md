@@ -87,7 +87,7 @@ offer arbitrary resource editing, deletion, or shell access.
 
 ## Watchdog & Alarm Policy
 
-The Watchdog page groups exactly 17 metric rules into Cudy Router,
+The Watchdog page groups exactly 19 metric rules into Cudy Router,
 Environmental Sensors, Data Pipeline, and Nodes & Cluster. Expand a card to
 edit its conditions, severity, hysteresis clear margin, hold and cooldown.
 Boolean faults have severity selectors without numeric threshold controls.
@@ -101,7 +101,7 @@ Recipients default to `all`, dynamically resolving the active Signal account
 and enabled authorized senders, without duplicate recipients or embedded PII.
 Wired WAN and ambient-light limits are disabled by default.
 
-`GET /api/watchdog` returns the policy, all 17 checks with per-entity readings,
+`GET /api/watchdog` returns the policy, all 19 checks with per-entity readings,
 and all recent alerts. `/api/watchdog/policy` remains an alias. `PUT` accepts
 `{policy, reason, version}` with a reason of at least four characters; stale
 versions return 409. `/api/control/watchdog` shares validation and auditing.
@@ -183,3 +183,57 @@ Bot formatting includes tier, summary, cause, trend, action and duration.
 enable, tier selection and mute settings. Outbound timestamps suppress
 self-talk echoes, and alert delivery never invokes inference. Delivery is
 at least once across crashes, not a transactional notification queue.
+
+
+## Trusted network devices and status summary (Watchdog v3)
+
+The policy's `known_devices` registry is keyed by normalized uppercase MAC and
+stores `mac`, `name`, `watch_presence`, and Unix `added_at`. The Watchdog page
+shows live MAC/IP/throughput and lets operators trust connected clients, rename
+saved devices, toggle presence watching, remove entries, or add a MAC manually.
+All registry changes use the policy save/version check and mandatory audit reason.
+Trust marks an identity for alerting; it does not change router access controls.
+
+Migration from the 17-rule v2 policy preserves every existing rule and global
+setting, adds the two device rules, and seeds the fresh current-client list as
+trusted with presence watching off. The migration is audited as
+`system-migration`. If a fresh client snapshot or durable commit is unavailable,
+startup waits and retries; alarm evaluation and policy/mute writes stay blocked.
+Later v3 restarts never auto-trust new devices or recreate removed entries.
+
+`unknown_device_joined` emits Major per connected untrusted MAC, with IP,
+hostname and Mbps context, and clears on disconnect or trust. Its cooldown is
+1800 seconds. `known_device_presence` emits Info on a watched trusted MAC's
+join and Cleared on leave or removal of its watch. Its 300-second cooldown
+protects duplicate delivery; it does not periodically re-notify while online.
+Missing/stale client lists retain active incidents and report unavailable,
+rather than manufacturing disconnects. MAC state/history is bounded in RAM;
+normal snapshots remain Redis-only and durable mirrors remain transition-only.
+
+`GET /api/status/summary` is a read-only cached snapshot refreshed by the
+30-second collector, independently of alarm enable switches. Requests never
+fetch telemetry, evaluate alarms, write Redis, or query PostgreSQL. It returns:
+
+- `sampled_at` and cache `age_sec`;
+- `cudy.connected`, `band`, `ca_active`, `signal`, cycle `quota` in GiB/percent,
+  and `clients` annotated with `trusted` and `friendly_name`;
+- `sensors.temp_c`, `humidity_pct`, `light_raw`, `light_classification`, and
+  per-stream `age_sec` (dark <80, bright >850, otherwise dim);
+- `nodes[]` with name, CPU percent, load1, Ready, RAM and root disk resources
+  (`used_gib`, `total_gib`, `used_pct`);
+- `watchdog.counts` by active entity severity and unavailable readings, plus
+  current `active_alarms` with identity, summary and diagnostics.
+
+Node CPU is 100 minus the two-minute mean idle CPU percentage; load1 comes from
+node-exporter. Both queries join exporter instances to node names. Missing or
+stale values are JSON null with availability context, never invented zeroes.
+The endpoint returns 503 until the first snapshot exists. The Watchdog snapshot
+also includes current `clients` and `clients_error` for its trusted-device panel.
+
+Signal's `/status` (`/lab`), `/sensors` (`/env`), `/nodes`, and `/devices`
+(`/clients`) use exactly one summary GET and deterministic stdlib formatting.
+`/status` includes active alarms and retains a short bot-runtime footer.
+`/cudy`, `/alerts`, `/mute`, `/reset`, and `/help` remain supported. These
+commands never call an inference backend; delivery still uses the existing
+outbound-timestamp echo suppression. Large device lists are explicitly bounded
+in chat while the full list remains available in the API/UI.

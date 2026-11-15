@@ -784,7 +784,8 @@ class SettingsTests(unittest.TestCase):
         name, help_reply = configured._command_reply("sender", "/help", config)
         self.assertEqual(name, "/help")
         self.assertIn("/reset", help_reply)
-        name, status_reply = configured._command_reply("sender", "/status", config)
+        with mock.patch.object(bot, "labops_request", return_value={}):
+            name, status_reply = configured._command_reply("sender", "/status", config)
         self.assertEqual(name, "/status")
         self.assertIn("gateway via hybrid-general", status_reply)
         self.assertIn("Agent mode: enabled", status_reply)

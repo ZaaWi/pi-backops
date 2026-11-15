@@ -232,7 +232,10 @@ export interface WatchdogRuleConfig {
   unit: string; kind: 'numeric' | 'boolean'; enabled: boolean; hysteresis: number;
   duration_sec: number; cooldown_sec: number; suggested_action: string; conditions: RuleCondition[];
 }
+export interface KnownDevice { mac: string; name: string; watch_presence: boolean; added_at: number; }
+export interface DeviceClient { mac: string; ip: string; hostname: string; mbps: number | null; trusted: boolean; friendly_name: string; }
 export interface WatchdogPolicy {
+  known_devices: Record<string, KnownDevice>;
   schema_version: number; enabled: boolean; recipients: string; notify_severities: Record<Severity, boolean>;
   muted_until: number; ignored_namespaces: string; rules: Record<string, WatchdogRuleConfig>;
 }
@@ -241,4 +244,5 @@ export interface WatchdogSnapshot {
 }
 export interface WatchdogState extends WatchdogSnapshot {
   policy: WatchdogPolicy; version: number; source: string;
+  clients: DeviceClient[]; clients_error: string; sampled_at: number;
 }

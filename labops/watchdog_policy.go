@@ -10,9 +10,8 @@ import (
 	"strings"
 )
 
-// Schema 2 is the multi-condition format. The previously deployed single-limit
-// schema-2 prototype is distinguished by notify_min_severity and migrated too.
-const watchdogPolicySchema = 2
+// Schema 3 adds the trusted-device registry and two per-MAC presence rules.
+const watchdogPolicySchema = 3
 
 type RuleCondition struct {
 	ID        string  `json:"id"`
@@ -41,7 +40,15 @@ type WatchdogRule struct {
 }
 type WatchdogRuleConfig = WatchdogRule
 
+type KnownDevice struct {
+	MAC           string `json:"mac"`
+	Name          string `json:"name"`
+	WatchPresence bool   `json:"watch_presence"`
+	AddedAt       int64  `json:"added_at"`
+}
+
 type WatchdogPolicy struct {
+	KnownDevices      map[string]KnownDevice  `json:"known_devices"`
 	SchemaVersion     int                     `json:"schema_version"`
 	Enabled           bool                    `json:"enabled"`
 	Recipients        string                  `json:"recipients"`
@@ -52,13 +59,15 @@ type WatchdogPolicy struct {
 }
 
 var alarmSeverities = []string{"info", "minor", "major", "critical", "cleared"}
-var watchdogRuleOrder = []string{"cudy_cellular_wan", "cudy_quota", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_reconnects", "cudy_collector_freshness", "cudy_wired_wan", "room_temperature", "room_humidity", "ambient_light", "sensor_streams_health", "ingestor_rollup_lag", "node_disk_usage", "node_memory_usage", "node_ready", "cluster_workload_health", "postgres_backup_health"}
+var watchdogRuleOrder = []string{"cudy_cellular_wan", "cudy_quota", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_reconnects", "cudy_collector_freshness", "cudy_wired_wan", "room_temperature", "room_humidity", "ambient_light", "sensor_streams_health", "ingestor_rollup_lag", "node_disk_usage", "node_memory_usage", "node_ready", "cluster_workload_health", "postgres_backup_health", "unknown_device_joined", "known_device_presence"}
 
 func condition(id, severity, op string, threshold float64, label string) RuleCondition {
 	return RuleCondition{ID: id, Enabled: true, Severity: severity, Op: op, Threshold: threshold, Label: label}
 }
 func defaultWatchdogPolicy() WatchdogPolicy {
 	rules := []WatchdogRule{
+		{ID: "unknown_device_joined", Category: "cudy", Name: "Unknown device joined", Description: "An unrecognized MAC is connected to the router; trusting it or disconnecting clears its incident.", Kind: "boolean", Enabled: true, CooldownSec: 1800, SuggestedAction: "Identify the device before trusting its MAC; review router access if it is unexpected.", Conditions: []RuleCondition{condition("unknown", "major", "bool", 0, "Unrecognized MAC connected")}},
+		{ID: "known_device_presence", Category: "cudy", Name: "Known device presence", Description: "Join/leave events for trusted devices with presence watching enabled.", Kind: "boolean", Enabled: true, CooldownSec: 300, SuggestedAction: "Review the trusted device's expected presence and network connection.", Conditions: []RuleCondition{condition("online", "info", "bool", 0, "Watched known device online")}},
 		{ID: "cudy_cellular_wan", Category: "cudy", Name: "Cellular WAN", Description: "Primary LTE connection, independent of the Ethernet WAN port.", Kind: "boolean", Enabled: true, DurationSec: 60, CooldownSec: 1800, SuggestedAction: "Check SIM registration, antenna signal and router uplink status.", Conditions: []RuleCondition{condition("disconnected", "critical", "bool", 0, "Cellular disconnected")}},
 		{ID: "cudy_quota", Category: "cudy", Name: "Billing-cycle quota", Description: "Observed cycle traffic against the operator plan; also checks idle counters and unused quota pace.", Unit: "%", Kind: "numeric", Enabled: true, Hysteresis: 2, CooldownSec: 86400, SuggestedAction: "Review the plan allowance/reset date and top clients in the Pi dashboard before changing limits.", Conditions: []RuleCondition{condition("minor", "minor", ">", 75, "Quota high"), condition("major", "major", ">", 90, "Quota very high"), condition("critical", "critical", ">", 96, "Quota exhausted"), condition("pace", "info", "pace_low", 30, "Low usage after cycle day 22"), {ID: "stalled", Enabled: true, Severity: "major", Op: "stalled", Threshold: 0, Label: "Online counter stalled (0 MB/h)", DurationSec: 10800}}},
 		{ID: "cudy_band_ca", Category: "cudy", Name: "LTE band & aggregation", Description: "Target band 7 and carrier aggregation; the boolean condition compares the target band or missing CA.", Unit: "band", Kind: "numeric", Enabled: true, DurationSec: 300, CooldownSec: 3600, SuggestedAction: "Inspect radio signal, antenna placement and the router's band/CA configuration.", Conditions: []RuleCondition{condition("band_ca", "minor", "bool", 7, "Band differs from target or CA dropped")}},
@@ -77,16 +86,24 @@ func defaultWatchdogPolicy() WatchdogPolicy {
 		{ID: "cluster_workload_health", Category: "cluster", Name: "Workload availability", Description: "Unavailable Deployment/StatefulSet replicas in monitored namespaces, with failing workload names.", Unit: "count", Kind: "numeric", Enabled: true, DurationSec: 120, CooldownSec: 1800, SuggestedAction: "Inspect the named workloads' events, readiness probes and resource requests.", Conditions: []RuleCondition{condition("major", "major", ">", 0, "1+ unavailable replica"), condition("critical", "critical", ">", 1, "2+ unavailable replicas")}},
 		{ID: "postgres_backup_health", Category: "cluster", Name: "PostgreSQL backup", Description: "Terminal result of the latest postgres-backup CronJob execution.", Kind: "boolean", Enabled: true, CooldownSec: 21600, SuggestedAction: "Inspect the latest backup Job logs and destination capacity, then verify a usable backup.", Conditions: []RuleCondition{condition("failed", "critical", "bool", 0, "Latest backup failed")}},
 	}
-	p := WatchdogPolicy{SchemaVersion: 2, Enabled: true, Recipients: "all", NotifySeverities: map[string]bool{"info": false, "minor": false, "major": true, "critical": true, "cleared": true}, IgnoredNamespaces: "mq-why,storage-system", Rules: map[string]WatchdogRule{}}
+	p := WatchdogPolicy{SchemaVersion: watchdogPolicySchema, KnownDevices: map[string]KnownDevice{}, Enabled: true, Recipients: "all", NotifySeverities: map[string]bool{"info": false, "minor": false, "major": true, "critical": true, "cleared": true}, IgnoredNamespaces: "mq-why,storage-system", Rules: map[string]WatchdogRule{}}
 	for _, r := range rules {
 		p.Rules[r.ID] = r
 	}
 	return p
 }
 func (p WatchdogPolicy) clone() WatchdogPolicy {
+	p.KnownDevices = cloneDevices(p.KnownDevices)
 	p.Rules = cloneRules(p.Rules)
 	p.NotifySeverities = cloneBools(p.NotifySeverities)
 	return p
+}
+func cloneDevices(in map[string]KnownDevice) map[string]KnownDevice {
+	out := map[string]KnownDevice{}
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 func cloneBools(in map[string]bool) map[string]bool {
 	out := map[string]bool{}
@@ -132,7 +149,7 @@ func severityRank(s string) int {
 	return 0
 }
 func validateWatchdogPolicy(p WatchdogPolicy) error {
-	if p.SchemaVersion != 2 {
+	if p.SchemaVersion != watchdogPolicySchema {
 		return fmt.Errorf("unsupported watchdog schema")
 	}
 	if len(p.NotifySeverities) != 5 {
@@ -164,6 +181,15 @@ func validateWatchdogPolicy(p WatchdogPolicy) error {
 			if !namespaceRE.MatchString(strings.TrimSpace(v)) {
 				return fmt.Errorf("invalid namespace")
 			}
+		}
+	}
+	if p.KnownDevices == nil || len(p.KnownDevices) > 256 {
+		return fmt.Errorf("known_devices must contain at most 256 devices")
+	}
+	for key, device := range p.KnownDevices {
+		mac, err := normalizeMAC(key)
+		if err != nil || mac != key || device.MAC != key || len(device.Name) > 120 || device.AddedAt <= 0 || device.AddedAt > 253402300799 {
+			return fmt.Errorf("invalid known device: %s", key)
 		}
 	}
 	defs := defaultWatchdogPolicy().Rules
@@ -226,7 +252,7 @@ func decodeWatchdogPolicy(raw []byte) (WatchdogPolicy, error) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return p, err
 	}
-	for _, k := range []string{"enabled", "recipients", "notify_severities", "muted_until", "ignored_namespaces", "rules"} {
+	for _, k := range []string{"enabled", "recipients", "notify_severities", "muted_until", "ignored_namespaces", "rules", "known_devices"} {
 		if v, ok := fields[k]; !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return p, fmt.Errorf("required policy field: %s", k)
 		}
@@ -254,6 +280,17 @@ func decodeWatchdogPolicy(raw []byte) (WatchdogPolicy, error) {
 			}
 		}
 	}
+	var devices map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(fields["known_devices"], &devices); err != nil {
+		return p, err
+	}
+	for _, device := range devices {
+		for _, key := range []string{"mac", "name", "watch_presence", "added_at"} {
+			if value, ok := device[key]; !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				return p, fmt.Errorf("required known device field: %s", key)
+			}
+		}
+	}
 	var tiers map[string]json.RawMessage
 	_ = json.Unmarshal(fields["notify_severities"], &tiers)
 	for _, v := range tiers {
@@ -270,8 +307,26 @@ func decodeWatchdogPolicy(raw []byte) (WatchdogPolicy, error) {
 		return p, fmt.Errorf("expected one document")
 	}
 	if p.SchemaVersion == 0 {
-		p.SchemaVersion = 2
+		p.SchemaVersion = watchdogPolicySchema
 	}
+	normalized := map[string]KnownDevice{}
+	for key, device := range p.KnownDevices {
+		mac, err := normalizeMAC(key)
+		if err != nil {
+			return p, err
+		}
+		value, err := normalizeMAC(device.MAC)
+		if err != nil || value != mac {
+			return p, fmt.Errorf("known device MAC must match its key")
+		}
+		if _, exists := normalized[mac]; exists {
+			return p, fmt.Errorf("duplicate normalized device MAC")
+		}
+		device.MAC = mac
+		device.Name = strings.TrimSpace(device.Name)
+		normalized[mac] = device
+	}
+	p.KnownDevices = normalized
 	return p, validateWatchdogPolicy(p)
 }
 func validateWatchdogDoc(d map[string]any) error {
@@ -294,9 +349,45 @@ func migrateWatchdogPolicy(raw []byte) (WatchdogPolicy, bool, error) {
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return p, false, err
 	}
+	if rawVersion, exists := d["schema_version"]; exists {
+		version, err := requireNumber(map[string]any{"version": rawVersion}, "version")
+		if err != nil || version < 0 || version > 3 || version != math.Trunc(version) {
+			return p, false, fmt.Errorf("unsupported stored watchdog schema")
+		}
+		if version == 3 {
+			p, err := decodeWatchdogPolicy(raw)
+			return p, false, err
+		}
+	}
 	if _, ok := d["notify_severities"]; ok {
-		p, err := decodeWatchdogPolicy(raw)
-		return p, false, err
+		if number(d["schema_version"]) == 3 {
+			p, err := decodeWatchdogPolicy(raw)
+			return p, false, err
+		}
+		if version := number(d["schema_version"]); version != 0 && version != 2 {
+			return p, false, fmt.Errorf("unsupported stored watchdog schema")
+		}
+		oldRules := object(d["rules"])
+		if len(oldRules) != 17 {
+			return p, false, fmt.Errorf("v2 policy must contain its complete 17-rule catalog")
+		}
+		for _, id := range watchdogRuleOrder {
+			if id == "unknown_device_joined" || id == "known_device_presence" {
+				continue
+			}
+			if _, exists := oldRules[id]; !exists {
+				return p, false, fmt.Errorf("missing v2 rule %s", id)
+			}
+		}
+		for _, id := range []string{"unknown_device_joined", "known_device_presence"} {
+			oldRules[id] = policyDoc(defaultWatchdogPolicy())["rules"].(map[string]any)[id]
+		}
+		d["rules"] = oldRules
+		d["schema_version"] = watchdogPolicySchema
+		d["known_devices"] = map[string]KnownDevice{}
+		upgraded, _ := json.Marshal(d)
+		p, err := decodeWatchdogPolicy(upgraded)
+		return p, true, err
 	}
 	if v, ok := d["enabled"].(bool); ok {
 		p.Enabled = v
@@ -384,7 +475,7 @@ func migrateWatchdogPolicy(raw []byte) (WatchdogPolicy, bool, error) {
 			p.Rules[r.ID] = r
 		}
 	}
-	for group, ids := range map[string][]string{"cudy": {"cudy_cellular_wan", "cudy_quota", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_reconnects", "cudy_collector_freshness", "cudy_wired_wan"}, "sensors": {"room_temperature", "room_humidity", "ambient_light", "sensor_streams_health", "ingestor_rollup_lag"}, "cluster": {"node_disk_usage", "node_memory_usage", "node_ready", "cluster_workload_health", "postgres_backup_health"}} {
+	for group, ids := range map[string][]string{"cudy": {"cudy_cellular_wan", "cudy_quota", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_reconnects", "cudy_collector_freshness", "cudy_wired_wan", "unknown_device_joined", "known_device_presence"}, "sensors": {"room_temperature", "room_humidity", "ambient_light", "sensor_streams_health", "ingestor_rollup_lag"}, "cluster": {"node_disk_usage", "node_memory_usage", "node_ready", "cluster_workload_health", "postgres_backup_health"}} {
 		if d[group+"_enabled"] == false {
 			for _, id := range ids {
 				r := p.Rules[id]

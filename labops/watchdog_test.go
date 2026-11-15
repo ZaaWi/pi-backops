@@ -344,7 +344,7 @@ func TestWatchdogCatalogAndRealShapes(t *testing.T) {
 	w := newWatchdog(nil, nil, "")
 	now := int64(1800000000)
 	evalWatchdog(w, now, watchdogFixture(now))
-	if len(w.checks) != 17 {
+	if len(w.checks) != 19 {
 		t.Fatal(len(w.checks))
 	}
 	for id, c := range w.checks {
@@ -619,6 +619,9 @@ func TestWatchdogMigrationAuditAndStrictValidation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	st := &watchdogMemoryStore{payload: []byte(`{"enabled":true,"recipients":"self","muted_until":123,"ignored_namespaces":"test","band_target":3}`), afterSave: cancel}
 	s := &server{st: st, watchdog: newWatchdog(nil, nil, ""), mutations: true}
+	s.watchdog.http = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"cudy":{"clients":{"ts":%d,"clients":[]}}}`, time.Now().Unix()))), Header: http.Header{}}, nil
+	})}
 	s.runWatchdog(ctx)
 	p, err := decodeWatchdogPolicy(st.payload)
 	if err != nil || p.Recipients != "self" || p.MutedUntil != 123 || p.IgnoredNamespaces != "test" || st.rows[0].Actor != "system-migration" {

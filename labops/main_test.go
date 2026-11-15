@@ -103,6 +103,9 @@ func TestEmbeddedUIExposesSafeOperatorSurface(t *testing.T) {
 		"Save Watchdog Policy",
 		"Send Test Alert",
 		"Signal notification tiers",
+		"Trusted network devices",
+		"Watch join/leave",
+		"Add trusted device",
 		"masked reads only",
 		"A change reason is always required.",
 	} {

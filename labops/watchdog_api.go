@@ -40,7 +40,13 @@ func (w *watchdog) snapshot(since int64, deliveryOnly bool, readOnly bool) map[s
 		}
 	}
 	sort.Strings(ids)
-	return map[string]any{"policy": p, "config": p, "checks": checks, "alerts": alerts, "version": w.version, "source": w.source, "readOnly": readOnly, "cursor": map[string]any{"timestamp": cursor, "ids": ids}}
+	clients, clientErr := connectedClients(w.lastInput.State, time.Now().Unix(), p)
+	clientError := ""
+	if clientErr != nil {
+		clientError = clientErr.Error()
+		clients = []DeviceClient{}
+	}
+	return map[string]any{"clients": clients, "clients_error": clientError, "sampled_at": w.lastSample, "policy": p, "config": p, "checks": checks, "alerts": alerts, "version": w.version, "source": w.source, "readOnly": readOnly || w.initializing, "cursor": map[string]any{"timestamp": cursor, "ids": ids}}
 }
 func (s *server) watchdogHandler(w http.ResponseWriter, r *http.Request) {
 	if s.watchdog == nil {
@@ -111,6 +117,9 @@ func (s *server) saveWatchdogPolicy(ctx context.Context, p WatchdogPolicy, expec
 	}
 	if err := validateWatchdogPolicy(p); err != nil {
 		return controlResult{}, 400, err
+	}
+	if s.watchdog.initializationPending() {
+		return controlResult{}, 503, fmt.Errorf("watchdog policy migration is still initializing")
 	}
 	s.watchdogControlMu.Lock()
 	defer s.watchdogControlMu.Unlock()
@@ -185,6 +194,10 @@ func (s *server) alertsMuteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.st == nil || s.watchdog == nil {
 		writeJSONError(w, 503, "watchdog store unavailable")
+		return
+	}
+	if s.watchdog.initializationPending() {
+		writeJSONError(w, 503, "watchdog policy migration is still initializing")
 		return
 	}
 	var body struct {
