@@ -315,7 +315,8 @@ func TestWatchdogNetworkPoliciesAndBotEnvironment(t *testing.T) {
 }
 
 func watchdogFixture(now int64) watchdogInput {
-	in := watchdogInput{State: map[string]any{"cellular": map[string]any{"ts": float64(now), "connected": true, "band": float64(7), "ca_count": float64(2)}, "wan": map[string]any{"ts": float64(now), "connected": false}, "clients": map[string]any{"ts": float64(now), "clients": []any{}}}, Plan: map[string]any{"plan_cap_bytes": float64(1000), "reset_day": float64(1)}, Usage: map[string]any{"cycle": map[string]any{"available": true, "delta_bytes": float64(200), "start_ts": float64(now - 86400)}}, RecentUsage: map[string]any{"cycle": map[string]any{"available": true, "delta_bytes": float64(1000000), "start_ts": float64(now - 3600), "end_ts": float64(now)}}, Events: []map[string]any{}, EventSummary: map[string]any{}, Latest: map[string]int64{}, SensorValues: map[string]float64{}, SensorErrors: map[string]string{}, Dirty: map[string]map[string]string{}, NodeMetrics: map[string]nodeMetric{}, Workloads: map[string]deploymentList{}, Errors: map[string]string{}}
+	cycleStart, _ := watchdogCycleBounds(time.Unix(now, 0), 1)
+	in := watchdogInput{State: map[string]any{"cellular": map[string]any{"ts": float64(now), "connected": true, "band": float64(7), "ca_count": float64(2)}, "wan": map[string]any{"ts": float64(now), "connected": false}, "clients": map[string]any{"ts": float64(now), "clients": []any{}}}, Plan: map[string]any{"plan_cap_bytes": float64(1000), "reset_day": float64(1)}, Usage: map[string]any{"cycle": map[string]any{"available": true, "delta_bytes": float64(200), "start_ts": float64(cycleStart)}}, RecentUsage: map[string]any{"cycle": map[string]any{"available": true, "delta_bytes": float64(1000000), "start_ts": float64(now - 3600), "end_ts": float64(now)}}, Events: []map[string]any{}, EventSummary: map[string]any{}, Latest: map[string]int64{}, SensorValues: map[string]float64{}, SensorErrors: map[string]string{}, Dirty: map[string]map[string]string{}, NodeMetrics: map[string]nodeMetric{}, Workloads: map[string]deploymentList{}, Errors: map[string]string{}}
 	for name, v := range map[string]float64{"sensor_temp_c": 24, "sensor_humidity_pct": 50, "sensor_analog": 200} {
 		in.Latest[name] = now
 		in.SensorValues[name] = v
@@ -399,7 +400,12 @@ func TestWatchdogHoldsEscalationHysteresisAndClear(t *testing.T) {
 		t.Fatal("premature clear")
 	}
 	step(430, 28)
-	if len(w.alerts) != 3 || w.alerts[2].Severity != "cleared" || w.alerts[2].DurationSec != 430 || w.checks["room_temperature"].Flaps24h != 1 {
+	step(489, 28)
+	if len(w.alerts) != 2 || w.checks["room_temperature"].Status != "firing" {
+		t.Fatal("incident cleared before the recovery hold")
+	}
+	step(490, 28)
+	if len(w.alerts) != 3 || w.alerts[2].Severity != "cleared" || w.alerts[2].DurationSec != 490 || w.checks["room_temperature"].Flaps24h != 1 {
 		t.Fatalf("bad recovery: %+v", w.alerts)
 	}
 	for _, e := range w.alerts {
@@ -459,6 +465,7 @@ func TestWatchdogEntitiesUnavailableAndGapRecovery(t *testing.T) {
 		t.Fatalf("gap mishandled: %+v %+v", c, w.alerts)
 	}
 	evalWatchdog(w, now+150, watchdogFixture(now+150))
+	evalWatchdog(w, now+210, watchdogFixture(now+210))
 	if len(w.alerts) != 4 || w.alerts[2].Severity != "cleared" || w.alerts[3].Severity != "cleared" {
 		t.Fatal("diagnostic and incident recovery missing")
 	}
@@ -469,6 +476,7 @@ func TestWatchdogExactSensorsQuotaAndWorkloads(t *testing.T) {
 	w := isolatedWatchdog("sensor_streams_health")
 	in.Latest["sensor_analog"] = now - 950
 	evalWatchdog(w, now, in)
+	evalWatchdog(w, now+60, in)
 	if w.states["sensor_streams_health:ldr"].Severity != "major" || !strings.Contains(w.alerts[0].ProbableCause, "sensor_analog") {
 		t.Fatal(w.alerts)
 	}
@@ -476,16 +484,19 @@ func TestWatchdogExactSensorsQuotaAndWorkloads(t *testing.T) {
 	in = watchdogFixture(now)
 	in.Usage["cycle"].(map[string]any)["delta_bytes"] = float64(970)
 	evalWatchdog(w, now, in)
+	evalWatchdog(w, now+120, in)
 	if len(w.alerts) != 1 || w.alerts[0].Severity != "critical" {
 		t.Fatal("quota not unified")
 	}
 	w = isolatedWatchdog("cudy_quota")
 	in = watchdogFixture(now)
 	evalWatchdog(w, now, in)
+	evalWatchdog(w, now+120, in)
 	if w.checks["cudy_quota"].Severity != "info" {
 		t.Fatal("late-cycle low pace missing")
 	}
 	w = isolatedWatchdog("cudy_quota")
+	enableStalledCondition(w)
 	for _, dt := range []int64{0, 10799, 10800} {
 		in = watchdogFixture(now + dt)
 		in.RecentUsage["cycle"].(map[string]any)["delta_bytes"] = float64(0)
@@ -611,6 +622,7 @@ func TestWatchdogPersistenceOnlyOnTransitionsAndRestart(t *testing.T) {
 		t.Fatal("cooldown re-notification wrote PostgreSQL or failed to emit")
 	}
 	evalWatchdog(resumed, now+2130, watchdogFixture(now+2130))
+	evalWatchdog(resumed, now+2190, watchdogFixture(now+2190))
 	if st.version != 2 || resumed.alerts[len(resumed.alerts)-1].Severity != "cleared" {
 		t.Fatal("clear transition missing")
 	}
@@ -723,9 +735,23 @@ func TestWatchdogLegacyPrototypePreservesCustomStates(t *testing.T) {
 		t.Fatal("migration not idempotent")
 	}
 }
+func enableStalledCondition(w *watchdog) {
+	p := w.policySnapshot()
+	r := p.Rules["cudy_quota"]
+	for i := range r.Conditions {
+		if r.Conditions[i].Op == "stalled" {
+			r.Conditions[i].Enabled = true
+			r.Conditions[i].Severity = "major"
+		}
+	}
+	p.Rules[r.ID] = r
+	w.setPolicy(p, 0, sourceDefault)
+}
+
 func TestWatchdogStalledUnknownOfflineAndPaceCalendar(t *testing.T) {
 	now := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC).Unix()
 	w := isolatedWatchdog("cudy_quota")
+	enableStalledCondition(w)
 	in := watchdogFixture(now)
 	in.RecentUsage = nil
 	evalWatchdog(w, now, in)
@@ -741,6 +767,8 @@ func TestWatchdogStalledUnknownOfflineAndPaceCalendar(t *testing.T) {
 	}
 	in = watchdogFixture(now + 60)
 	in.Plan["reset_day"] = float64(14)
+	startOfCycle, _ := watchdogCycleBounds(time.Unix(now, 0), 14)
+	object(in.Usage["cycle"])["start_ts"] = startOfCycle
 	evalWatchdog(w, now+60, in)
 	if w.checks["cudy_quota"].Severity != "" {
 		t.Fatal("pace notice before cycle day 22")
@@ -833,5 +861,45 @@ func TestDisabledLimitsDisplayAlreadyCollectedTelemetry(t *testing.T) {
 	}
 	if _, ok := w.states["ambient_light:ldr"]; ok {
 		t.Fatal("disabled alarm created incident state")
+	}
+}
+
+func TestQuotaRejectsTruncatedHistory(t *testing.T) {
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC).Unix()
+	w := isolatedWatchdog("cudy_quota")
+	for _, cycle := range []map[string]any{
+		{"available": true, "source": "raw", "delta_bytes": 0, "start_ts": now - 15*3600},
+		{"available": true, "source": "15m", "delta_bytes": 0, "start_ts": now - 13*3600 + 1},
+		{"available": false, "reason": "insufficient_history_coverage"},
+	} {
+		in := watchdogFixture(now)
+		in.Usage["cycle"] = cycle
+		if s := w.quotaSample(now, in); s.Value != nil || s.Error != "Insufficient billing-cycle history coverage" {
+			t.Fatalf("partial cycle was accepted: %+v", s)
+		}
+	}
+}
+
+func TestWatchdogCooldownSurvivesRecoveryAndRedisError(t *testing.T) {
+	for _, fail := range []bool{true, false} {
+		w := isolatedWatchdog("cudy_cellular_wan")
+		rdb := &watchdogFakeRedis{fail: fail}
+		w.rdb = rdb
+		base := int64(1800000000)
+		step := func(dt int64, up bool) {
+			in := watchdogFixture(base + dt)
+			object(in.State["cellular"])["connected"] = up
+			evalWatchdog(w, base+dt, in)
+		}
+		step(0, false)
+		step(60, false)
+		step(90, true)
+		step(150, true)
+		rdb.fail = true
+		step(180, false)
+		step(240, false)
+		if len(w.alerts) != 2 || w.alerts[0].Severity != "critical" || w.alerts[1].Severity != "cleared" || w.checks["cudy_cellular_wan"].Status != "firing" {
+			t.Fatalf("Redis initially failing %t: %+v", fail, w.alerts)
+		}
 	}
 }

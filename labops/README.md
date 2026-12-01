@@ -33,11 +33,12 @@ tests, matching the multi-stage container build.
 ## Build for the Pi control-plane node
 
 The current lab image is loaded directly into the-bear's K3s containerd and is
-not published to a registry yet:
+not published to a registry yet. Build from the repository root so the Go tests
+can read the Kubernetes manifests they validate.
 
 ```bash
-docker build --platform linux/arm64 -t docker.io/mhmdzawi/labops:20261115-watchdog4 .
-docker save docker.io/mhmdzawi/labops:20261115-watchdog4 \
+docker build --platform linux/arm64 -f labops/Dockerfile -t docker.io/mhmdzawi/labops:20261201-watchdog6 .
+docker save docker.io/mhmdzawi/labops:20261201-watchdog6 \
   | ssh the-bear 'sudo -n k3s ctr images import -'
 ```
 

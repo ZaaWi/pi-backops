@@ -230,12 +230,13 @@ export interface RuleCondition {
 export interface WatchdogRuleConfig {
   id: string; category: 'cudy' | 'sensors' | 'pipeline' | 'cluster'; name: string; description: string;
   unit: string; kind: 'numeric' | 'boolean'; enabled: boolean; hysteresis: number;
-  duration_sec: number; cooldown_sec: number; suggested_action: string; conditions: RuleCondition[];
+  duration_sec: number; recovery_sec?: number; cooldown_sec: number; suggested_action: string; conditions: RuleCondition[];
 }
 export interface KnownDevice { mac: string; name: string; watch_presence: boolean; added_at: number; }
-export interface DeviceClient { mac: string; ip: string; hostname: string; mbps: number | null; trusted: boolean; friendly_name: string; }
+export interface DeviceClient { mac: string; ip: string; hostname: string; mbps: number | null; trusted: boolean; friendly_name: string; connection_label?: string; randomized_mac?: boolean; }
 export interface WatchdogPolicy {
   known_devices: Record<string, KnownDevice>;
+  alarm_defaults_applied?: boolean;
   schema_version: number; enabled: boolean; recipients: string; notify_severities: Record<Severity, boolean>;
   muted_until: number; ignored_namespaces: string; rules: Record<string, WatchdogRuleConfig>;
 }

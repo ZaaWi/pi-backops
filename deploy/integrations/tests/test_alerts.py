@@ -196,7 +196,7 @@ class RecipientAndCommandTests(unittest.TestCase):
             _, reply = configured._command_reply("source", "/alerts", config)
             self.assertIn("1 firing", reply)
             self.assertIn("[FIRING]", reply)
-            self.assertIn("Signal notification tiers", reply)
+            self.assertIn("0 healthy, 0 disabled, 0 unavailable", reply)
             self.assertIn("Disconnected", reply)
             for text, minutes in (("/mute", 60), ("/mute 30", 30), ("/mute off", 0)):
                 configured._command_reply("source", text, config)
@@ -209,15 +209,16 @@ class RecipientAndCommandTests(unittest.TestCase):
 
     def test_cudy_command_and_direct_answers_use_live_http(self):
         configured = configured_bot()
-        now = int(bot.time.time())
+        now = 1796137200  # 2026-12-01 15:00 UTC
         payloads = {
-            "/api/state": {"cudy": {"cellular": {"ts": now, "connected": True, "band": 7, "ca_count": 2, "rsrp": -75, "sinr": 20}, "clients": {"clients": [{"hostname": "test-device", "down_kbps": 20000, "up_kbps": 15000}]}, "modem": {"reconnects_24h": 3}}},
-            "/api/cudy/usage": {"used_bytes": 80, "plan_cap_bytes": 100},
-            "/api/cudy/events?limit=10": {"events": [{"kind": "reboot", "ts": now}]},
+            "/api/state": {"cudy": {"cellular": {"ts": now - 3056, "connected": True, "band": 7, "ca_count": 2, "rsrp": -75, "sinr": 20}, "wan": {"connected": False}, "clients": {"clients": [{"hostname": "test-device", "down_kbps": 20000, "up_kbps": 15000}]}}},
+            "/api/cudy/config": {"plan_cap_bytes": 100, "reset_day": 14},
+            "/api/cudy/usage?days=1&since=1794614400": {"cycle": {"available": True, "delta_bytes": 80}},
+            "/api/cudy/events?limit=10": {"events": [{"kind": "reboot", "ts": now}], "summary": {"reconnects_24h": 3}},
         }
-        with mock.patch.object(configured.knowledge, "_get", side_effect=lambda path: payloads[path]) as get:
+        with mock.patch.object(bot.time, "time", return_value=now), mock.patch.object(configured.knowledge, "_get", side_effect=lambda path: payloads[path]) as get:
             _, reply = configured._command_reply("source", "/cudy", configured.runtime.config)
-            for expected in ("band 7", "CA active", "RSRP -75", "80.0%", "35.0 Mbps", "reboot"):
+            for expected in ("cellular connected", "band 7", "CA active", "RSRP -75", "80.0%", "35.0 Mbps", "reconnects (24h): 3", "50m 56s", "reboot at 2026-12-01 15:00:00 UTC"):
                 self.assertIn(expected, reply)
             for term in bot.CUDY_TERMS:
                 self.assertIn("Cudy live", configured.knowledge.direct_answer(f"current {term}"))
@@ -253,14 +254,19 @@ class MultiTierAlarmTests(unittest.TestCase):
         for tier in ("info", "minor", "major", "critical", "cleared"):
             event = {**alert(), "severity": tier, "rule_name": "Root disk", "summary": "75% used", "probable_cause": "the-bear SD card", "trend": "+1 GiB/day", "suggested_action": "Review image retention", "duration_sec": 180, "flaps_24h": 2}
             text = bot.format_watchdog_alert(event)
-            for expected in (f"[{tier.upper()}]", "75% used", "Cause: the-bear", "Trend: +1", "Action: Review", "180s"):
+            for expected in (f"[{tier.upper()}]", "75% used", "Cause: the-bear", "Trend: +1", "Action: Review", "3m 0s", "1970-01-01 00:01:41 UTC"):
                 self.assertIn(expected, text)
         payload = snapshot([])
         payload["config"]["notify_severities"] = {"info": True, "minor": False, "major": True, "critical": False, "cleared": True}
-        payload["checks"] = [{"name": "Disk", "status": "firing", "severity": "minor", "readings": [{"entity": "the-bear", "status": "firing", "severity": "minor", "display_value": "75%", "duration_sec": 180}]}]
+        payload["checks"] = [
+            {"name": "Healthy check", "status": "healthy"},
+            {"name": "Disk", "status": "firing", "severity": "minor", "readings": [{"entity": "the-bear", "status": "firing", "severity": "minor", "display_value": "75%", "probable_cause": "Root disk filling", "duration_sec": 194400}]},
+            {"name": "Disabled check", "status": "disabled"},
+            {"name": "Unavailable check", "status": "unavailable"},
+        ]
         text = bot.format_watchdog_status(payload)
-        self.assertIn("Signal notification tiers: INFO, MAJOR, CLEARED", text)
-        self.assertIn("[MINOR] Disk / the-bear: firing · 180s", text)
+        self.assertEqual(text.splitlines()[1], "[MINOR] Disk / the-bear · 2d 6h — Root disk filling")
+        self.assertEqual(text.splitlines()[2], "Checks: 1 healthy, 1 disabled, 1 unavailable")
 
     def test_invalid_tier_map_does_not_advance_cursor(self):
         configured = configured_bot()

@@ -136,7 +136,8 @@ func TestUnknownDeviceJoinsClearsAndRetainsIncidentAcrossMissingData(t *testing.
 		t.Fatal("missing snapshot was a false disconnect")
 	}
 	evalWatchdog(w, now+60, deviceFixture(now+60))
-	if len(w.alerts) != 2 || w.alerts[1].Severity != "cleared" || w.alerts[1].DurationSec != 60 {
+	evalWatchdog(w, now+120, deviceFixture(now+120))
+	if len(w.alerts) != 2 || w.alerts[1].Severity != "cleared" || w.alerts[1].DurationSec != 120 {
 		t.Fatal("disconnect did not clear the same MAC")
 	}
 }
@@ -153,6 +154,11 @@ func TestKnownPresenceIsPerMACAndTransitionOnly(t *testing.T) {
 		t.Fatal("presence emitted periodic spam")
 	}
 	evalWatchdog(w, now+310, deviceFixture(now+310))
+	evalWatchdog(w, now+609, deviceFixture(now+609))
+	if len(w.alerts) != 1 || w.checks["known_device_presence"].Status != "firing" {
+		t.Fatal("presence cleared before offline debounce")
+	}
+	evalWatchdog(w, now+610, deviceFixture(now+610))
 	if len(w.alerts) != 2 || w.alerts[1].Severity != "cleared" {
 		t.Fatal("presence leave not emitted")
 	}
@@ -163,6 +169,7 @@ func TestTrustingAnUnknownConnectedDeviceClearsItsAlarm(t *testing.T) {
 	evalWatchdog(w, now, deviceFixture(now, testUnknownMAC))
 	watchDevice(w, testUnknownMAC)
 	evalWatchdog(w, now+30, deviceFixture(now+30, testUnknownMAC))
+	evalWatchdog(w, now+90, deviceFixture(now+90, testUnknownMAC))
 	if len(w.alerts) != 2 || w.alerts[1].Severity != "cleared" || !strings.Contains(w.alerts[1].ProbableCause, "trusted") {
 		t.Fatal(w.alerts)
 	}
@@ -289,5 +296,58 @@ func TestClientMigrationRejectsPartialEmptySnapshot(t *testing.T) {
 	in.State["clients"].(map[string]any)["count"] = float64(10)
 	if _, err := connectedClients(in.State, now, defaultWatchdogPolicy()); err == nil {
 		t.Fatal("partial empty snapshot accepted for seeding")
+	}
+}
+
+func TestBusiestClientIdentityAndLinkType(t *testing.T) {
+	w := isolatedWatchdog("cudy_bandwidth_hog")
+	now := int64(1800000000)
+	p := w.policySnapshot()
+	p.KnownDevices["02:00:00:00:00:01"] = KnownDevice{Name: "Trusted laptop"}
+	in := deviceFixture(now)
+	object(in.State["clients"])["clients"] = []any{
+		map[string]any{"mac": "04:00:00:00:00:02", "hostname": "dhcp-host", "conn_type": "WiFi 5G", "up_kbps": 1500},
+		map[string]any{"mac": "02:00:00:00:00:01", "hostname": "old-hostname", "conn_type": "Wired", "down_kbps": 1500},
+		map[string]any{"mac": bearMAC, "conn_type": "Wired"},
+		map[string]any{"mac": "00:00:00:00:00:03", "status": "Offline", "down_kbps": 50000},
+	}
+	object(in.State["clients"])["count"] = 4
+	clients, err := connectedClients(in.State, now, p)
+	if err != nil || len(clients) != 3 || clients[2].ConnectionLabel != "Wired LAN" || clients[2].Mbps == nil || *clients[2].Mbps != 0 || clients[1].ConnectionLabel != "Cudy Wi-Fi" {
+		t.Fatalf("unexpected clients: %+v, %v", clients, err)
+	}
+	s := w.bandwidthSamples(now, p, in)[0]
+	if s.Entity != "Trusted laptop" || s.Value == nil || *s.Value != 1.5 || !strings.Contains(s.Cause, "Stonet Wi-Fi") || !strings.Contains(s.Cause, "[Randomized MAC]") {
+		t.Fatalf("unexpected busiest client: %+v", s)
+	}
+}
+
+func TestWatchdogV3AlarmDefaultsMigration(t *testing.T) {
+	p := defaultWatchdogPolicy()
+	p.AlarmDefaultsApplied = false
+	p.KnownDevices[oldBearMAC] = KnownDevice{MAC: oldBearMAC, Name: "the-bear", WatchPresence: true, AddedAt: 123}
+	p.NotifySeverities["minor"] = true
+	p.NotifySeverities["info"] = true
+	rule := p.Rules["cudy_quota"]
+	rule.RecoverySec = 0
+	rule.DurationSec = 0
+	rule.Conditions[4].Enabled = true
+	rule.Conditions[4].Severity = "major"
+	p.Rules[rule.ID] = rule
+	custom := p.Rules["room_temperature"]
+	custom.DurationSec = 0
+	p.Rules[custom.ID] = custom
+	raw, _ := json.Marshal(p)
+	store := &watchdogMemoryStore{payload: raw, version: 12}
+	s := &server{st: store, watchdog: newWatchdog(nil, nil, ""), mutations: true}
+	for range 2 {
+		if err := s.prepareWatchdogPolicy(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := s.watchdog.policySnapshot()
+	rule = got.Rules["cudy_quota"]
+	if got.Rules[custom.ID].DurationSec != 0 || store.version != 13 || got.SchemaVersion != 3 || got.NotifySeverities["minor"] || got.NotifySeverities["info"] || !got.NotifySeverities["cleared"] || got.KnownDevices[bearMAC].AddedAt != 123 || len(got.KnownDevices) != 1 || rule.DurationSec != 120 || rule.RecoverySec != 60 || rule.Conditions[4].Enabled || rule.Conditions[4].Severity != "info" {
+		t.Fatalf("unexpected migrated policy: version=%d devices=%+v quota=%+v", store.version, got.KnownDevices, rule)
 	}
 }

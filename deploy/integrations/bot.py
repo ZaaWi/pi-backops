@@ -34,6 +34,7 @@ The Redis user needs the same least-privilege commands as the receiver
 from __future__ import annotations
 
 import base64
+import calendar
 import concurrent.futures
 import hashlib
 import json
@@ -808,30 +809,50 @@ def cudy_number(values: dict, *keys: str) -> float:
     return 0
 
 
+def _format_duration(seconds: object) -> str:
+    try:
+        sec = max(0, int(seconds))
+    except (TypeError, ValueError, OverflowError):
+        return "unavailable"
+    if sec >= 86400:
+        return f"{sec // 86400}d {sec % 86400 // 3600}h"
+    if sec >= 3600:
+        return f"{sec // 3600}h {sec % 3600 // 60}m"
+    if sec >= 60:
+        return f"{sec // 60}m {sec % 60}s"
+    return f"{sec}s"
+
+
+def _format_utc(ts: object) -> str:
+    try:
+        return datetime.fromtimestamp(int(ts), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "unavailable"
+
+
 def format_cudy_summary(state: dict, usage: dict, events: dict) -> str:
     cudy = state.get("cudy", {})
     if not isinstance(cudy, dict) or not cudy:
         return "Live Cudy router telemetry is currently unavailable."
     cellular = cudy.get("cellular") or {}
-    wan = cudy.get("wan") or {}
-    modem = cudy.get("modem") or {}
+    event_summary = events.get("summary") or {}
     clients = (cudy.get("clients") or {}).get("clients", [])
     connected = cellular.get("connected")
-    if wan.get("connected") is False:
-        connected = False
     status = "connected" if connected is True else "disconnected" if connected is False else "unknown"
     ca = cudy_number(cellular, "ca_count") > 1 or cudy_number(cellular, "scc_count") > 0 or cellular.get("ca_active") is True
     lines = [
-        f"Cudy live: cellular/WAN {status}; LTE band {cellular.get('band', 'unknown')}; CA {'active' if ca else 'inactive'}.",
+        f"Cudy live: cellular {status}; LTE band {cellular.get('band', 'unknown')}; CA {'active' if ca else 'inactive'}.",
         f"RSRP {cellular.get('rsrp', 'unknown')} dBm; SINR {cellular.get('sinr', 'unknown')} dB.",
-        f"Clients: {len(clients)}; reconnects (24h): {modem.get('reconnects_24h', 'unknown')}.",
+        f"Clients: {len(clients)}; reconnects (24h): {event_summary.get('reconnects_24h', 'unknown')}.",
     ]
     cycle = usage.get("cycle") or usage
     config = usage.get("config") or {}
     cap = cudy_number(usage, "plan_cap_bytes", "cap_bytes") or cudy_number(cycle, "plan_cap_bytes", "cap_bytes") or cudy_number(config, "plan_cap_bytes")
-    used = cudy_number(cycle, "used_bytes", "cycle_used_bytes", "cycle_bytes", "cycle_total_bytes", "monthly_bytes")
+    used = next((cudy_number(cycle, key) for key in ("delta_bytes", "used_bytes", "cycle_used_bytes", "cycle_bytes", "cycle_total_bytes", "monthly_bytes") if cycle.get(key) is not None), None)
     pct = cudy_number(cycle, "used_pct", "usage_pct", "pct")
-    if cap > 0:
+    if cycle.get("available") is False:
+        lines.append("Billing quota: unavailable for this cycle.")
+    elif cap > 0 and used is not None:
         lines.append(f"Billing quota: {used / (1 << 30):.2f} / {cap / (1 << 30):.2f} GiB ({used / cap * 100:.1f}%).")
     elif pct:
         lines.append(f"Billing quota used: {pct:.1f}%.")
@@ -843,11 +864,11 @@ def format_cudy_summary(state: dict, usage: dict, events: dict) -> str:
         lines.append(f"Top client: {top.get('hostname') or top.get('mac') or 'unknown'} ({rate:.1f} Mbps combined).")
     stamps = [int(cudy_number(area, "ts")) for area in cudy.values() if isinstance(area, dict)]
     latest = max(stamps, default=0)
-    lines.append(f"Collector age: {max(0, int(time.time()) - latest)}s." if latest else "Collector timestamp unavailable.")
+    lines.append(f"Collector age: {_format_duration(int(time.time()) - latest)}." if latest else "Collector timestamp unavailable.")
     recent = events.get("events", [])
     if recent:
         last = max(recent, key=lambda e: cudy_number(e, "ts", "timestamp"))
-        lines.append(f"Latest event: {last.get('kind', 'unknown')} at {int(cudy_number(last, 'ts', 'timestamp'))}.")
+        lines.append(f"Latest event: {last.get('kind', 'unknown')} at {_format_utc(cudy_number(last, 'ts', 'timestamp') or None)}.")
     return "\n".join(lines)
 
 
@@ -873,17 +894,30 @@ class ReportKnowledge:
             return json.loads(response.read())
 
     def cudy_summary(self) -> str:
-        paths = ("/api/state", "/api/cudy/usage", "/api/cudy/events?limit=10")
-        values = []
+        def get(path: str) -> dict:
+            try:
+                value = self._get(path)
+                return value if isinstance(value, dict) else {}
+            except (urllib.error.URLError, OSError, ValueError):
+                return {}
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="cudy") as executor:
-            futures = [executor.submit(self._get, path) for path in paths]
-            for future in futures:
-                try:
-                    value = future.result()
-                    values.append(value if isinstance(value, dict) else {})
-                except (urllib.error.URLError, OSError, ValueError):
-                    values.append({})
-        return format_cudy_summary(*values)
+            state = executor.submit(get, "/api/state")
+            events = executor.submit(get, "/api/cudy/events?limit=10")
+            plan = get("/api/cudy/config")
+            path = "/api/cudy/usage"
+            day = int(cudy_number(plan, "reset_day"))
+            if 1 <= day <= 31:
+                now = datetime.fromtimestamp(time.time(), timezone.utc)
+                year, month = now.year, now.month
+                if now.day < min(day, calendar.monthrange(year, month)[1]):
+                    year, month = (year - 1, 12) if month == 1 else (year, month - 1)
+                start = datetime(year, month, min(day, calendar.monthrange(year, month)[1]), tzinfo=timezone.utc)
+                path += f"?days=1&since={int(start.timestamp())}"
+            usage = get(path)
+            if plan.get("plan_cap_bytes") is not None:
+                usage.setdefault("plan_cap_bytes", plan["plan_cap_bytes"])
+            return format_cudy_summary(state.result(), usage, events.result())
 
     def snapshot(self) -> dict:
         now = time.monotonic()
@@ -2295,7 +2329,7 @@ def format_sensor_status(snapshot: dict) -> str:
     ages = sensors.get("age_sec") or {}
     lines = ["Room sensors", f"Temperature: {status_value(sensors.get('temp_c'), ' °C')} · Humidity: {status_value(sensors.get('humidity_pct'), '%')}", f"Light: {status_value(sensors.get('light_raw'), ' raw', 0)} ({sensors.get('light_classification', 'unavailable')})"]
     labels = (("sensor_temp_c", "DHT11 temperature"), ("sensor_humidity_pct", "DHT11 humidity"), ("sensor_analog", "LDR"))
-    lines.append("Freshness: " + "; ".join(f"{label} {status_value(ages.get(key), 's', 0)}" for key, label in labels))
+    lines.append("Freshness: " + "; ".join(f"{label} {_format_duration(ages.get(key))}" for key, label in labels))
     return "\n".join(lines)
 
 
@@ -2325,8 +2359,20 @@ def format_device_status(snapshot: dict) -> str:
     for device in clients[:30]:
         badge = "TRUSTED" if device.get("trusted") else "UNKNOWN"
         name = " ".join(str(device.get("friendly_name") or device.get("hostname") or device.get("mac", "Device")).split())
-        lines.append(f"[{badge}] {name}")
-        lines.append(f"IP {device.get('ip') or 'unavailable'} · MAC {device.get('mac') or 'unavailable'} · {status_value(device.get('mbps'), ' Mbps', 2)}")
+        badges = [f"[{badge}]"]
+        if device.get("connection_label") in ("Wired LAN", "Stonet Wi-Fi", "Cudy Wi-Fi"):
+            badges.append(f"[{device['connection_label']}]")
+        if device.get("randomized_mac"):
+            badges.append("[Randomized MAC]")
+        lines.append(" ".join([*badges, name]))
+        mbps = device.get("mbps")
+        rate = status_value(mbps, " Mbps", 2)
+        if rate != "unavailable":
+            if mbps == 0:
+                rate = "Idle"
+            elif mbps < 1:
+                rate = status_value(mbps * 1000, " kbps", 0)
+        lines.append(f"IP {device.get('ip') or 'unavailable'} · MAC {device.get('mac') or 'unavailable'} · {rate}")
     if len(clients) > 30:
         lines.append(f"Showing 30 of {len(clients)} clients; see LabOps for the full list.")
     return "\n".join(lines)
@@ -2355,7 +2401,7 @@ def format_lab_status(snapshot: dict) -> str:
         lines.append("Watchdog: " + ", ".join(f"{counts.get(tier, 0)} {tier}" for tier in ("critical", "major", "minor", "info", "unavailable")))
         active = watchdog.get("active_alarms") or []
         for alarm in active[:5]:
-            lines.append(f"[{str(alarm.get('severity', '')).upper()}] {alarm.get('summary', '')} · {int(alarm.get('duration_sec', 0))}s")
+            lines.append(f"[{str(alarm.get('severity', '')).upper()}] {alarm.get('summary', '')} · {_format_duration(alarm.get('duration_sec', 0))}")
         if len(active) > 5:
             lines.append(f"{len(active) - 5} more active alarms; see /alerts.")
     return "\n".join(lines)
@@ -2384,38 +2430,39 @@ def format_watchdog_alert(alert: dict) -> str:
         if alert.get(key):
             lines.append(f"{label}: {alert[key]}")
     if alert.get("duration_sec") is not None:
-        lines.append(f"Duration: {int(alert['duration_sec'])}s · Flaps/24h: {int(alert.get('flaps_24h', 0))}")
-    lines.append(datetime.fromtimestamp(int(alert["timestamp"]), timezone.utc).isoformat())
+        lines.append(f"Duration: {_format_duration(alert['duration_sec'])} · Flaps/24h: {int(alert.get('flaps_24h', 0))}")
+    lines.append(_format_utc(alert.get("timestamp")))
     return "\n".join(lines)
 
 
 def format_watchdog_status(snapshot: dict) -> str:
     config = snapshot.get("config", snapshot.get("policy", {}))
-    muted_until = int(config.get("muted_until", 0))
-    mute = "muted until " + datetime.fromtimestamp(muted_until, timezone.utc).isoformat() if muted_until > time.time() else "unmuted"
-    tiers = watchdog_delivery_tiers(config)
-    enabled = ", ".join(tier.upper() for tier in ("info", "minor", "major", "critical", "cleared") if tiers.get(tier)) or "none"
-    lines = [f"Watchdog {'enabled' if config.get('enabled') else 'disabled'}; {mute}.", f"Signal notification tiers: {enabled}."]
     checks = snapshot.get("checks", [])
-    counts = {status: sum(c.get("status") == status for c in checks) for status in ("healthy", "firing", "unavailable", "disabled")}
-    lines.append("Checks: " + ", ".join(f"{count} {status}" for status, count in counts.items()))
-    # Active entities come first so a long healthy catalog cannot hide alarms.
-    ordered = sorted(checks, key=lambda c: c.get("status") not in ("firing", "unavailable"))
-    for check in ordered:
-        readings = check.get("readings") or [check]
-        for reading in readings:
-            state = reading.get("status", check.get("status", "unavailable"))
-            severity = str(reading.get("severity") or check.get("severity") or state).upper()
+    counts = {status: sum(c.get("status") == status for c in checks) for status in ("healthy", "disabled", "unavailable")}
+    alarms = []
+    for check in checks:
+        for reading in check.get("readings") or [check]:
+            if reading.get("status", check.get("status")) != "firing":
+                continue
+            severity = str(reading.get("severity") or check.get("severity") or "firing").upper()
             if severity == "WARNING":
                 severity = "MAJOR"
             name = check.get("name") or check.get("rule_id") or check.get("key", "Check")
-            entity = reading.get("entity")
-            if entity:
-                name += f" / {entity}"
-            value = reading.get("display_value") or reading.get("message") or check.get("message", "")
-            elapsed = int(reading.get("duration_sec", check.get("duration_sec", 0)))
-            lines.append(f"[{severity}] {name}: {state} · {elapsed}s — {value}")
-    return "\n".join(lines[:35])
+            if reading.get("entity"):
+                name += f" / {reading['entity']}"
+            cause = reading.get("probable_cause") or reading.get("message") or reading.get("display_value") or check.get("message", "")
+            elapsed = _format_duration(reading.get("duration_sec", check.get("duration_sec", 0)))
+            alarms.append(f"[{severity}] {name} · {elapsed} — {cause}")
+    lines = [f"Watchdog · {len(alarms)} firing", *alarms[:30]]
+    if len(alarms) > 30:
+        lines.append(f"{len(alarms) - 30} more firing in LabOps.")
+    lines.append("Checks: " + ", ".join(f"{count} {status}" for status, count in counts.items()))
+    muted_until = config.get("muted_until", 0)
+    if not config.get("enabled"):
+        lines.append("Watchdog disabled.")
+    elif muted_until > time.time():
+        lines.append(f"Signal muted until {_format_utc(muted_until)}.")
+    return "\n".join(lines)
 
 
 class AlertPoller:

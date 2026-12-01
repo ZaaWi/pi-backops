@@ -15,12 +15,65 @@ const maxDeviceClients = 256
 const maxWatchdogStates = 1024
 
 type DeviceClient struct {
-	MAC          string   `json:"mac"`
-	IP           string   `json:"ip"`
-	Hostname     string   `json:"hostname"`
-	Mbps         *float64 `json:"mbps"`
-	Trusted      bool     `json:"trusted"`
-	FriendlyName string   `json:"friendly_name"`
+	MAC             string   `json:"mac"`
+	IP              string   `json:"ip"`
+	Hostname        string   `json:"hostname"`
+	Mbps            *float64 `json:"mbps"`
+	Trusted         bool     `json:"trusted"`
+	FriendlyName    string   `json:"friendly_name"`
+	ConnectionLabel string   `json:"connection_label"`
+	RandomizedMAC   bool     `json:"randomized_mac"`
+}
+
+const oldBearMAC = "88:A2:9E:3E:2B:71"
+const bearMAC = "88:A2:9E:3E:2B:70"
+
+func isRandomizedMAC(mac string) bool {
+	parsed, err := normalizeMAC(mac)
+	return err == nil && strings.ContainsRune("26AE", rune(parsed[1]))
+}
+
+func connectionLabel(mac, connType string) string {
+	switch mac {
+	case "D4:F7:D5:20:6A:DA", "D8:C4:97:F3:D3:CB", bearMAC, "BC:E0:01:D2:F1:C4":
+		return "Wired LAN"
+	}
+	kind := strings.ToLower(strings.TrimSpace(connType))
+	switch {
+	case strings.Contains(kind, "wifi"), strings.Contains(kind, "2.4g"), strings.Contains(kind, "5g"):
+		return "Cudy Wi-Fi"
+	case kind == "wired":
+		return "Stonet Wi-Fi"
+	default:
+		return ""
+	}
+}
+
+func formatClientRate(mbps *float64) string {
+	switch {
+	case mbps == nil:
+		return "Throughput unavailable"
+	case *mbps == 0:
+		return "Idle"
+	case *mbps < 1:
+		return fmt.Sprintf("%.0f kbps", *mbps*1000)
+	default:
+		return fmt.Sprintf("%.2f Mbps", *mbps)
+	}
+}
+
+func (d DeviceClient) cause() string {
+	parts := []string{"MAC " + d.MAC}
+	if d.IP != "" {
+		parts = append(parts, "IP "+d.IP)
+	}
+	if d.ConnectionLabel != "" {
+		parts = append(parts, d.ConnectionLabel)
+	}
+	if d.RandomizedMAC {
+		parts = append(parts, "[Randomized MAC]")
+	}
+	return strings.Join(append(parts, formatClientRate(d.Mbps)), " · ")
 }
 
 func normalizeMAC(raw string) (string, error) {
@@ -59,38 +112,33 @@ func connectedClients(state map[string]any, now int64, p WatchdogPolicy) ([]Devi
 	unique := map[string]DeviceClient{}
 	for _, item := range raw {
 		row := object(item)
-		for _, key := range []string{"connected", "online"} {
-			if row[key] == false {
-				goto nextClient
-			}
-		}
-		if status := strings.ToLower(text(row["status"])); status == "offline" || status == "disconnected" {
+		status := strings.ToLower(strings.TrimSpace(text(row["status"])))
+		if row["connected"] == false || row["online"] == false || status == "offline" || status == "disconnected" {
 			continue
 		}
-		{
-			mac, err := normalizeMAC(text(row["mac"]))
-			if err != nil {
-				return nil, fmt.Errorf("client snapshot has invalid MAC")
-			}
-			device := DeviceClient{MAC: mac, IP: deviceText(row["ip"]), Hostname: deviceText(row["hostname"])}
-			up, e1 := requireNumber(row, "up_kbps")
-			down, e2 := requireNumber(row, "down_kbps")
-			if e1 == nil && e2 == nil && up >= 0 && down >= 0 {
-				device.Mbps = valuePtr((up + down) / 1000)
-			}
-			if known, exists := p.KnownDevices[mac]; exists {
-				device.Trusted = true
-				device.FriendlyName = known.Name
-			}
-			if device.FriendlyName == "" {
-				device.FriendlyName = device.Hostname
-			}
-			if device.FriendlyName == "" {
-				device.FriendlyName = mac
-			}
-			unique[mac] = device
+		mac, err := normalizeMAC(text(row["mac"]))
+		if err != nil {
+			return nil, fmt.Errorf("client snapshot has invalid MAC")
 		}
-	nextClient:
+		device := DeviceClient{MAC: mac, IP: deviceText(row["ip"]), Hostname: deviceText(row["hostname"])}
+		device.ConnectionLabel = connectionLabel(mac, text(row["conn_type"]))
+		device.RandomizedMAC = isRandomizedMAC(mac)
+		up, e1 := optionalClientRate(row, "up_kbps")
+		down, e2 := optionalClientRate(row, "down_kbps")
+		if e1 == nil && e2 == nil && up >= 0 && down >= 0 {
+			device.Mbps = valuePtr((up + down) / 1000)
+		}
+		if known, exists := p.KnownDevices[mac]; exists {
+			device.Trusted = true
+			device.FriendlyName = known.Name
+		}
+		if device.FriendlyName == "" {
+			device.FriendlyName = device.Hostname
+		}
+		if device.FriendlyName == "" {
+			device.FriendlyName = mac
+		}
+		unique[mac] = device
 	}
 	out := make([]DeviceClient, 0, len(unique))
 	for _, device := range unique {
@@ -99,6 +147,68 @@ func connectedClients(state map[string]any, now int64, p WatchdogPolicy) ([]Devi
 	sort.Slice(out, func(i, j int) bool { return out[i].MAC < out[j].MAC })
 	return out, nil
 }
+func optionalClientRate(row map[string]any, key string) (float64, error) {
+	if row[key] == nil {
+		return 0, nil
+	}
+	return requireNumber(row, key)
+}
+
+func (w *watchdog) bandwidthSamples(now int64, p WatchdogPolicy, in watchdogInput) []metricSample {
+	const rule = "cudy_bandwidth_hog"
+	clients, err := connectedClients(in.State, now, p)
+	if message := in.Errors[rule]; message != "" {
+		err = fmt.Errorf("%s", message)
+	}
+	top := DeviceClient{}
+	rate := 0.0
+	for _, client := range clients {
+		if client.Mbps != nil && *client.Mbps > rate {
+			top = client
+			rate = *client.Mbps
+		}
+	}
+	current := metricValue("clients", 0, "Idle", "No active client traffic", "api-server")
+	if err != nil {
+		current = unavailable("clients", err.Error())
+	} else if top.MAC != "" {
+		current = metricValue(top.FriendlyName, rate, formatClientRate(top.Mbps), top.cause(), "api-server")
+		current.EntityKey = top.MAC
+	}
+	out := []metricSample{current}
+
+	// Resolve older incidents even when the busiest client changes.
+	prefix := rule + ":"
+	active := []string{}
+	for key, st := range w.states {
+		id, matches := strings.CutPrefix(key, prefix)
+		if matches && id != current.EntityKey && id != current.Entity && (st.Severity != "" || st.GapSince != 0 || len(st.Holds) > 0) {
+			active = append(active, id)
+		}
+	}
+	sort.Strings(active)
+	for _, id := range active {
+		name := id
+		if device, ok := p.KnownDevices[id]; ok {
+			name = device.Name
+		} else {
+			for _, client := range clients {
+				if client.MAC == id {
+					name = client.FriendlyName
+					break
+				}
+			}
+		}
+		s := metricValue(name, 0, "Idle", "No longer the busiest online client", "api-server")
+		if err != nil {
+			s = unavailable(name, err.Error())
+		}
+		s.EntityKey = id
+		out = append(out, s)
+	}
+	return out
+}
+
 func seedKnownDevices(p *WatchdogPolicy, clients []DeviceClient, now int64) {
 	if p.KnownDevices == nil {
 		p.KnownDevices = map[string]KnownDevice{}
@@ -174,11 +284,7 @@ func (w *watchdog) deviceSamples(now int64, p WatchdogPolicy, r WatchdogRule, in
 		cause := fmt.Sprintf("MAC %s disconnected", mac)
 		display := name + " offline"
 		if connected {
-			rate := "unavailable"
-			if device.Mbps != nil {
-				rate = fmt.Sprintf("%.2f", *device.Mbps)
-			}
-			cause = fmt.Sprintf("MAC %s · IP %s · hostname %s · %s Mbps", mac, device.IP, device.Hostname, rate)
+			cause = device.cause()
 			display = device.FriendlyName + " online"
 			if trusted && r.ID == "unknown_device_joined" {
 				cause = "Device is trusted by policy; " + cause
@@ -189,13 +295,49 @@ func (w *watchdog) deviceSamples(now int64, p WatchdogPolicy, r WatchdogRule, in
 		}
 		s := metricValue(mac, value, display, cause, "api-server")
 		s.Fault = fault
+		s.Online = connected
 		out = append(out, s)
 	}
 	return out
 }
 
-// Migration must commit a fresh seeding snapshot before either new rule runs.
-// Failed API reads/commits leave evaluation paused and are retried on startup.
+func applyWatchdogAlarmDefaults(p *WatchdogPolicy) {
+	defaults := defaultWatchdogPolicy()
+	for id, r := range p.Rules {
+		if r.RecoverySec == 0 {
+			r.RecoverySec = defaults.Rules[id].RecoverySec
+		}
+		switch id {
+		case "cudy_quota", "cudy_collector_freshness", "sensor_streams_health", "ingestor_rollup_lag":
+			if r.DurationSec == 0 {
+				r.DurationSec = defaults.Rules[id].DurationSec
+			}
+		}
+		if id == "cudy_quota" {
+			for i, c := range r.Conditions {
+				if c.Op == "stalled" {
+					r.Conditions[i].Enabled = false
+					r.Conditions[i].Severity = "info"
+				}
+			}
+		}
+		p.Rules[id] = r
+	}
+	if old, exists := p.KnownDevices[oldBearMAC]; exists {
+		if current, ok := p.KnownDevices[bearMAC]; ok {
+			current.WatchPresence = old.WatchPresence || current.WatchPresence
+			p.KnownDevices[bearMAC] = current
+		} else {
+			old.MAC = bearMAC
+			p.KnownDevices[bearMAC] = old
+		}
+		delete(p.KnownDevices, oldBearMAC)
+	}
+	p.NotifySeverities = defaults.NotifySeverities
+	p.AlarmDefaultsApplied = true
+}
+
+// Older schemas need a complete client snapshot before their new device rules run.
 func (s *server) prepareWatchdogPolicy(ctx context.Context) error {
 	if s.st == nil {
 		return nil
@@ -206,11 +348,13 @@ func (s *server) prepareWatchdogPolicy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	p, migrate, err := migrateWatchdogPolicy(raw)
+	p, seed, err := migrateWatchdogPolicy(raw)
 	if err != nil {
 		return err
 	}
-	if migrate {
+	reason := "Apply Watchdog v3 alarm defaults"
+	if seed {
+		reason = "Migrate Watchdog v3 and seed connected trusted devices"
 		var state map[string]any
 		if err = s.watchdog.getJSON(ctx, "/api/state", &state); err != nil {
 			return fmt.Errorf("migration needs client snapshot: %w", err)
@@ -221,6 +365,12 @@ func (s *server) prepareWatchdogPolicy(ctx context.Context) error {
 			return err
 		}
 		seedKnownDevices(&p, clients, now)
+	}
+	updateDefaults := !p.AlarmDefaultsApplied
+	if updateDefaults {
+		applyWatchdogAlarmDefaults(&p)
+	}
+	if seed || updateDefaults {
 		if err := validateWatchdogPolicy(p); err != nil {
 			return err
 		}
@@ -229,7 +379,7 @@ func (s *server) prepareWatchdogPolicy(ctx context.Context) error {
 			var before map[string]any
 			_ = json.Unmarshal(raw, &before)
 			entries := diffDocs(before, policyDoc(p))
-			if err = s.st.saveWithAudit(ctx, "watchdog", next, version+1, "system-migration", "Migrate Watchdog v3 and seed connected trusted devices", entries); err != nil {
+			if err = s.st.saveWithAudit(ctx, "watchdog", next, version+1, "system-migration", reason, entries); err != nil {
 				return err
 			}
 			version++

@@ -134,6 +134,7 @@ func (s *server) saveWatchdogPolicy(ctx context.Context, p WatchdogPolicy, expec
 	if err != nil {
 		return controlResult{}, 503, fmt.Errorf("stored policy invalid: %w", err)
 	}
+	p.AlarmDefaultsApplied = before.AlarmDefaultsApplied
 	entries := diffDocs(policyDoc(before), policyDoc(p))
 	if len(entries) == 0 {
 		entries = []auditEntry{{Field: "policy", Before: mustRaw(before), After: mustRaw(p)}}

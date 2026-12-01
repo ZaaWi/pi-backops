@@ -28,7 +28,7 @@ type trendPoint struct {
 	Value float64
 }
 type metricSample struct {
-	Entity                               string
+	Entity, EntityKey                    string
 	Value                                *float64
 	Display, Source, Cause, Trend, Error string
 	Fault                                bool
@@ -36,6 +36,20 @@ type metricSample struct {
 	Online                               bool
 	PaceEligible                         bool
 	RateMBPerHour                        *float64
+}
+
+func formatDurationHuman(sec int64) string {
+	sec = max(0, sec)
+	switch {
+	case sec >= 86400:
+		return fmt.Sprintf("%dd %dh", sec/86400, sec%86400/3600)
+	case sec >= 3600:
+		return fmt.Sprintf("%dh %dm", sec/3600, sec%3600/60)
+	case sec >= 60:
+		return fmt.Sprintf("%dm %ds", sec/60, sec%60)
+	default:
+		return fmt.Sprintf("%ds", sec)
+	}
 }
 
 func valuePtr(v float64) *float64 { return &v }
@@ -190,6 +204,9 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 	if r.Category == "cluster" {
 		entity = "cluster"
 	}
+	if r.ID == "cudy_bandwidth_hog" {
+		return w.bandwidthSamples(now, p, in)
+	}
 	if message := in.Errors[r.ID]; message != "" && r.ID != "unknown_device_joined" && r.ID != "known_device_presence" {
 		if r.ID == "node_ready" {
 			out := []metricSample{}
@@ -225,10 +242,16 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 			return []metricSample{unavailable(entity, "connection state missing")}
 		}
 		n := 0.0
+		status := "Disconnected"
 		if up {
 			n = 1
+			status = "Connected"
 		}
-		s := metricValue(entity, n, fmt.Sprintf("%s connected=%t", name, up), fmt.Sprintf("Router %s connected=%t", name, up), "api-server")
+		link := "Cellular WAN"
+		if name == "wan" {
+			link = "Wired WAN"
+		}
+		s := metricValue(entity, n, status, link+" "+strings.ToLower(status), "api-server")
 		s.Fault = !up
 		return []metricSample{s}
 	case "cudy_band_ca":
@@ -247,41 +270,21 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 			return []metricSample{unavailable(entity, "carrier aggregation telemetry missing")}
 		}
 		ca := caCount > 1 || sccCount > 0 || active
-		s := metricValue(entity, band, fmt.Sprintf("Band %.0f · CA %t", band, ca), fmt.Sprintf("Current LTE band %.0f; carrier aggregation active=%t", band, ca), "api-server")
+		status := "inactive"
+		if ca {
+			status = "active"
+		}
+		display := fmt.Sprintf("Band %.0f · CA %s", band, status)
+		s := metricValue(entity, band, display, display, "api-server")
 		s.CA = ca
 		return []metricSample{s}
-	case "cudy_bandwidth_hog":
-		v, err := area("clients")
-		if err != nil {
-			return []metricSample{unavailable(entity, err.Error())}
-		}
-		clients, ok := v["clients"].([]any)
-		if !ok {
-			return []metricSample{unavailable(entity, "client list missing")}
-		}
-		top := 0.0
-		identity := "No active clients"
-		for _, raw := range clients {
-			client := object(raw)
-			up, e1 := requireNumber(client, "up_kbps")
-			down, e2 := requireNumber(client, "down_kbps")
-			if e1 != nil || e2 != nil {
-				return []metricSample{unavailable(entity, "client throughput missing")}
-			}
-			rate := (up + down) / 1000
-			if rate >= top {
-				top = rate
-				identity = fmt.Sprintf("MAC %s · IP %s", text(client["mac"]), text(client["ip"]))
-			}
-		}
-		return []metricSample{metricValue(entity, top, fmt.Sprintf("%.2f Mbps", top), identity, "api-server")}
 	case "cudy_collector_freshness":
 		ts, err := requireNumber(object(in.State["cellular"]), "ts")
 		if err != nil || ts <= 0 || ts > float64(now+60) {
 			return []metricSample{unavailable(entity, "collector timestamp missing/invalid")}
 		}
 		age := max(0, float64(now)-ts)
-		return []metricSample{metricValue(entity, age, fmt.Sprintf("%.0f sec", age), "Age of cellular telemetry from the Cudy collector", "api-server")}
+		return []metricSample{metricValue(entity, age, formatDurationHuman(int64(age)), "Age of cellular telemetry from the Cudy collector", "api-server")}
 	case "cudy_quota":
 		s := w.quotaSample(now, in)
 		for _, c := range r.Conditions {
@@ -357,7 +360,7 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 				continue
 			}
 			age := float64(max(int64(0), now-ts))
-			out = append(out, metricValue(id, age, fmt.Sprintf("%.0f sec · %s", age, sensorLabel(name)), sensorLabel(name)+" stream "+name, "Redis RAM"))
+			out = append(out, metricValue(id, age, formatDurationHuman(int64(age))+" · "+sensorLabel(name), sensorLabel(name)+" stream "+name, "Redis RAM"))
 		}
 		return out
 	case "ingestor_rollup_lag":
@@ -376,7 +379,7 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 			}
 		}
 		age := float64(now - oldest)
-		return []metricSample{metricValue(entity, age, fmt.Sprintf("%.0f sec", age), "Oldest unrolled dirty hour: "+metric, "Redis RAM")}
+		return []metricSample{metricValue(entity, age, formatDurationHuman(int64(age)), "Oldest unrolled dirty hour: "+metric, "Redis RAM")}
 	case "node_disk_usage", "node_memory_usage":
 		out := []metricSample{}
 		for _, node := range watchdogNodes {
@@ -397,7 +400,9 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 				if m.DiskGrowth != nil {
 					s.Trend = fmt.Sprintf("24h disk growth %+.3f GiB", *m.DiskGrowth/(1<<30))
 					if *m.DiskGrowth > 0 {
-						s.Trend += fmt.Sprintf("; available space at this pace: %.1f days", avail / *m.DiskGrowth)
+						if days := avail / *m.DiskGrowth; days <= 365 {
+							s.Trend += fmt.Sprintf(" · available space at this pace %.1f days", days)
+						}
 					}
 				}
 				out = append(out, s)
@@ -429,10 +434,13 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 						found = true
 						ready := c.Status == "True"
 						v := 0.0
+						status := "Not Ready"
 						if ready {
 							v = 1
+							status = "Ready"
 						}
-						s := metricValue(name, v, fmt.Sprintf("%s Ready=%t", name, ready), name+" Kubernetes Ready condition="+c.Status, "Kubernetes API")
+						display := name + " " + status
+						s := metricValue(name, v, display, display, "Kubernetes API")
 						s.Fault = !ready
 						out = append(out, s)
 					}
@@ -467,7 +475,12 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 			}
 		}
 		sort.Strings(names)
-		return []metricSample{metricValue(entity, float64(count), fmt.Sprintf("%d unavailable workloads", count), "Unavailable workloads: "+strings.Join(names, ", "), "Kubernetes API")}
+		display := fmt.Sprintf("%d unavailable workloads", count)
+		cause := display
+		if count > 0 {
+			cause = "Unavailable workloads: " + strings.Join(names, ", ")
+		}
+		return []metricSample{metricValue(entity, float64(count), display, cause, "Kubernetes API")}
 	case "postgres_backup_health":
 		if csvSet(p.IgnoredNamespaces)["database"] {
 			return []metricSample{unavailable(entity, "Database excluded by policy")}
@@ -494,10 +507,13 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 			failed = failed || c.Type == "Failed" && c.Status == "True"
 		}
 		v := 0.0
+		result := "succeeded"
 		if failed {
 			v = 1
+			result = "failed"
 		}
-		s := metricValue(entity, v, fmt.Sprintf("%s failed=%t", j.Metadata.Name, failed), "Latest terminal backup Job "+j.Metadata.Name, "Kubernetes API")
+		display := j.Metadata.Name + " " + result
+		s := metricValue(entity, v, display, display, "Kubernetes API")
 		s.Fault = failed
 		return []metricSample{s}
 	}
@@ -519,12 +535,19 @@ func (w *watchdog) quotaSample(now int64, in watchdogInput) metricSample {
 	used := 0.0
 	start, end := watchdogCycleBounds(time.Unix(now, 0).UTC(), int(number(in.Plan["reset_day"])))
 	coverage := ""
+	if cycle["source"] == "raw" || number(cycle["start_ts"]) > float64(start+7200) || cycle["reason"] == "insufficient_history_coverage" {
+		return fail("Insufficient billing-cycle history coverage")
+	}
 	if cycle["available"] == true {
+		first, err := requireNumber(cycle, "start_ts")
+		if err != nil || first <= 0 {
+			return fail("Cycle start missing/invalid")
+		}
 		used, err = requireNumber(cycle, "delta_bytes")
 		if err != nil || used < 0 {
 			return fail("Cycle delta missing/invalid")
 		}
-		coverage = "observed since " + time.Unix(int64(number(cycle["start_ts"])), 0).UTC().Format("2006-01-02")
+		coverage = "observed since " + time.Unix(int64(first), 0).UTC().Format("2006-01-02")
 	} else {
 		config := object(in.Usage["config"])
 		if config["monthly_stats_enabled"] != true || int(number(config["start_date"])) != int(number(in.Plan["reset_day"])) {

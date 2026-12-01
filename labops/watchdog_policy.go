@@ -20,8 +20,7 @@ type RuleCondition struct {
 	Op        string  `json:"op"`
 	Threshold float64 `json:"threshold"`
 	Label     string  `json:"label"`
-	// Optional condition-specific hold; stalled traffic needs three hours while
-	// quota percentage thresholds can fire immediately.
+	// Optional condition-specific hold for stalled traffic.
 	DurationSec int `json:"duration_sec,omitempty"`
 }
 type WatchdogRule struct {
@@ -34,6 +33,7 @@ type WatchdogRule struct {
 	Enabled         bool            `json:"enabled"`
 	Hysteresis      float64         `json:"hysteresis"`
 	DurationSec     int             `json:"duration_sec"`
+	RecoverySec     int             `json:"recovery_sec,omitempty"`
 	CooldownSec     int             `json:"cooldown_sec"`
 	SuggestedAction string          `json:"suggested_action"`
 	Conditions      []RuleCondition `json:"conditions"`
@@ -48,14 +48,15 @@ type KnownDevice struct {
 }
 
 type WatchdogPolicy struct {
-	KnownDevices      map[string]KnownDevice  `json:"known_devices"`
-	SchemaVersion     int                     `json:"schema_version"`
-	Enabled           bool                    `json:"enabled"`
-	Recipients        string                  `json:"recipients"`
-	NotifySeverities  map[string]bool         `json:"notify_severities"`
-	MutedUntil        int64                   `json:"muted_until"`
-	IgnoredNamespaces string                  `json:"ignored_namespaces"`
-	Rules             map[string]WatchdogRule `json:"rules"`
+	KnownDevices         map[string]KnownDevice  `json:"known_devices"`
+	AlarmDefaultsApplied bool                    `json:"alarm_defaults_applied,omitempty"`
+	SchemaVersion        int                     `json:"schema_version"`
+	Enabled              bool                    `json:"enabled"`
+	Recipients           string                  `json:"recipients"`
+	NotifySeverities     map[string]bool         `json:"notify_severities"`
+	MutedUntil           int64                   `json:"muted_until"`
+	IgnoredNamespaces    string                  `json:"ignored_namespaces"`
+	Rules                map[string]WatchdogRule `json:"rules"`
 }
 
 var alarmSeverities = []string{"info", "minor", "major", "critical", "cleared"}
@@ -69,25 +70,28 @@ func defaultWatchdogPolicy() WatchdogPolicy {
 		{ID: "unknown_device_joined", Category: "cudy", Name: "Unknown device joined", Description: "An unrecognized MAC is connected to the router; trusting it or disconnecting clears its incident.", Kind: "boolean", Enabled: true, CooldownSec: 1800, SuggestedAction: "Identify the device before trusting its MAC; review router access if it is unexpected.", Conditions: []RuleCondition{condition("unknown", "major", "bool", 0, "Unrecognized MAC connected")}},
 		{ID: "known_device_presence", Category: "cudy", Name: "Known device presence", Description: "Join/leave events for trusted devices with presence watching enabled.", Kind: "boolean", Enabled: true, CooldownSec: 300, SuggestedAction: "Review the trusted device's expected presence and network connection.", Conditions: []RuleCondition{condition("online", "info", "bool", 0, "Watched known device online")}},
 		{ID: "cudy_cellular_wan", Category: "cudy", Name: "Cellular WAN", Description: "Primary LTE connection, independent of the Ethernet WAN port.", Kind: "boolean", Enabled: true, DurationSec: 60, CooldownSec: 1800, SuggestedAction: "Check SIM registration, antenna signal and router uplink status.", Conditions: []RuleCondition{condition("disconnected", "critical", "bool", 0, "Cellular disconnected")}},
-		{ID: "cudy_quota", Category: "cudy", Name: "Billing-cycle quota", Description: "Observed cycle traffic against the operator plan; also checks idle counters and unused quota pace.", Unit: "%", Kind: "numeric", Enabled: true, Hysteresis: 2, CooldownSec: 86400, SuggestedAction: "Review the plan allowance/reset date and top clients in the Pi dashboard before changing limits.", Conditions: []RuleCondition{condition("minor", "minor", ">", 75, "Quota high"), condition("major", "major", ">", 90, "Quota very high"), condition("critical", "critical", ">", 96, "Quota exhausted"), condition("pace", "info", "pace_low", 30, "Low usage after cycle day 22"), {ID: "stalled", Enabled: true, Severity: "major", Op: "stalled", Threshold: 0, Label: "Online counter stalled (0 MB/h)", DurationSec: 10800}}},
+		{ID: "cudy_quota", Category: "cudy", Name: "Billing-cycle quota", Description: "Observed cycle traffic against the operator plan; also checks idle counters and unused quota pace.", Unit: "%", Kind: "numeric", Enabled: true, Hysteresis: 2, DurationSec: 120, CooldownSec: 86400, SuggestedAction: "Review the plan allowance/reset date and top clients in the Pi dashboard before changing limits.", Conditions: []RuleCondition{condition("minor", "minor", ">", 75, "Quota high"), condition("major", "major", ">", 90, "Quota very high"), condition("critical", "critical", ">", 96, "Quota exhausted"), condition("pace", "info", "pace_low", 30, "Low usage after cycle day 22"), {ID: "stalled", Severity: "info", Op: "stalled", Threshold: 0, Label: "Online counter stalled (0 MB/h)", DurationSec: 10800}}},
 		{ID: "cudy_band_ca", Category: "cudy", Name: "LTE band & aggregation", Description: "Target band 7 and carrier aggregation; the boolean condition compares the target band or missing CA.", Unit: "band", Kind: "numeric", Enabled: true, DurationSec: 300, CooldownSec: 3600, SuggestedAction: "Inspect radio signal, antenna placement and the router's band/CA configuration.", Conditions: []RuleCondition{condition("band_ca", "minor", "bool", 7, "Band differs from target or CA dropped")}},
 		{ID: "cudy_bandwidth_hog", Category: "cudy", Name: "Top client bandwidth", Description: "Combined upload/download rate of the busiest client, identified by MAC and IP.", Unit: "Mbps", Kind: "numeric", Enabled: true, Hysteresis: 3, DurationSec: 180, CooldownSec: 1800, SuggestedAction: "Identify the client and review downloads, backups or streaming before applying traffic limits.", Conditions: []RuleCondition{condition("info", "info", ">", 30, "Busy client"), condition("minor", "minor", ">", 60, "Heavy client")}},
 		{ID: "cudy_reconnects", Category: "cudy", Name: "Cellular reconnects", Description: "Distinct connection-up events in the past 60 minutes.", Unit: "count", Kind: "numeric", Enabled: true, CooldownSec: 3600, SuggestedAction: "Inspect LTE signal trends and connectivity events for unstable radio or power.", Conditions: []RuleCondition{condition("minor", "minor", ">", 2, "3+ reconnects/hour"), condition("major", "major", ">", 5, "6+ reconnects/hour")}},
-		{ID: "cudy_collector_freshness", Category: "cudy", Name: "Collector freshness", Description: "Age of the latest cellular telemetry from the Cudy collector.", Unit: "sec", Kind: "numeric", Enabled: true, CooldownSec: 1800, SuggestedAction: "Check the Cudy collector, MQTT connectivity and router availability.", Conditions: []RuleCondition{condition("major", "major", ">", 300, "Collector delayed"), condition("critical", "critical", ">", 900, "Collector stale")}},
+		{ID: "cudy_collector_freshness", Category: "cudy", Name: "Collector freshness", Description: "Age of the latest cellular telemetry from the Cudy collector.", Unit: "sec", Kind: "numeric", Enabled: true, DurationSec: 60, CooldownSec: 1800, SuggestedAction: "Check the Cudy collector, MQTT connectivity and router availability.", Conditions: []RuleCondition{condition("major", "major", ">", 300, "Collector delayed"), condition("critical", "critical", ">", 900, "Collector stale")}},
 		{ID: "cudy_wired_wan", Category: "cudy", Name: "Wired WAN", Description: "Optional Ethernet/DHCP WAN; off by default for the LTE-primary setup.", Kind: "boolean", Enabled: false, DurationSec: 60, CooldownSec: 1800, SuggestedAction: "Check Ethernet cabling and DHCP only if wired WAN is intended to be in use.", Conditions: []RuleCondition{condition("disconnected", "minor", "bool", 0, "Wired WAN disconnected")}},
 		{ID: "room_temperature", Category: "sensors", Name: "Room temperature", Description: "Latest DHT11 temperature, with independent high and low bounds.", Unit: "°C", Kind: "numeric", Enabled: true, Hysteresis: 1, DurationSec: 180, CooldownSec: 1800, SuggestedAction: "Check room ventilation/heating and compare the DHT11 reading with a reference thermometer.", Conditions: []RuleCondition{condition("high", "minor", ">", 29, "High temperature"), condition("very_high", "major", ">", 34, "Very high temperature"), condition("low", "minor", "<", 15, "Low temperature"), condition("very_low", "major", "<", 10, "Very low temperature")}},
 		{ID: "room_humidity", Category: "sensors", Name: "Room humidity", Description: "Latest DHT11 relative humidity, with high and low bounds.", Unit: "%", Kind: "numeric", Enabled: true, Hysteresis: 2, DurationSec: 300, CooldownSec: 1800, SuggestedAction: "Check ventilation, condensation or excessive dryness and verify sensor placement.", Conditions: []RuleCondition{condition("high", "minor", ">", 72, "High humidity"), condition("very_high", "major", ">", 82, "Very high humidity"), condition("low", "minor", "<", 28, "Low humidity")}},
 		{ID: "ambient_light", Category: "sensors", Name: "Ambient light", Description: "Raw LDR value; enable after calibrating for local lighting.", Unit: "raw", Kind: "numeric", Enabled: false, Hysteresis: 30, DurationSec: 600, CooldownSec: 1800, SuggestedAction: "Check room lighting and calibrate LDR limits to the installed sensor.", Conditions: []RuleCondition{condition("bright", "info", ">", 850, "Bright"), condition("dark", "info", "<", 80, "Dark")}},
-		{ID: "sensor_streams_health", Category: "sensors", Name: "Sensor streams", Description: "Individual freshness of DHT11 temperature, DHT11 humidity and LDR streams in Redis RAM.", Unit: "sec", Kind: "numeric", Enabled: true, CooldownSec: 1800, SuggestedAction: "Check the named sensor publisher, MQTT bridge and ingestion path.", Conditions: []RuleCondition{condition("minor", "minor", ">", 300, "Sensor delayed"), condition("major", "major", ">", 900, "Sensor stale")}},
-		{ID: "ingestor_rollup_lag", Category: "pipeline", Name: "Ingestion rollup lag", Description: "Age of the oldest dirty hour awaiting rollup, read exclusively from Redis RAM.", Unit: "sec", Kind: "numeric", Enabled: true, CooldownSec: 3600, SuggestedAction: "Inspect ingestor logs, backlog and database availability; do not query telemetry tables from the watchdog.", Conditions: []RuleCondition{condition("minor", "minor", ">", 5400, "Rollup delayed"), condition("major", "major", ">", 10800, "Rollup stalled")}},
+		{ID: "sensor_streams_health", Category: "sensors", Name: "Sensor streams", Description: "Individual freshness of DHT11 temperature, DHT11 humidity and LDR streams in Redis RAM.", Unit: "sec", Kind: "numeric", Enabled: true, DurationSec: 60, CooldownSec: 1800, SuggestedAction: "Check the named sensor publisher, MQTT bridge and ingestion path.", Conditions: []RuleCondition{condition("minor", "minor", ">", 300, "Sensor delayed"), condition("major", "major", ">", 900, "Sensor stale")}},
+		{ID: "ingestor_rollup_lag", Category: "pipeline", Name: "Ingestion rollup lag", Description: "Age of the oldest dirty hour awaiting rollup, read exclusively from Redis RAM.", Unit: "sec", Kind: "numeric", Enabled: true, DurationSec: 120, CooldownSec: 3600, SuggestedAction: "Inspect ingestor logs, backlog and database availability; do not query telemetry tables from the watchdog.", Conditions: []RuleCondition{condition("minor", "minor", ">", 5400, "Rollup delayed"), condition("major", "major", ">", 10800, "Rollup stalled")}},
 		{ID: "node_disk_usage", Category: "cluster", Name: "Node root disk", Description: "Real root filesystem usage on the-bear and vaio-server, with capacity and growth context.", Unit: "%", Kind: "numeric", Enabled: true, Hysteresis: 2, DurationSec: 120, CooldownSec: 1800, SuggestedAction: "Inspect filesystem growth and retention; prune unused images/logs only after operator review.", Conditions: []RuleCondition{condition("minor", "minor", ">", 70, "Disk filling"), condition("major", "major", ">", 82, "Disk nearly full"), condition("critical", "critical", ">", 92, "Disk critically full")}},
 		{ID: "node_memory_usage", Category: "cluster", Name: "Node RAM", Description: "Host RAM utilization from MemTotal minus MemAvailable on each node.", Unit: "%", Kind: "numeric", Enabled: true, Hysteresis: 2, DurationSec: 180, CooldownSec: 1800, SuggestedAction: "Inspect memory-heavy workloads and limits before restarting or rescheduling anything.", Conditions: []RuleCondition{condition("minor", "minor", ">", 82, "RAM high"), condition("major", "major", ">", 90, "RAM very high"), condition("critical", "critical", ">", 95, "RAM critical")}},
 		{ID: "node_ready", Category: "cluster", Name: "Node Ready", Description: "Kubernetes node Ready condition on each node.", Kind: "boolean", Enabled: true, DurationSec: 60, CooldownSec: 1800, SuggestedAction: "Inspect node conditions, kubelet, network connectivity and power before recovery actions.", Conditions: []RuleCondition{condition("not_ready", "critical", "bool", 0, "Node NotReady")}},
 		{ID: "cluster_workload_health", Category: "cluster", Name: "Workload availability", Description: "Unavailable Deployment/StatefulSet replicas in monitored namespaces, with failing workload names.", Unit: "count", Kind: "numeric", Enabled: true, DurationSec: 120, CooldownSec: 1800, SuggestedAction: "Inspect the named workloads' events, readiness probes and resource requests.", Conditions: []RuleCondition{condition("major", "major", ">", 0, "1+ unavailable replica"), condition("critical", "critical", ">", 1, "2+ unavailable replicas")}},
 		{ID: "postgres_backup_health", Category: "cluster", Name: "PostgreSQL backup", Description: "Terminal result of the latest postgres-backup CronJob execution.", Kind: "boolean", Enabled: true, CooldownSec: 21600, SuggestedAction: "Inspect the latest backup Job logs and destination capacity, then verify a usable backup.", Conditions: []RuleCondition{condition("failed", "critical", "bool", 0, "Latest backup failed")}},
 	}
-	p := WatchdogPolicy{SchemaVersion: watchdogPolicySchema, KnownDevices: map[string]KnownDevice{}, Enabled: true, Recipients: "all", NotifySeverities: map[string]bool{"info": false, "minor": false, "major": true, "critical": true, "cleared": true}, IgnoredNamespaces: "mq-why,storage-system", Rules: map[string]WatchdogRule{}}
+	p := WatchdogPolicy{AlarmDefaultsApplied: true, SchemaVersion: watchdogPolicySchema, KnownDevices: map[string]KnownDevice{}, Enabled: true, Recipients: "all", NotifySeverities: map[string]bool{"info": false, "minor": false, "major": true, "critical": true, "cleared": true}, IgnoredNamespaces: "mq-why,storage-system", Rules: map[string]WatchdogRule{}}
 	for _, r := range rules {
+		if r.RecoverySec == 0 {
+			r.RecoverySec = 60
+		}
 		p.Rules[r.ID] = r
 	}
 	return p
@@ -204,7 +208,7 @@ func validateWatchdogPolicy(p WatchdogPolicy) error {
 		if strings.TrimSpace(r.Name) == "" || len(r.Name) > 120 || len(r.Description) > 1000 || len(r.SuggestedAction) > 2000 {
 			return fmt.Errorf("invalid rule text: %s", id)
 		}
-		if !finite(r.Hysteresis) || r.Hysteresis < 0 || r.Hysteresis > 1e6 || r.DurationSec < 0 || r.DurationSec > 86400 || r.CooldownSec < 0 || r.CooldownSec > 31*86400 {
+		if !finite(r.Hysteresis) || r.Hysteresis < 0 || r.Hysteresis > 1e6 || r.DurationSec < 0 || r.DurationSec > 86400 || r.RecoverySec < 0 || r.RecoverySec > 86400 || r.CooldownSec < 0 || r.CooldownSec > 31*86400 {
 			return fmt.Errorf("invalid timing/hysteresis: %s", id)
 		}
 		if len(r.Conditions) == 0 || len(r.Conditions) > 20 {
