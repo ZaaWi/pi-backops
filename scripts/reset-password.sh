@@ -113,27 +113,6 @@ choose_password() {
   done
 }
 
-offer_keychain() {
-  local account=$1 keychain_service=$2 answer escaped
-  if [[ $(uname -s) != Darwin ]] || ! command -v security >/dev/null; then
-    return
-  fi
-  ask 'Save the password in macOS Keychain? [y/N] ' answer
-  [[ "$answer" == [yY] ]] || return 0
-
-  # security -i reads the command from a pipe so the password stays out of argv.
-  export -n escaped
-  escaped=${password//\\/\\\\}
-  escaped=${escaped//\"/\\\"}
-  if printf 'add-generic-password -U -a "%s" -s "%s" -w "%s"\n' \
-      "$account" "$keychain_service" "$escaped" | security -i >/dev/null 2>&1; then
-    printf 'Saved in macOS Keychain.\n'
-  else
-    printf 'macOS Keychain save failed.\n' >&2
-    return 1
-  fi
-}
-
 # Keep Secret objects, kubectl diagnostics, and credential handling on the-bear.
 # Only the list operation returns data, limited to validated usernames.
 labops_remote() {
@@ -282,7 +261,7 @@ PYTHON
 }
 
 reset_labops() {
-  local dry_run=$1 default_username=admin username names name answer status=0 keychain_status=0
+  local dry_run=$1 default_username=admin username names name answer status=0
   local generated=0 password confirmation
   if ((dry_run)); then
     printf '%s\n' \
@@ -331,12 +310,9 @@ reset_labops() {
     20) die 'LabOps reset preparation failed on the-bear.' ;;
     21) die 'LabOps HTTPS preflight failed on the-bear. Expected HTTP 401 over verified TLS.' ;;
     22) die 'The LabOps Secret changed concurrently. Run the reset again.' ;;
-    24) printf 'The LabOps Secret was updated, but Traefik authentication verification failed.\n' >&2 ;;
+    24) die 'The LabOps Secret was updated, but Traefik authentication verification failed.' ;;
     *) die 'The LabOps update could not be confirmed. Check the current login before retrying.' ;;
   esac
-
-  offer_keychain "$username" "cluster/$cluster_host/labops" || keychain_status=$?
-  ((status == 0 && keychain_status == 0))
 }
 
 service=''
