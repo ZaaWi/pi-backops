@@ -15,12 +15,17 @@ import (
 	"reflect"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
 
+func validReason(reason string) bool {
+	return utf8.RuneCountInString(strings.TrimSpace(reason)) >= minReasonLength
+}
+
 const (
-	minReasonLength = 8
+	minReasonLength = 4
 	rolloutTimeout  = 120 * time.Second
 	openCodeTimeout = 90 * time.Second
 )
@@ -221,12 +226,8 @@ func (s *server) writeScope(w http.ResponseWriter, r *http.Request, d scopeDefin
 		return
 	}
 	reason := strings.TrimSpace(body.Reason)
-	minimum := minReasonLength
-	if d.Name == "watchdog" {
-		minimum = 4
-	}
-	if len(reason) < minimum {
-		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("a change reason of at least %d characters is required (§7)", minimum))
+	if !validReason(reason) {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("a change reason of at least %d characters is required (§7)", minReasonLength))
 		return
 	}
 	actor := strings.TrimSpace(body.Actor)

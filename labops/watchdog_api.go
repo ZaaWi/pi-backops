@@ -67,7 +67,7 @@ func (s *server) watchdogHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var reason string
-		if err := json.Unmarshal(body["reason"], &reason); err != nil || len(strings.TrimSpace(reason)) < 4 {
+		if err := json.Unmarshal(body["reason"], &reason); err != nil || !validReason(reason) {
 			writeJSONError(w, 400, "a change reason of at least 4 characters is required")
 			return
 		}
@@ -112,7 +112,7 @@ func (s *server) saveWatchdogPolicy(ctx context.Context, p WatchdogPolicy, expec
 	if s.st == nil || s.watchdog == nil {
 		return controlResult{}, 503, fmt.Errorf("watchdog store unavailable")
 	}
-	if len(strings.TrimSpace(reason)) < 4 {
+	if !validReason(reason) {
 		return controlResult{}, 400, fmt.Errorf("a change reason of at least 4 characters is required")
 	}
 	if err := validateWatchdogPolicy(p); err != nil {
@@ -261,7 +261,7 @@ func (s *server) alertsTestHandler(w http.ResponseWriter, r *http.Request) {
 			reason = strings.TrimSpace(body.Reason)
 		}
 	}
-	if len(reason) < 4 {
+	if !validReason(reason) {
 		writeJSONError(w, 400, "test reason must contain at least 4 characters")
 		return
 	}

@@ -2,10 +2,9 @@ import { useEffect, useState } from 'preact/hooks';
 import { catalog, catalogError, mutationBusy, submitScope, scopeErrors, scopes, auditItems, auditError, overview } from '../src/store';
 import type { AliasDescriptor, ScopeState, ScopeView } from './types';
 import { Code, EmptyState, PaginationBar, StatusChip } from './Shared';
-import { api } from './api';
+import { api, auditReasonLength } from './api';
 import { WatchdogPage } from './Watchdog';
-import { CudyCyclesCard } from './CudyCycles';
-import { href } from './router';
+import { CUDY_CYCLES_SCOPE, CUDY_CYCLES_TITLE, href } from './router';
 import type { SignalAccount, SignalSender } from './types';
 
 function validAliasName(name: string): boolean {
@@ -78,7 +77,7 @@ function AliasEditor({ def, st }: AliasEditorProps) {
 
   const submit = async () => {
     if (readOnly) { setResult({ ok: false, msg: 'Read-only mode: changes are refused.' }); return; }
-    if (reason.trim().length < 8) { setResult({ ok: false, msg: 'A change reason of at least 8 characters is required (§7).' }); return; }
+    if (auditReasonLength(reason) < 4) { setResult({ ok: false, msg: 'A change reason of at least 4 characters is required (§7).' }); return; }
     try {
       await submitScope(def.name, {
         reason: reason.trim(),
@@ -156,7 +155,7 @@ function AliasEditor({ def, st }: AliasEditorProps) {
         </label>
         <div className="actions-right">
           <textarea className="kd-reason" placeholder="Change reason (required; explains what changes and why)" value={reason} disabled={readOnly} onInput={e => setReason((e.target as HTMLTextAreaElement).value)} />
-          <button className="btn primary" type="button" disabled={readOnly || mutationBusy.value || reason.trim().length < 8} onClick={() => void submit()}>
+          <button className="btn primary" type="button" disabled={readOnly || mutationBusy.value || auditReasonLength(reason) < 4} onClick={() => void submit()}>
             Apply routing change
           </button>
         </div>
@@ -197,7 +196,7 @@ function DocumentEditor({ def, st }: DocumentEditorProps) {
 
   const submit = async () => {
     if (readOnly) { setResult({ ok: false, msg: 'Read-only mode: changes are refused.' }); return; }
-    if (reason.trim().length < 8) { setResult({ ok: false, msg: 'A change reason of at least 8 characters is required (§7).' }); return; }
+    if (auditReasonLength(reason) < 4) { setResult({ ok: false, msg: 'A change reason of at least 4 characters is required (§7).' }); return; }
     try {
       const out = await submitScope(def.name, { reason: reason.trim(), doc: values });
       setResult({ ok: true, msg: out.message || 'Settings applied and audited.' });
@@ -233,7 +232,7 @@ function DocumentEditor({ def, st }: DocumentEditorProps) {
         <span className="apply-mode"><StatusChip tone="ok">hot reload</StatusChip> {def.name === 'watchdog' ? 'Used on the next Watchdog check' : 'Observed by the bot in about 10 seconds'}</span>
         <div className="actions-right">
           <textarea className="kd-reason" placeholder="Change reason (required and audited)" value={reason} disabled={readOnly} onInput={e => setReason((e.target as HTMLTextAreaElement).value)} />
-          <button className="btn primary" type="button" disabled={readOnly || mutationBusy.value || !dirty || reason.trim().length < 8} onClick={() => void submit()}>Apply {def.name === 'watchdog' ? 'Watchdog' : 'Signal'} settings</button>
+          <button className="btn primary" type="button" disabled={readOnly || mutationBusy.value || !dirty || auditReasonLength(reason) < 4} onClick={() => void submit()}>Apply {def.name === 'watchdog' ? 'Watchdog' : 'Signal'} settings</button>
         </div>
       </div>
       {result && <p className={result.ok ? 'control-ok' : 'control-error'}>{result.msg}</p>}
@@ -260,7 +259,7 @@ function KeyEditor({ def, st }: KeyEditorProps) {
   const submit = async () => {
     if (readOnly) { setResult({ ok: false, msg: 'Read-only mode: changes are refused.' }); return; }
     if (value.trim().length < 4) { setResult({ ok: false, msg: 'A non-trivial key value is required.' }); return; }
-    if (reason.trim().length < 8) { setResult({ ok: false, msg: 'A change reason of at least 8 characters is required (§7).' }); return; }
+    if (auditReasonLength(reason) < 4) { setResult({ ok: false, msg: 'A change reason of at least 4 characters is required (§7).' }); return; }
     try {
       const out = await submitScope(def.name, { value: value.trim(), reason: reason.trim() });
       setResult({ ok: true, msg: out.message || 'Key updated and audited.' });
@@ -320,7 +319,7 @@ function KeyEditor({ def, st }: KeyEditorProps) {
       <button
         className="btn primary"
         type="button"
-        disabled={readOnly || mutationBusy.value || value.trim().length < 4 || reason.trim().length < 8}
+        disabled={readOnly || mutationBusy.value || value.trim().length < 4 || auditReasonLength(reason) < 4}
         onClick={() => void submit()}
       >
         {isAllowlist ? 'Replace allowed numbers' : isOpenRouter ? 'Validate & activate' : 'Rotate key'}
@@ -330,38 +329,22 @@ function KeyEditor({ def, st }: KeyEditorProps) {
   );
 }
 
-function ControlItem({ def }: { def: ScopeView }) {
+function ControlItem({ def, standalone = false }: { def: ScopeView; standalone?: boolean }) {
   if (def.name === 'watchdog') return <section className="control-item"><h3>{def.title}</h3><p>{def.help}</p><a className="btn" href={href('watchdog')}>Open Watchdog policy</a></section>;
   const st = scopes.value[def.name];
   const err = scopeErrors.value[def.name];
-  if (err) {
-    return (
-      <section className="control-item" data-scope={def.name}>
-        <div className="control-item-head">
-          <div><h3 className="control-item-title">{def.title}</h3><p className="control-item-help">{def.help}</p></div>
-          <span className="control-note">read-only mode</span>
-        </div>
-        <p className="control-error">load failed: {err}</p>
-      </section>
-    );
-  }
-  if (!st) {
-    return (
-      <section className="control-item" data-scope={def.name}>
-        <div className="control-item-head">
-          <div><h3 className="control-item-title">{def.title}</h3><p className="control-item-help">{def.help}</p></div>
-        </div>
-        <EmptyState text="Loading scope state…" />
-      </section>
-    );
-  }
   return (
-    <section className="control-item" data-scope={def.name}>
-      <div className="control-item-head">
+    <section className={standalone ? 'panel control-scope' : 'control-item'} data-scope={def.name}>
+      {!standalone && <div className="control-item-head">
         <div><h3 className="control-item-title">{def.title}</h3><p className="control-item-help">{def.help}</p></div>
-        <span className="control-note">{catalog.value?.readOnly ? 'Read-only mode' : 'Operator mode'}</span>
-      </div>
-      {def.masked ? <KeyEditor def={def} st={st} /> : def.aliasSchema ? <AliasEditor def={def} st={st} /> : def.fields.length ? <DocumentEditor def={def} st={st} /> : <EmptyState text="Read-only scope without an editor" />}
+        <span className="control-note">{err || catalog.value?.readOnly ? 'Read-only mode' : 'Operator mode'}</span>
+      </div>}
+      {err ? <p className="control-error">Load failed: {err}</p> :
+        !st ? <EmptyState text="Loading scope state…" /> :
+        def.masked ? <KeyEditor def={def} st={st} /> :
+        def.aliasSchema ? <AliasEditor def={def} st={st} /> :
+        def.fields.length ? <DocumentEditor def={def} st={st} /> :
+        <EmptyState text="Read-only scope without an editor" />}
     </section>
   );
 }
@@ -430,7 +413,7 @@ export function ControlSection() {
         ) : (
           <div className="control-stack">
             {defs.map(def => <ControlItem key={def.name} def={def} />)}
-            <CudyCyclesCard readOnly={catalog.value.readOnly} />
+            <a className="btn" href={href('control', CUDY_CYCLES_SCOPE)}>{CUDY_CYCLES_TITLE}</a>
           </div>
         )}
       </div>
@@ -449,19 +432,7 @@ export function ControlScopePage({ scopeName }: { scopeName: string }) {
   if (!catalog.value) return <EmptyState text="Loading control surface…" icon="⌁" />;
   const def = catalog.value?.scopes.find(d => d.name === scopeName);
   if (!def) return <EmptyState text={`Unknown scope: ${scopeName}`} icon="⚠" />;
-  return (
-    <section className="panel" id="control">
-      <div className="panel-header">
-        <div><h2 className="panel-title">{def.title}</h2><p className="panel-caption">{def.help}</p></div>
-        <span className="section-count">{def.masked ? 'write-only secret' : 'audited change'}</span>
-      </div>
-      <div className="panel-body">
-        <div className="control-stack">
-          <ControlItem def={def} />
-        </div>
-      </div>
-    </section>
-  );
+  return <ControlItem def={def} standalone />;
 }
 
 export function AuditPage() {
@@ -491,8 +462,8 @@ function SignalAccountManager() {
   useEffect(() => { void refresh(); }, []);
 
   const activate = async (account: SignalAccount) => {
-    if (reason.trim().length < 8) {
-      setMessage({ ok: false, text: 'Enter a change reason of at least 8 characters.' });
+    if (auditReasonLength(reason) < 4) {
+      setMessage({ ok: false, text: 'Enter a change reason of at least 4 characters.' });
       return;
     }
     try {
@@ -517,7 +488,7 @@ function SignalAccountManager() {
             {accounts.map(account => (
               <div className={`account-card ${account.active ? 'active' : ''}`} key={account.id}>
                 <div><strong>{account.masked}</strong><span>{account.active ? 'Active bot identity' : 'Linked and available'}</span></div>
-                {account.active ? <StatusChip tone="ok">active</StatusChip> : <button className="btn btn-sm" disabled={readOnly || reason.trim().length < 8} onClick={() => void activate(account)}>Activate</button>}
+                {account.active ? <StatusChip tone="ok">active</StatusChip> : <button className="btn btn-sm" disabled={readOnly || auditReasonLength(reason) < 4} onClick={() => void activate(account)}>Activate</button>}
               </div>
             ))}
             {!accounts.length && <EmptyState text="No Signal account was reported by signal-cli." />}
@@ -565,8 +536,8 @@ function SignalSenderManager() {
   useEffect(() => { void refresh(); }, []);
 
   const requireReason = () => {
-    if (reason.trim().length >= 8) return true;
-    setMessage({ ok: false, text: 'Enter a change reason of at least 8 characters.' });
+    if (auditReasonLength(reason) >= 4) return true;
+    setMessage({ ok: false, text: 'Enter a change reason of at least 4 characters.' });
     return false;
   };
   const add = async () => {
@@ -614,7 +585,7 @@ function SignalSenderManager() {
           <label><span className="setting-label">Label</span><input className="kd-field" value={label} disabled={readOnly} placeholder="Personal phone" onInput={e => setLabel((e.target as HTMLInputElement).value)} /></label>
           <label><span className="setting-label">Phone number</span><input className="kd-field" type="tel" value={number} disabled={readOnly} placeholder="+218…" onInput={e => setNumber((e.target as HTMLInputElement).value)} /></label>
           <label className="sender-reason"><span className="setting-label">Change reason</span><input className="kd-field" value={reason} disabled={readOnly} placeholder="Required for add, pause, or removal" onInput={e => setReason((e.target as HTMLInputElement).value)} /></label>
-          <button className="btn primary" disabled={readOnly || !label.trim() || !number.trim() || reason.trim().length < 8} onClick={() => void add()}>Authorize sender</button>
+          <button className="btn primary" disabled={readOnly || !label.trim() || !number.trim() || auditReasonLength(reason) < 4} onClick={() => void add()}>Authorize sender</button>
         </div>
         {message && <p className={message.ok ? 'control-ok' : 'control-error'}>{message.text}</p>}
       </div>

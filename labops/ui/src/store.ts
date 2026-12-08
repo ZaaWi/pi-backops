@@ -1,6 +1,6 @@
 import { computed, signal } from '@preact/signals';
 import { api } from './api';
-import type { WatchdogState, WatchdogSnapshot, AuditRow, ControlCatalog, ControlResult, Overview, ScopeState, ScopeView } from './types';
+import type { WatchdogState, WatchdogSnapshot, AuditRow, ControlCatalog, ControlResult, CudyCycleLedger, Overview, ScopeState, ScopeView } from './types';
 
 // Global keyed state — one signal per domain section. UI components subscribe
 // declaratively; nothing is mutated by direct DOM access.
@@ -15,6 +15,23 @@ export async function refreshAlerts(): Promise<void> {
   try { const data = await api.watchdog(); watchdogState.value = data; alerts.value = data; alertsError.value = null; }
   catch (error) { alertsError.value = error instanceof Error ? error.message : String(error); }
   finally { alertsLoading = false; }
+}
+
+export const cudyCycles = signal<CudyCycleLedger | null>(null);
+export const cudyCyclesLoading = signal(false);
+export const cudyCyclesError = signal<string | null>(null);
+
+export function acceptCudyCycles(ledger: CudyCycleLedger): void {
+  if (ledger.version >= (cudyCycles.value?.version ?? 0)) cudyCycles.value = ledger;
+}
+
+export async function refreshCudyCycles(): Promise<void> {
+  if (cudyCyclesLoading.value) return;
+  cudyCyclesLoading.value = true;
+  cudyCyclesError.value = null;
+  try { acceptCudyCycles(await api.cudyCycles()); }
+  catch (error) { cudyCyclesError.value = error instanceof Error ? error.message : String(error); }
+  finally { cudyCyclesLoading.value = false; }
 }
 
 export const overview = signal<Overview | null>(null);

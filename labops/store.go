@@ -299,6 +299,9 @@ func (s *store) syncCudyCycleMirrorOnConn(ctx context.Context, conn *pgx.Conn) e
 	var version int64
 	if err := tx.QueryRow(ctx, `SELECT payload::text, version FROM gateway_config
 	 WHERE scope = $1 FOR UPDATE`, cudyCyclesScope).Scan(&payload, &version); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
 		return err
 	}
 	raw, err := json.Marshal(struct {

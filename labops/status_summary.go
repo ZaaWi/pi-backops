@@ -152,7 +152,7 @@ func (w *watchdog) statusSummary(now int64) statusSummary {
 	}
 	quota := w.quotaSample(now, in)
 	if quota.Value != nil && quota.Error == "" && age <= 90 {
-		if cap, err := requireNumber(in.Plan, "plan_cap_bytes"); err == nil && cap > 0 {
+		if cap, err := watchdogQuotaCap(in); err == nil && cap > 0 {
 			out.Cudy.Quota = quotaStatus{UsedGiB: valuePtr(*quota.Value / 100 * cap / (1 << 30)), CapGiB: valuePtr(cap / (1 << 30)), UsedPct: quota.Value}
 		}
 	} else {

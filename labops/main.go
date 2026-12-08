@@ -449,6 +449,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/api/control/audit", s.controlAuditHandler)
 	mux.HandleFunc("/api/control/cudy-cycles", s.cudyCyclesHandler)
 	mux.HandleFunc("/api/control/cudy-cycles/renew", s.cudyCyclesHandler)
+	mux.HandleFunc("/api/control/cudy-cycles/recompute", s.cudyCyclesHandler)
 	mux.HandleFunc("/api/control/{scope}", s.controlScopeHandler)
 	mux.HandleFunc("/api/signal/senders", s.signalSendersHandler)
 	mux.HandleFunc("/api/signal/senders/{id}", s.signalSenderHandler)

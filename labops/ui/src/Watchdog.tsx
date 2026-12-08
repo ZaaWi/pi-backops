@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
-import { api } from './api';
+import { api, auditReasonLength } from './api';
 import { alertsError, refreshAlerts, refreshAudit, watchdogState } from './store';
 import { EmptyState } from './Shared';
-import { CudyCyclesCard } from './CudyCycles';
 import type { AlarmSeverity, RuleCondition, Severity, WatchdogPolicy, WatchdogRuleConfig, WatchdogCheck, KnownDevice, DeviceClient } from './types';
 
 const tiers: Severity[] = ['info', 'minor', 'major', 'critical', 'cleared'];
@@ -134,10 +133,9 @@ export function WatchdogPage() {
       {isDirty && <a href="#watchdog-save">Unsaved changes · review and save below</a>}
       {feedback && <p role="status" className={feedback.ok ? 'control-ok' : 'control-error'}>{feedback.message}</p>}
     </div></section>
-    <CudyCyclesCard readOnly={readOnly} />
     <TrustedDevices devices={draft.known_devices} clients={data.clients ?? []} error={data.clients_error} disabled={disabled} update={known_devices => patch({ known_devices })} />
     {groups.map(group => <section className="wd-category" key={group.id}><div className="wd-category-heading"><h2>{group.label}</h2><small>{Object.values(draft.rules).filter(r => r.category === group.id).length} rules</small></div>{Object.values(draft.rules).filter(r => r.category === group.id).map(rule => <RuleCard key={rule.id} rule={rule} check={checks.get(rule.id)} disabled={disabled} update={r => patch({ rules: { ...draft.rules, [r.id]: r } })} />)}</section>)}
-    {isDirty && <section className="panel wd-save-bar" id="watchdog-save"><label className="setting-field"><span>Audit reason</span><input value={reason} minLength={4} maxLength={2000} placeholder="Why are you changing this policy? (4+ characters)" disabled={disabled} onInput={e => setReason(e.currentTarget.value)} /></label><div className="wd-save-buttons"><button className="btn" disabled={busy} onClick={() => { setDraft(clone(data.policy)); setVersion(data.version); setDirty(false); setReason(''); }}>Discard</button><button className="btn primary" disabled={disabled || reason.trim().length < 4} onClick={() => void persist(draft, reason.trim(), version)}>{busy ? 'Saving…' : 'Save Watchdog Policy'}</button></div></section>}
+    {isDirty && <section className="panel wd-save-bar" id="watchdog-save"><label className="setting-field"><span>Audit reason</span><input value={reason} minLength={4} maxLength={2000} placeholder="Why are you changing this policy? (4+ characters)" disabled={disabled} onInput={e => setReason(e.currentTarget.value)} /></label><div className="wd-save-buttons"><button className="btn" disabled={busy} onClick={() => { setDraft(clone(data.policy)); setVersion(data.version); setDirty(false); setReason(''); }}>Discard</button><button className="btn primary" disabled={disabled || auditReasonLength(reason) < 4} onClick={() => void persist(draft, reason.trim(), version)}>{busy ? 'Saving…' : 'Save Watchdog Policy'}</button></div></section>}
     <section className="panel"><div className="panel-header"><h2 className="panel-title">Recent alarm transitions</h2><small>{data.checks.filter(c => c.status === 'firing').length} firing · {data.checks.filter(c => c.status === 'unavailable').length} unavailable</small></div><div className="panel-body">{data.alerts.length ? [...data.alerts].reverse().slice(0, 30).map(a => <article className="wd-alert" key={a.id}><Badge state={a.severity} /><strong>{a.rule_name || a.subject}</strong><time>{new Date(a.timestamp * 1000).toLocaleString()}</time><p>{a.summary || a.message}</p><small>{duration(a.duration_sec)} duration · {a.flaps_24h} flaps / 24h{!data.policy.notify_severities[a.severity] ? ' · UI only' : ''}</small><dl><dt>Probable cause</dt><dd>{a.probable_cause}</dd>{a.trend && <><dt>Trend</dt><dd>{a.trend}</dd></>}<dt>Suggested action</dt><dd>{a.suggested_action}</dd></dl></article>) : <EmptyState text="No recent alarm transitions." />}</div></section>
   </div>;
 }

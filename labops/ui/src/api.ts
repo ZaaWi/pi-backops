@@ -13,6 +13,8 @@ import type {
   WatchdogPolicy,
 } from './types';
 
+export const auditReasonLength = (reason: string) => Array.from(reason.trim()).length;
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -60,6 +62,14 @@ async function mutateJSON<T>(method: 'POST' | 'PUT' | 'DELETE', url: string, bod
 
 export const api = {
   cudyCycles: () => getJSON<CudyCycleLedger>('/api/control/cudy-cycles'),
+  addCudyCycle: (body: Record<string, unknown>) =>
+    mutateJSON<CudyCycleLedger>('POST', '/api/control/cudy-cycles', body),
+  editCudyCycle: (body: Record<string, unknown>) =>
+    mutateJSON<CudyCycleLedger>('PUT', '/api/control/cudy-cycles', body),
+  deleteCudyCycle: (id: string, body: Record<string, unknown>) =>
+    mutateJSON<CudyCycleLedger>('DELETE', `/api/control/cudy-cycles?id=${encodeURIComponent(id)}`, body),
+  recomputeCudyCycle: (body: Record<string, unknown>) =>
+    mutateJSON<CudyCycleLedger>('POST', '/api/control/cudy-cycles/recompute', body),
   renewCudyCycle: (body: Record<string, unknown>) =>
     mutateJSON<CudyCycleLedger>('POST', '/api/control/cudy-cycles/renew', body),
   watchdog: () => getJSON<WatchdogState>('/api/watchdog'),

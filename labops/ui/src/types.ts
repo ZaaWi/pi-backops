@@ -248,6 +248,16 @@ export interface WatchdogState extends WatchdogSnapshot {
   clients: DeviceClient[]; clients_error: string; sampled_at: number;
 }
 
+export type AllowanceUnit = 'GB' | 'GiB';
+
+export interface NightWindow {
+  enabled: boolean;
+  start_time: string;
+  end_time: string;
+  mode: 'zero_rated' | 'separate_pool';
+  night_allowance_bytes?: number;
+}
+
 export interface CudyCycle {
   id: string;
   label: string;
@@ -255,13 +265,20 @@ export interface CudyCycle {
   end_ts: number | null;
   timezone: string;
   allowance_bytes: number;
+  allowance_unit: AllowanceUnit;
+  night_window: NightWindow;
   notes: string;
   closed_used_bytes?: number;
+  closed_billable_bytes?: number;
+  closed_night_bytes?: number;
   closed_coverage_pct?: number;
+  closed_avg_daily_bytes?: number;
+  closed_source?: string;
 }
 
 export interface CudyCycleLedger {
   version: number;
   active_cycle: CudyCycle | null;
   cycles: CudyCycle[];
+  recompute_status?: 'preserved';
 }

@@ -1,11 +1,12 @@
 import { Fragment } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { computed, signal } from '@preact/signals';
-import { catalog, overview, overviewLoading, refreshAll, refreshAlerts, watchdogState } from './store';
-import { href, isActive, navigate, route } from './router';
+import { catalog, overview, overviewLoading, refreshAll, refreshAlerts, watchdogState, refreshCudyCycles, cudyCyclesLoading } from './store';
+import { CUDY_CYCLES_SCOPE, CUDY_CYCLES_TITLE, href, isActive, route } from './router';
 import type { PageName } from './router';
 import { OverviewPage, WorkloadsPage, ServicesPage, AutomationPage, ConfigurationPage, HeroSide } from './Overview';
 import { ControlPage, ControlScopePage, AuditPage, SignalPage } from './Control';
+import { CudyCyclesPage } from './CudyCycles';
 import { WatchdogPage } from './Watchdog';
 import { StatusChip } from './Shared';
 
@@ -45,8 +46,11 @@ function RefreshButton() {
       id="refreshButton"
       className="refresh-button"
       type="button"
-      aria-busy={overviewLoading.value}
-      onClick={() => { void refreshAll(); }}
+      aria-busy={overviewLoading.value || cudyCyclesLoading.value}
+      onClick={() => {
+        refreshAll();
+        if (isActive('control', CUDY_CYCLES_SCOPE)) void refreshCudyCycles();
+      }}
     >
       <span className="refresh-icon" aria-hidden="true">↻</span>Refresh
     </button>
@@ -75,7 +79,7 @@ function Breadcrumb() {
       {r.page === 'control' && r.scope && (
         <>
           <span className="crumb-sep" aria-hidden="true">/</span>
-          <span className="crumb-current">{r.scope}</span>
+          <span className="crumb-current">{r.scope === CUDY_CYCLES_SCOPE ? CUDY_CYCLES_TITLE : r.scope}</span>
         </>
       )}
     </nav>
@@ -118,6 +122,9 @@ function ScopeSubnav() {
   const defs = (catalog.value?.scopes ?? []).filter(def => def.section !== 'signal' && def.section !== 'watchdog');
   return (
     <nav className="scope-subnav" aria-label="Control scopes">
+      <a className={`scope-link ${isActive('control', CUDY_CYCLES_SCOPE) ? 'active' : ''}`}
+        aria-current={isActive('control', CUDY_CYCLES_SCOPE) ? 'page' : undefined}
+        href={href('control', CUDY_CYCLES_SCOPE)}>{CUDY_CYCLES_TITLE}</a>
       {defs.map(def => (
         <a key={def.name} className={`scope-link ${isActive('control', def.name) ? 'active' : ''}`} href={href('control', def.name)}>
           {def.title}
@@ -178,7 +185,10 @@ function PageHeader() {
   }
   if (r.page === 'control' && r.scope) {
     const def = catalog.value?.scopes.find(s => s.name === r.scope);
-    if (def) { title = def.title; caption = def.help; }
+    if (r.scope === CUDY_CYCLES_SCOPE) {
+      title = CUDY_CYCLES_TITLE;
+      caption = 'Manage Cudy allowances, renewals, and Night / Free Windows.';
+    } else if (def) { title = def.title; caption = def.help; }
   }
   return (
     <header className="hero">
@@ -202,6 +212,7 @@ function Page() {
     case 'watchdog': return <WatchdogPage />;
     case 'signal': return <SignalPage />;
     case 'control':
+      if (r.scope === CUDY_CYCLES_SCOPE) return <CudyCyclesPage />;
       return r.scope ? <ControlScopePage scopeName={r.scope} /> : <ControlPage />;
     case 'audit': return <AuditPage />;
     case 'overview':

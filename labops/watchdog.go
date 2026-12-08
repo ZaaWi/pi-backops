@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -271,19 +272,24 @@ func (w *watchdog) run(ctx context.Context) {
 	}
 }
 func (w *watchdog) getJSON(ctx context.Context, path string, out any) error {
+	_, err := w.getJSONWithHeaders(ctx, path, out)
+	return err
+}
+
+func (w *watchdog) getJSONWithHeaders(ctx context.Context, path string, out any) (http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, w.iotURL+path, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := w.http.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out)
+	return resp.Header, json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out)
 }
 
 var watchdogSensorNames = []string{"sensor_temp_c", "sensor_humidity_pct", "sensor_analog"}
@@ -370,6 +376,9 @@ func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput 
 			var view cudyCycleView
 			view, err = loadCudyCycles(ctx, w.cycleStore)
 			in.ActiveCycle = view.ActiveCycle
+			if err == nil && view.Version > 0 && view.ActiveCycle == nil {
+				err = errors.New("No active billing cycle")
+			}
 		}
 		var start int64
 		if err == nil {
@@ -381,7 +390,13 @@ func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput 
 			}
 		}
 		if err == nil {
-			err = w.getJSON(ctx, "/api/cudy/usage?days=1&since="+strconv.FormatInt(start, 10), &in.Usage)
+			if in.ActiveCycle.zeroRated() {
+				var measured cudyCycleMeasurement
+				measured, err = w.measureCudyNightUsage(ctx, start, time.Now().Unix(), in.ActiveCycle.NightWindow)
+				in.Usage = measured.watchdogUsage()
+			} else {
+				err = w.getJSON(ctx, "/api/cudy/usage?days=1&since="+strconv.FormatInt(start, 10), &in.Usage)
+			}
 		}
 		if err != nil {
 			in.Errors["cudy_quota"] = safeError(err)

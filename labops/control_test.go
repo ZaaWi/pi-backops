@@ -125,7 +125,7 @@ func TestControlMethodNotAllowed(t *testing.T) {
 
 func TestControlPutRequiresReason(t *testing.T) {
 	s := newControlServer(true)
-	body := `{"reason":"short","doc":{"aliases":{}}}`
+	body := `{"reason":"abc","doc":{"aliases":{}}}`
 	req := httptest.NewRequest(http.MethodPut, "/api/control/litellm",
 		strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

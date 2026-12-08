@@ -6,45 +6,39 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func TestSeedCudyCyclesIsIdempotent(t *testing.T) {
-	const nov = int64(1794088800)
-	const dec = int64(1796680800)
+func TestNormalizeCudyCyclesPreservesExistingData(t *testing.T) {
+	start := time.Now().Unix() - 86400
 	st := &watchdogMemoryStore{}
-	requests := 0
-	usage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		if r.URL.Path != "/api/cudy/usage" || r.URL.Query().Get("since") != strconv.FormatInt(nov, 10) ||
-			r.URL.Query().Get("until") != strconv.FormatInt(dec, 10) {
-			t.Errorf("unexpected usage window: %s", r.URL)
-		}
-		fmt.Fprintf(w, `{"cycle":{"start":%d,"end":%d,"available":true,"start_ts":%d,"end_ts":%d,"delta_bytes":123,"source":"1h"}}`,
-			nov, dec, nov+3600, dec-3600)
-	}))
-	defer usage.Close()
-	s := &server{st: st, watchdog: newWatchdog(nil, nil, usage.URL)}
-
+	s := &server{st: st}
+	if err := s.normalizeCudyCycles(context.Background()); err != nil || st.version != 0 {
+		t.Fatalf("empty ledger was initialized: %v, version %d", err, st.version)
+	}
+	st.payload = fmt.Appendf(nil, `{"cycles":[{"id":"legacy","label":"Operator plan","start_ts":%d,"end_ts":null,"allowance_bytes":12345,"notes":"keep"}]}`, start)
+	st.version = 1
 	for i := 0; i < 2; i++ {
-		if err := s.seedCudyCycles(context.Background()); err != nil {
+		if err := s.normalizeCudyCycles(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	view, err := loadCudyCycles(context.Background(), st)
-	if err != nil || view.Version != 1 || len(view.Cycles) != 2 || len(st.rows) != 2 || requests != 1 {
-		t.Fatalf("unexpected seed result: %+v, audit=%+v, requests=%d, error=%v", view, st.rows, requests, err)
+	if err != nil || view.Version != 2 || len(st.rows) != 1 || view.ActiveCycle == nil {
+		t.Fatalf("unexpected normalization: %+v, audit=%+v, error=%v", view, st.rows, err)
 	}
-	active, closed := view.Cycles[0], view.Cycles[1]
-	if active.ID != "2026-12-08" || active.StartTS != dec || active.EndTS != nil || active.AllowanceBytes != 300*bytesPerGiB ||
-		active.Timezone != cudyTimezone || closed.StartTS != nov || closed.EndTS == nil || *closed.EndTS != dec ||
-		closed.ClosedUsedBytes == nil || *closed.ClosedUsedBytes != 123 ||
-		closed.ClosedCoveragePct == nil || *closed.ClosedCoveragePct < 99 || *closed.ClosedCoveragePct >= 100 ||
-		closed.ClosedAvgDailyBytes == nil || closed.ClosedSource != "1h" {
-		t.Fatalf("incorrect seeded cycles: %+v %+v", active, closed)
+	active := view.ActiveCycle
+	if active.ID != "legacy" || active.StartTS != start || active.AllowanceBytes != 12345 || active.AllowanceUnit != "GiB" ||
+		active.Label != "Operator plan" || active.Notes != "keep" || active.NightWindow.Enabled || active.NightWindow.Mode != "zero_rated" {
+		t.Fatalf("incorrect normalized cycle: %+v", active)
+	}
+	if strings.Contains(string(st.rows[0].Before), "allowance_unit") {
+		t.Fatalf("audit did not preserve legacy document: %+v", st.rows[0])
 	}
 }
 
@@ -145,5 +139,180 @@ func TestWatchdogQuotaUsesLedgerBoundary(t *testing.T) {
 	sample := w.quotaSample(now, in)
 	if sample.Value == nil || *sample.Value != 25 || sample.PaceEligible || !strings.HasPrefix(sample.Trend, "Cycle day 4;") || usageCalls != 2 {
 		t.Fatalf("quota did not use the active cycle: %+v; calls=%d", sample, usageCalls)
+	}
+}
+
+func cycleRequest(t *testing.T, s *server, method, suffix, body string, want int) (*httptest.ResponseRecorder, cudyCycleView) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	s.handler().ServeHTTP(rec, httptest.NewRequest(method, "/api/control/cudy-cycles"+suffix, strings.NewReader(body)))
+	if rec.Code != want {
+		t.Fatalf("%s %s: got %d, want %d: %s", method, suffix, rec.Code, want, rec.Body)
+	}
+	var view cudyCycleView
+	if want == http.StatusOK {
+		decodeWatchdogJSON(t, rec.Body.String(), &view)
+	}
+	return rec, view
+}
+
+func TestCudyCycleCRUDAndRecompute(t *testing.T) {
+	now := time.Now().Unix()
+	var telemetryUp atomic.Bool
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !telemetryUp.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		start, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+		end, _ := strconv.ParseInt(r.URL.Query().Get("until"), 10, 64)
+		fmt.Fprintf(w, `{"cycle":{"start":%d,"end":%d,"available":true,"start_ts":%d,"end_ts":%d,"delta_bytes":321,"coverage_pct":85,"source":"15m"}}`,
+			start, end, start+60, end-60)
+	}))
+	defer api.Close()
+	st := &watchdogMemoryStore{}
+	s := &server{st: st, mutations: true, watchdog: newWatchdog(nil, nil, api.URL)}
+	_, empty := cycleRequest(t, s, http.MethodGet, "", "", 200)
+	if empty.Version != 0 || empty.ActiveCycle != nil || empty.Cycles == nil {
+		t.Fatalf("unexpected empty ledger: %+v", empty)
+	}
+	_, added := cycleRequest(t, s, http.MethodPost, "", fmt.Sprintf(`{"version":0,"reason":"Plan","label":"Current","start_ts":%d,"allowance_value":1.125,"allowance_unit":"GB"}`, now-7200), 200)
+	active := added.ActiveCycle
+	if added.Version != 1 || active == nil || active.AllowanceBytes != 1_125_000_000 || active.AllowanceUnit != "GB" {
+		t.Fatalf("incorrect decimal allowance: %+v", added)
+	}
+	_, added = cycleRequest(t, s, http.MethodPost, "", fmt.Sprintf(`{"version":1,"reason":"Plan","label":"Older","start_ts":%d,"end_ts":%d,"allowance_value":"1.25","allowance_unit":"GiB"}`, now-14400, now-7200), 200)
+	old := added.Cycles[1]
+	if old.ClosedSource != "pending_recompute" || old.AllowanceBytes != 5*bytesPerGiB/4 || added.Cycles[0].ID != active.ID {
+		t.Fatalf("incorrect historical add: %+v", added)
+	}
+	cycleRequest(t, s, http.MethodPut, "", `{"reason":"Plan","label":"Missing ID"}`, 400)
+	overlap, _ := cycleRequest(t, s, http.MethodPut, "", fmt.Sprintf(`{"id":%q,"reason":"Plan","start_ts":%d}`, active.ID, now-7201), 400)
+	if !strings.Contains(overlap.Body.String(), "overlaps") || st.version != 2 {
+		t.Fatalf("overlapping edit changed state: %s", overlap.Body)
+	}
+	_, edited := cycleRequest(t, s, http.MethodPut, "", fmt.Sprintf(`{"version":2,"id":%q,"reason":"Plan","start_ts":%d,"label":"Current edited","notes":"test","night_window":{"enabled":true,"start_time":"02:00","end_time":"08:00","mode":"zero_rated"}}`, active.ID, now-7190), 200)
+	if edited.ActiveCycle.Label != "Current edited" || !edited.ActiveCycle.NightWindow.Enabled || *edited.Cycles[1].EndTS != now-7200 {
+		t.Fatalf("incorrect active edit: %+v", edited)
+	}
+	_, edited = cycleRequest(t, s, http.MethodPut, "", fmt.Sprintf(`{"version":3,"id":%q,"reason":"Plan","start_ts":%d,"end_ts":%d,"label":"Older edited","allowance_value":2,"allowance_unit":"GB","notes":"edited history"}`, old.ID, now-15000, now-7250), 200)
+	if got := edited.Cycles[1]; got.Label != "Older edited" || got.Notes != "edited history" || got.StartTS != now-15000 ||
+		*got.EndTS != now-7250 || got.AllowanceBytes != 2_000_000_000 || got.ClosedSource != "pending_recompute" {
+		t.Fatalf("incorrect historical edit: %+v", got)
+	}
+
+	telemetryUp.Store(true)
+	cycleRequest(t, s, http.MethodPost, "/recompute", fmt.Sprintf(`{"id":%q,"reason":"Plan"}`, active.ID), 400)
+	_, recomputed := cycleRequest(t, s, http.MethodPost, "/recompute", fmt.Sprintf(`{"version":4,"id":%q,"reason":"Plan"}`, old.ID), 200)
+	if got := recomputed.Cycles[1]; got.ClosedUsedBytes == nil || *got.ClosedUsedBytes != 321 || *got.ClosedBillableBytes != 321 ||
+		*got.ClosedNightBytes != 0 || *got.ClosedCoveragePct != 85 || got.ClosedAvgDailyBytes == nil || got.ClosedSource != "15m" {
+		t.Fatalf("incorrect summary: %+v", got)
+	}
+	telemetryUp.Store(false)
+	_, retained := cycleRequest(t, s, http.MethodPost, "/recompute", fmt.Sprintf(`{"version":5,"id":%q,"reason":"Plan"}`, old.ID), 200)
+	if got := retained.Cycles[1]; got.ClosedUsedBytes == nil || *got.ClosedUsedBytes != 321 || got.ClosedSource != "15m" {
+		t.Fatalf("failed recompute discarded stored observations: %+v", got)
+	}
+	cycleRequest(t, s, http.MethodDelete, "?id="+active.ID, `{"version":6,"reason":"Plan"}`, 409)
+	cycleRequest(t, s, http.MethodDelete, "?id="+active.ID, `{"version":5,"reason":"Plan","confirm_no_active":true}`, 409)
+	_, deleted := cycleRequest(t, s, http.MethodDelete, "?id="+active.ID, `{"version":6,"reason":"Plan","confirm_no_active":true}`, 200)
+	if deleted.ActiveCycle != nil || len(deleted.Cycles) != 1 || string(st.rows[len(st.rows)-1].After) != "null" {
+		t.Fatalf("incorrect active deletion: %+v %+v", deleted, st.rows)
+	}
+	cycleRequest(t, s, http.MethodGet, "", "", 200)
+	_, deleted = cycleRequest(t, s, http.MethodDelete, "?id="+old.ID, `{"version":7,"reason":"Plan"}`, 200)
+	if deleted.ActiveCycle != nil || deleted.Cycles == nil || len(deleted.Cycles) != 0 || len(st.rows) != 8 {
+		t.Fatalf("incorrect empty ledger after delete: %+v %+v", deleted, st.rows)
+	}
+}
+
+func TestCudyRenewWithUnavailableTelemetry(t *testing.T) {
+	now := time.Now().Unix()
+	old := newCudyCycle(now-3600, 245_000_000_000, "Current")
+	old.AllowanceUnit = "GB"
+	old.NightWindow = NightWindow{Enabled: true, StartTime: "21:30", EndTime: "05:45", Mode: "separate_pool", NightAllowanceBytes: new(int64(500))}
+	raw, _ := json.Marshal(CudyCycleDoc{Cycles: []CudyCycle{old}})
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer api.Close()
+	st := &watchdogMemoryStore{payload: raw, version: 1}
+	s := &server{st: st, mutations: true, watchdog: newWatchdog(nil, nil, api.URL)}
+	_, renewed := cycleRequest(t, s, http.MethodPost, "/renew", `{"version":1,"reason":"abcd"}`, 200)
+	active, closed := renewed.ActiveCycle, renewed.Cycles[1]
+	if active.StartTS < now || active.StartTS > time.Now().Unix() || active.AllowanceBytes != old.AllowanceBytes ||
+		active.AllowanceUnit != "GB" || !reflect.DeepEqual(active.NightWindow, old.NightWindow) ||
+		closed.EndTS == nil || *closed.EndTS != active.StartTS || closed.ClosedSource != "pending_recompute" || len(st.rows) != 2 {
+		t.Fatalf("incorrect fallback renewal: %+v", renewed)
+	}
+}
+
+func TestNightWindowSerialization(t *testing.T) {
+	window := NightWindow{Enabled: true, StartTime: "22:00", EndTime: "07:30", Mode: "separate_pool", NightAllowanceBytes: new(int64(2_000_000_000))}
+	data, err := json.Marshal(window)
+	if err != nil || string(data) != `{"enabled":true,"start_time":"22:00","end_time":"07:30","mode":"separate_pool","night_allowance_bytes":2000000000}` {
+		t.Fatalf("night window serialization = %s (%v)", data, err)
+	}
+	var decoded NightWindow
+	decodeWatchdogJSON(t, string(data), &decoded)
+	if err = decoded.validate(); err != nil || !reflect.DeepEqual(window, decoded) {
+		t.Fatalf("night window round trip = %+v (%v)", decoded, err)
+	}
+	decoded.EndTime = "7:30"
+	if err = decoded.validate(); err == nil {
+		t.Fatal("invalid clock format was accepted")
+	}
+}
+
+func TestWatchdogZeroRatedUsageAndNightClosingSummary(t *testing.T) {
+	now := time.Now().In(cudyLocation)
+	day := now.AddDate(0, 0, -24)
+	start := time.Date(day.Year(), day.Month(), day.Day(), 21, 30, 0, 0, cudyLocation).Unix()
+	end := start + 11*3600
+	cycle := newCudyCycle(start, 100*bytesPerGiB, "Current")
+	cycle.NightWindow = NightWindow{Enabled: true, StartTime: "22:00", EndTime: "06:00", Mode: "zero_rated"}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/api/history" || q.Get("query") != `{__name__="sensor_cudy_total_bytes"}` || q.Get("agg") != "last" {
+			t.Errorf("unexpected telemetry query %s", r.URL)
+		}
+		w.Header().Set("X-History-Source", "1h")
+		fmt.Fprintf(w, `{"status":"success","data":{"result":[{"values":[[%d,0],[%d,%d],[%d,%d],[%d,%d],[%d,%d]]}]}}`,
+			start, start+3600, 20*bytesPerGiB, start+8*3600, 85*bytesPerGiB,
+			start+10*3600, 100*bytesPerGiB, end, 200*bytesPerGiB)
+	}))
+	defer api.Close()
+	w := newWatchdog(nil, nil, api.URL)
+	measurement, err := w.measureCudyNightUsage(context.Background(), start, end, cycle.NightWindow)
+	if err != nil || !measurement.Available || *measurement.Delta != 100*bytesPerGiB ||
+		*measurement.Night != (10+65)*bytesPerGiB+15*bytesPerGiB/4 || *measurement.Billable+*measurement.Night != *measurement.Delta {
+		t.Fatalf("incorrect split: %+v (%v)", measurement, err)
+	}
+	closed := (&server{watchdog: w}).summarizeCudyCycle(context.Background(), cycle, end)
+	if closed.ClosedBillableBytes == nil || *closed.ClosedBillableBytes != *measurement.Billable || *closed.ClosedCoveragePct != 300.0/11 {
+		t.Fatalf("incorrect closing summary: %+v", closed)
+	}
+	in := watchdogInput{ActiveCycle: &cycle, Usage: measurement.watchdogUsage()}
+	sample := w.quotaSample(now.Unix(), in)
+	if sample.Value == nil || *sample.Value != 21.25 || !sample.PaceEligible ||
+		!strings.Contains(sample.Cause, "21.25 / 100.00 GiB billable") || !strings.Contains(sample.Cause, "100.00 GiB total") {
+		t.Fatalf("quota did not use billable traffic: %+v", sample)
+	}
+	billableSample := sample
+	cycle.NightWindow.Mode = "separate_pool"
+	if sample = w.quotaSample(now.Unix(), in); sample.Value == nil || *sample.Value != 100 {
+		t.Fatalf("separate pool changed Watchdog quota: %+v", sample)
+	}
+	for _, threshold := range []float64{75, 90, 96} {
+		condition := RuleCondition{Op: ">", Threshold: threshold}
+		if conditionMatches(condition, WatchdogRule{}, billableSample, false) ||
+			!conditionMatches(condition, WatchdogRule{}, sample, false) {
+			t.Fatalf("quota threshold %.0f used the wrong counter", threshold)
+		}
+	}
+	lowPace := RuleCondition{Op: "pace_low", Threshold: 25}
+	if !conditionMatches(lowPace, WatchdogRule{}, billableSample, false) ||
+		conditionMatches(lowPace, WatchdogRule{}, sample, false) {
+		t.Fatal("low pace did not evaluate billable usage")
 	}
 }

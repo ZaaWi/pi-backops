@@ -525,22 +525,29 @@ func sensorEntity(name string) string {
 func sensorLabel(name string) string {
 	return map[string]string{"sensor_temp_c": "DHT11 temperature", "sensor_humidity_pct": "DHT11 humidity", "sensor_analog": "LDR"}[name]
 }
+func watchdogQuotaCap(in watchdogInput) (float64, error) {
+	if in.ActiveCycle != nil {
+		return float64(in.ActiveCycle.AllowanceBytes), nil
+	}
+	return requireNumber(in.Plan, "plan_cap_bytes")
+}
+
 func (w *watchdog) quotaSample(now int64, in watchdogInput) metricSample {
 	fail := func(s string) metricSample { return unavailable("router", s) }
-	var cap float64
-	var err error
+	cap, err := watchdogQuotaCap(in)
 	var start, end int64
 	if in.ActiveCycle != nil {
-		cap = float64(in.ActiveCycle.AllowanceBytes)
 		start = in.ActiveCycle.StartTS
 		local := time.Unix(start, 0).In(cudyLocation)
 		_, next := watchdogCycleBounds(local, local.Day())
 		end = next + int64(local.Hour()*3600+local.Minute()*60+local.Second())
 	} else {
-		cap, err = requireNumber(in.Plan, "plan_cap_bytes")
 		start, end = watchdogCycleBounds(time.Unix(now, 0), int(number(in.Plan["reset_day"])))
 	}
 	if err != nil || cap <= 0 {
+		if message := in.Errors["cudy_quota"]; message != "" {
+			return fail(message)
+		}
 		return fail("Plan capacity missing/invalid")
 	}
 	cycle := object(in.Usage["cycle"])
@@ -576,8 +583,21 @@ func (w *watchdog) quotaSample(now int64, in watchdogInput) metricSample {
 		}
 		coverage = "router monthly counter"
 	}
+	total := used
+	if in.ActiveCycle.zeroRated() {
+		used, err = requireNumber(cycle, "billable_bytes")
+		if err != nil || used < 0 || used > total {
+			return fail("Billable billing-cycle usage unavailable")
+		}
+	}
 	pct := used / cap * 100
-	s := metricValue("router", pct, fmt.Sprintf("%.2f%% · %.2f / %.2f GiB", pct, used/(1<<30), cap/(1<<30)), "Billing-cycle quota, "+coverage, "api-server")
+	display := fmt.Sprintf("%.2f%% · %.2f / %.2f GiB", pct, used/bytesPerGiB, cap/bytesPerGiB)
+	summary := "Billing-cycle quota, " + coverage
+	if in.ActiveCycle.zeroRated() {
+		display = fmt.Sprintf("%.2f%% · %.2f / %.2f GiB billable · %.2f GiB total", pct, used/bytesPerGiB, cap/bytesPerGiB, total/bytesPerGiB)
+		summary = display + ", " + coverage
+	}
+	s := metricValue("router", pct, display, summary, "api-server")
 	s.PaceEligible = now-start >= 21*86400
 	cell := object(in.State["cellular"])
 	online, ok := cell["connected"].(bool)

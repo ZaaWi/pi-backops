@@ -144,8 +144,6 @@ func encodeAllowedSenders(current map[string][]byte, doc allowedSendersDocument)
 	return next, nil
 }
 
-func validReason(reason string) bool { return len(strings.TrimSpace(reason)) >= 8 }
-
 func (s *server) requireSignalMutation(w http.ResponseWriter, reason string) bool {
 	if !s.mutations {
 		writeJSONError(w, http.StatusForbidden, "read-only mode: mutations are disabled")
@@ -156,7 +154,7 @@ func (s *server) requireSignalMutation(w http.ResponseWriter, reason string) boo
 		return false
 	}
 	if !validReason(reason) {
-		writeJSONError(w, http.StatusBadRequest, "a change reason of at least 8 characters is required")
+		writeJSONError(w, http.StatusBadRequest, "a change reason of at least 4 characters is required")
 		return false
 	}
 	return true

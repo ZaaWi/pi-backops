@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { api } from './api';
+import { api, auditReasonLength } from './api';
 import { href } from './router';
 import { computed } from '@preact/signals';
 import { alerts, alertsError, refreshAlerts, submitScope, lastRefreshedAt, overview, overviewError, searchTerm } from './store';
@@ -284,7 +284,7 @@ function WatchdogPanel() {
         <p>{data.config.enabled ? 'Enabled' : 'Disabled'} · {muted ? `Muted until ${new Date(data.config.muted_until * 1000).toLocaleString()}` : 'Alerts unmuted'}</p>
         <div className="control-actions">
           <label className="setting-field">Change reason<input value={reason} placeholder="Reason for mute change" disabled={data.readOnly || busy} onInput={e => setReason((e.target as HTMLInputElement).value)} /></label>
-          <button className="btn" type="button" disabled={data.readOnly || busy || reason.trim().length < 8} onClick={() => void changeMute()}>{muted ? 'Unmute' : 'Mute for 60 minutes'}</button>
+          <button className="btn" type="button" disabled={data.readOnly || busy || auditReasonLength(reason) < 4} onClick={() => void changeMute()}>{muted ? 'Unmute' : 'Mute for 60 minutes'}</button>
         </div>
         {result && <p className="control-error">{result}</p>}
         <DataTable columns={[
