@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { api } from './api';
 import { alertsError, refreshAlerts, refreshAudit, watchdogState } from './store';
 import { EmptyState } from './Shared';
+import { CudyCyclesCard } from './CudyCycles';
 import type { AlarmSeverity, RuleCondition, Severity, WatchdogPolicy, WatchdogRuleConfig, WatchdogCheck, KnownDevice, DeviceClient } from './types';
 
 const tiers: Severity[] = ['info', 'minor', 'major', 'critical', 'cleared'];
@@ -133,6 +134,7 @@ export function WatchdogPage() {
       {isDirty && <a href="#watchdog-save">Unsaved changes · review and save below</a>}
       {feedback && <p role="status" className={feedback.ok ? 'control-ok' : 'control-error'}>{feedback.message}</p>}
     </div></section>
+    <CudyCyclesCard readOnly={readOnly} />
     <TrustedDevices devices={draft.known_devices} clients={data.clients ?? []} error={data.clients_error} disabled={disabled} update={known_devices => patch({ known_devices })} />
     {groups.map(group => <section className="wd-category" key={group.id}><div className="wd-category-heading"><h2>{group.label}</h2><small>{Object.values(draft.rules).filter(r => r.category === group.id).length} rules</small></div>{Object.values(draft.rules).filter(r => r.category === group.id).map(rule => <RuleCard key={rule.id} rule={rule} check={checks.get(rule.id)} disabled={disabled} update={r => patch({ rules: { ...draft.rules, [r.id]: r } })} />)}</section>)}
     {isDirty && <section className="panel wd-save-bar" id="watchdog-save"><label className="setting-field"><span>Audit reason</span><input value={reason} minLength={4} maxLength={2000} placeholder="Why are you changing this policy? (4+ characters)" disabled={disabled} onInput={e => setReason(e.currentTarget.value)} /></label><div className="wd-save-buttons"><button className="btn" disabled={busy} onClick={() => { setDraft(clone(data.policy)); setVersion(data.version); setDirty(false); setReason(''); }}>Discard</button><button className="btn primary" disabled={disabled || reason.trim().length < 4} onClick={() => void persist(draft, reason.trim(), version)}>{busy ? 'Saving…' : 'Save Watchdog Policy'}</button></div></section>}

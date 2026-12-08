@@ -289,6 +289,7 @@ func initControl(api kubeReader) (*server, error) {
 	}
 	server.watchdog = newWatchdog(api, runtime.rdb, env("IOT_API_URL", "http://api-server.iot.svc.cluster.local:8080"))
 	server.watchdog.initializing = true
+	server.watchdog.cycleStore = runtime
 	return server, nil
 }
 
@@ -446,6 +447,8 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/api/alerts/mute", s.alertsMuteHandler)
 	mux.HandleFunc("/api/control", s.controlCatalogHandler)
 	mux.HandleFunc("/api/control/audit", s.controlAuditHandler)
+	mux.HandleFunc("/api/control/cudy-cycles", s.cudyCyclesHandler)
+	mux.HandleFunc("/api/control/cudy-cycles/renew", s.cudyCyclesHandler)
 	mux.HandleFunc("/api/control/{scope}", s.controlScopeHandler)
 	mux.HandleFunc("/api/signal/senders", s.signalSendersHandler)
 	mux.HandleFunc("/api/signal/senders/{id}", s.signalSenderHandler)
@@ -533,6 +536,7 @@ func main() {
 	log.Printf("LabOps control plane listening on :%s (%s)", port, mode)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	go s.syncCudyCycles(ctx)
 	watchdogDone := make(chan struct{})
 	go func() { defer close(watchdogDone); s.runWatchdog(ctx) }()
 	go func() {

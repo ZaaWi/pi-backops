@@ -89,6 +89,7 @@ type watchdog struct {
 	states          map[string]*alarmState
 	history         map[string][]trendPoint
 	stateStore      runtimeStore
+	cycleStore      runtimeStore
 	lastInput       watchdogInput
 	lastSample      int64
 	stateVersion    int64
@@ -111,6 +112,7 @@ type watchdogInput struct {
 	State        map[string]any
 	Usage        map[string]any
 	Plan         map[string]any
+	ActiveCycle  *CudyCycle
 	Events       []map[string]any
 	EventSummary map[string]any
 	Reboots      []map[string]any
@@ -363,9 +365,22 @@ func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput 
 		}
 	}
 	if enabled("cudy_quota") {
-		err := w.getJSON(ctx, "/api/cudy/config", &in.Plan)
+		var err error
+		if w.cycleStore != nil {
+			var view cudyCycleView
+			view, err = loadCudyCycles(ctx, w.cycleStore)
+			in.ActiveCycle = view.ActiveCycle
+		}
+		var start int64
 		if err == nil {
-			start, _ := watchdogCycleBounds(time.Now().UTC(), int(number(in.Plan["reset_day"])))
+			if in.ActiveCycle != nil {
+				start = in.ActiveCycle.StartTS
+			} else {
+				err = w.getJSON(ctx, "/api/cudy/config", &in.Plan)
+				start, _ = watchdogCycleBounds(time.Now(), int(number(in.Plan["reset_day"])))
+			}
+		}
+		if err == nil {
 			err = w.getJSON(ctx, "/api/cudy/usage?days=1&since="+strconv.FormatInt(start, 10), &in.Usage)
 		}
 		if err != nil {
@@ -485,15 +500,16 @@ func watchdogCycleBounds(now time.Time, day int) (int64, int64) {
 	if day < 1 || day > 31 {
 		day = 1
 	}
+	now = now.In(cudyLocation)
 	boundary := func(year int, month time.Month) time.Time {
-		first := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
+		first := time.Date(year, month, 1, 0, 0, 0, 0, cudyLocation)
 		last := first.AddDate(0, 1, -1).Day()
-		return time.Date(first.Year(), first.Month(), min(day, last), 0, 0, 0, 0, time.UTC)
+		return time.Date(first.Year(), first.Month(), min(day, last), 0, 0, 0, 0, cudyLocation)
 	}
 	start := boundary(now.Year(), now.Month())
 	if now.Before(start) {
 		start = boundary(now.Year(), now.Month()-1)
 	}
-	next := time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	next := time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, cudyLocation)
 	return start.Unix(), boundary(next.Year(), next.Month()).Unix()
 }

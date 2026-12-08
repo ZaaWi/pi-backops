@@ -4,6 +4,7 @@ import type { AliasDescriptor, ScopeState, ScopeView } from './types';
 import { Code, EmptyState, PaginationBar, StatusChip } from './Shared';
 import { api } from './api';
 import { WatchdogPage } from './Watchdog';
+import { CudyCyclesCard } from './CudyCycles';
 import { href } from './router';
 import type { SignalAccount, SignalSender } from './types';
 
@@ -429,6 +430,7 @@ export function ControlSection() {
         ) : (
           <div className="control-stack">
             {defs.map(def => <ControlItem key={def.name} def={def} />)}
+            <CudyCyclesCard readOnly={catalog.value.readOnly} />
           </div>
         )}
       </div>

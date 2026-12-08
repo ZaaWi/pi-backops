@@ -247,3 +247,21 @@ export interface WatchdogState extends WatchdogSnapshot {
   policy: WatchdogPolicy; version: number; source: string;
   clients: DeviceClient[]; clients_error: string; sampled_at: number;
 }
+
+export interface CudyCycle {
+  id: string;
+  label: string;
+  start_ts: number;
+  end_ts: number | null;
+  timezone: string;
+  allowance_bytes: number;
+  notes: string;
+  closed_used_bytes?: number;
+  closed_coverage_pct?: number;
+}
+
+export interface CudyCycleLedger {
+  version: number;
+  active_cycle: CudyCycle | null;
+  cycles: CudyCycle[];
+}

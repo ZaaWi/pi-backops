@@ -774,7 +774,7 @@ func TestWatchdogStalledUnknownOfflineAndPaceCalendar(t *testing.T) {
 		t.Fatal("pace notice before cycle day 22")
 	}
 	start, end := watchdogCycleBounds(time.Date(2026, 2, 28, 12, 0, 0, 0, time.UTC), 31)
-	if time.Unix(start, 0).Day() != 28 || time.Unix(end, 0).Day() != 31 {
+	if time.Unix(start, 0).In(cudyLocation).Day() != 28 || time.Unix(end, 0).In(cudyLocation).Day() != 31 {
 		t.Fatal("month-end cycle broken")
 	}
 }

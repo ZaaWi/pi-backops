@@ -527,28 +527,42 @@ func sensorLabel(name string) string {
 }
 func (w *watchdog) quotaSample(now int64, in watchdogInput) metricSample {
 	fail := func(s string) metricSample { return unavailable("router", s) }
-	cap, err := requireNumber(in.Plan, "plan_cap_bytes")
+	var cap float64
+	var err error
+	var start, end int64
+	if in.ActiveCycle != nil {
+		cap = float64(in.ActiveCycle.AllowanceBytes)
+		start = in.ActiveCycle.StartTS
+		local := time.Unix(start, 0).In(cudyLocation)
+		_, next := watchdogCycleBounds(local, local.Day())
+		end = next + int64(local.Hour()*3600+local.Minute()*60+local.Second())
+	} else {
+		cap, err = requireNumber(in.Plan, "plan_cap_bytes")
+		start, end = watchdogCycleBounds(time.Unix(now, 0), int(number(in.Plan["reset_day"])))
+	}
 	if err != nil || cap <= 0 {
 		return fail("Plan capacity missing/invalid")
 	}
 	cycle := object(in.Usage["cycle"])
 	used := 0.0
-	start, end := watchdogCycleBounds(time.Unix(now, 0).UTC(), int(number(in.Plan["reset_day"])))
 	coverage := ""
-	if cycle["source"] == "raw" || number(cycle["start_ts"]) > float64(start+7200) || cycle["reason"] == "insufficient_history_coverage" {
+	if (in.ActiveCycle == nil && cycle["source"] == "raw") || number(cycle["start_ts"]) > float64(start+7200) || cycle["reason"] == "insufficient_history_coverage" {
 		return fail("Insufficient billing-cycle history coverage")
 	}
 	if cycle["available"] == true {
 		first, err := requireNumber(cycle, "start_ts")
-		if err != nil || first <= 0 {
+		if err != nil || first <= 0 || (in.ActiveCycle != nil && first < float64(start)) {
 			return fail("Cycle start missing/invalid")
 		}
 		used, err = requireNumber(cycle, "delta_bytes")
 		if err != nil || used < 0 {
 			return fail("Cycle delta missing/invalid")
 		}
-		coverage = "observed since " + time.Unix(int64(first), 0).UTC().Format("2006-01-02")
+		coverage = "observed since " + time.Unix(int64(first), 0).In(cudyLocation).Format("2006-01-02")
 	} else {
+		if in.ActiveCycle != nil {
+			return fail("Billing-cycle usage unavailable")
+		}
 		config := object(in.Usage["config"])
 		if config["monthly_stats_enabled"] != true || int(number(config["start_date"])) != int(number(in.Plan["reset_day"])) {
 			return fail("Billing-cycle usage unavailable")
@@ -579,7 +593,7 @@ func (w *watchdog) quotaSample(now int64, in watchdogInput) metricSample {
 		}
 	}
 	s.Trend = fmt.Sprintf("Cycle day %d; %.2f%% used", (now-start)/86400+1, pct)
-	if now > start {
+	if now > start && now < end {
 		s.Trend += fmt.Sprintf("; projected cycle %.1f%%", pct*float64(end-start)/float64(now-start))
 	}
 	if s.RateMBPerHour != nil {
