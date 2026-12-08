@@ -2,9 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"math"
 	"net/url"
 	"strconv"
 	"time"
@@ -19,6 +16,7 @@ type cudyCycleMeasurement struct {
 	Delta       *int64   `json:"delta_bytes"`
 	Billable    *int64   `json:"billable_bytes"`
 	Night       *int64   `json:"night_bytes"`
+	Covered     int64    `json:"coverage_seconds"`
 	CoveragePct *float64 `json:"coverage_pct"`
 	Source      string   `json:"source"`
 }
@@ -33,19 +31,7 @@ func (s *server) summarizeCudyCycle(ctx context.Context, cycle CudyCycle, end in
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	var u cudyCycleMeasurement
-	var err error
-	if cycle.NightWindow.Enabled {
-		u, err = s.watchdog.measureCudyNightUsage(ctx, cycle.StartTS, end, cycle.NightWindow)
-	} else {
-		var usage struct {
-			Cycle cudyCycleMeasurement `json:"cycle"`
-		}
-		path := fmt.Sprintf("/api/cudy/usage?since=%d&until=%d", cycle.StartTS, end)
-		err = s.watchdog.getJSON(ctx, path, &usage)
-		u = usage.Cycle
-		u.Billable, u.Night = u.Delta, new(int64(0))
-	}
+	u, err := s.watchdog.measureCudyUsage(ctx, cycle.StartTS, end, cycle.NightWindow)
 	if err != nil || u.WindowStart != cycle.StartTS || u.WindowEnd != end {
 		return cycle
 	}
@@ -62,130 +48,39 @@ func (s *server) summarizeCudyCycle(ctx context.Context, cycle CudyCycle, end in
 	if cycle.ClosedCoveragePct == nil {
 		cycle.ClosedCoveragePct = valuePtr(100 * span / float64(end-cycle.StartTS))
 	}
+	if u.Covered > 0 {
+		span = float64(u.Covered)
+	}
 	cycle.ClosedAvgDailyBytes = valuePtr(float64(*u.Delta) * 86400 / span)
 	cycle.ClosedSource = u.Source
 	return cycle
 }
 
-// Attribute a counter delta in proportion to the sampled interval on each
-// side of the free window. This includes windows that cross local midnight.
-func cudyNightSeconds(from, to int64, start, end time.Time) int64 {
-	first := time.Unix(from, 0).In(cudyLocation)
-	day := time.Date(first.Year(), first.Month(), first.Day(), 0, 0, 0, 0, cudyLocation)
-	wraps := !end.After(start)
-	if wraps {
-		day = day.AddDate(0, 0, -1)
-	}
-	var seconds int64
-	for day.Unix() < to {
-		nightStart := time.Date(day.Year(), day.Month(), day.Day(), start.Hour(), start.Minute(), 0, 0, cudyLocation)
-		endDay := day
-		if wraps {
-			endDay = day.AddDate(0, 0, 1)
-		}
-		nightEnd := time.Date(endDay.Year(), endDay.Month(), endDay.Day(), end.Hour(), end.Minute(), 0, 0, cudyLocation)
-		seconds += max(0, min(to, nightEnd.Unix())-max(from, nightStart.Unix()))
-		day = day.AddDate(0, 0, 1)
-	}
-	return seconds
-}
-
-type cudyCounterPoint struct {
-	ts    int64
-	bytes float64
-}
-
-func (w *watchdog) measureCudyNightUsage(ctx context.Context, start, end int64, window NightWindow) (cudyCycleMeasurement, error) {
-	out := cudyCycleMeasurement{WindowStart: start, WindowEnd: end}
-	nightStart, nightEnd, err := window.times()
-	if err != nil || end <= start {
-		return out, err
-	}
-	// pi-mix retains hourly WAN counters for 90 days. Align the query to a
-	// bucket start, then retain only samples in the cycle's half-open window.
-	queryStart := max(start, time.Now().Unix()-90*86400)
-	if queryStart >= end {
-		return out, nil
-	}
+// Ask pi-mix to account for the proposed boundaries and Night Window. LabOps
+// computes the summary before the changed cycle is saved to the Redis mirror.
+func (w *watchdog) measureCudyUsage(ctx context.Context, start, end int64, window NightWindow) (cudyCycleMeasurement, error) {
 	query := url.Values{
-		"query": {`{__name__="sensor_cudy_total_bytes"}`},
-		"start": {strconv.FormatInt(queryStart-queryStart%3600, 10)},
-		"end":   {strconv.FormatInt(end-1, 10)},
-		"agg":   {"last"},
+		"since": {strconv.FormatInt(start, 10)},
+		"until": {strconv.FormatInt(end, 10)},
 	}
-	var history struct {
-		Status string `json:"status"`
-		Data   struct {
-			Result []struct {
-				Values [][]float64 `json:"values"`
-			} `json:"result"`
-		} `json:"data"`
+	if window.Enabled {
+		query.Set("night_start", window.StartTime)
+		query.Set("night_end", window.EndTime)
+		query.Set("night_mode", window.Mode)
 	}
-	headers, err := w.getJSONWithHeaders(ctx, "/api/history?"+query.Encode(), &history)
-	if err != nil {
-		return out, err
+	var result struct {
+		Cycle cudyCycleMeasurement `json:"cycle"`
 	}
-	if history.Status != "success" || len(history.Data.Result) != 1 {
-		return out, errors.New("pi-mix returned invalid WAN history")
+	err := w.getJSON(ctx, "/api/cudy/usage?"+query.Encode(), &result)
+	if !window.Enabled && result.Cycle.Billable == nil {
+		result.Cycle.Billable, result.Cycle.Night = result.Cycle.Delta, new(int64(0))
 	}
-	source := headers.Get("X-History-Source")
-	var cadence int64
-	switch source {
-	case "raw":
-		cadence = 120
-	case "15m":
-		cadence = 900
-	case "1h":
-		cadence = 3600
-	}
-	var last cudyCounterPoint
-	var used, covered int64
-	var night float64
-	for _, point := range history.Data.Result[0].Values {
-		if len(point) != 2 || point[1] < 0 || !finite(point[1]) {
-			return out, errors.New("pi-mix returned an invalid WAN counter")
-		}
-		ts := int64(point[0])
-		if ts < start || ts >= end || ts <= last.ts {
-			continue
-		}
-		if last.ts == 0 {
-			out.Start = ts
-		} else {
-			delta := point[1] - last.bytes
-			if delta < 0 {
-				delta = point[1] // Router counter reset.
-			}
-			if delta >= float64(math.MaxInt64) || int64(math.Round(delta)) > math.MaxInt64-used {
-				return out, errors.New("WAN counter delta exceeds int64")
-			}
-			span := ts - last.ts
-			step := int64(math.Round(delta))
-			used += step
-			night += float64(step) * float64(cudyNightSeconds(last.ts, ts, nightStart, nightEnd)) / float64(span)
-			covered += min(span, cadence)
-		}
-		last = cudyCounterPoint{ts, point[1]}
-	}
-	if last.ts <= out.Start {
-		return out, nil
-	}
-	if cadence == 0 {
-		return out, errors.New("pi-mix returned an unknown WAN history resolution")
-	}
-	nightBytes := used
-	if night < float64(used) {
-		nightBytes = int64(math.Round(night))
-	}
-	out.End, out.Available, out.Source = last.ts, true, source
-	out.Delta, out.Night, out.Billable = &used, &nightBytes, new(used-nightBytes)
-	out.CoveragePct = valuePtr(float64(covered) * 100 / float64(end-start))
-	return out, nil
+	return result.Cycle, err
 }
 
 func (m cudyCycleMeasurement) watchdogUsage() map[string]any {
 	cycle := map[string]any{"available": m.Available, "start_ts": m.Start, "end_ts": m.End, "source": m.Source}
-	if m.Available {
+	if m.Available && m.Delta != nil && m.Billable != nil {
 		cycle["delta_bytes"], cycle["billable_bytes"] = *m.Delta, *m.Billable
 	}
 	return map[string]any{"cycle": cycle}

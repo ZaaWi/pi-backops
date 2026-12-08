@@ -392,7 +392,7 @@ func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput 
 		if err == nil {
 			if in.ActiveCycle.zeroRated() {
 				var measured cudyCycleMeasurement
-				measured, err = w.measureCudyNightUsage(ctx, start, time.Now().Unix(), in.ActiveCycle.NightWindow)
+				measured, err = w.measureCudyUsage(ctx, start, time.Now().Unix(), in.ActiveCycle.NightWindow)
 				in.Usage = measured.watchdogUsage()
 			} else {
 				err = w.getJSON(ctx, "/api/cudy/usage?days=1&since="+strconv.FormatInt(start, 10), &in.Usage)

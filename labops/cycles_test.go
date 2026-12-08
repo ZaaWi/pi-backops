@@ -273,17 +273,16 @@ func TestWatchdogZeroRatedUsageAndNightClosingSummary(t *testing.T) {
 	cycle.NightWindow = NightWindow{Enabled: true, StartTime: "22:00", EndTime: "06:00", Mode: "zero_rated"}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if r.URL.Path != "/api/history" || q.Get("query") != `{__name__="sensor_cudy_total_bytes"}` || q.Get("agg") != "last" {
-			t.Errorf("unexpected telemetry query %s", r.URL)
+		if r.URL.Path != "/api/cudy/usage" || q.Get("night_start") != "22:00" || q.Get("night_end") != "06:00" ||
+			q.Get("night_mode") != "zero_rated" || q.Get("since") != strconv.FormatInt(start, 10) || q.Get("until") != strconv.FormatInt(end, 10) {
+			t.Errorf("unexpected canonical usage query %s", r.URL)
 		}
-		w.Header().Set("X-History-Source", "1h")
-		fmt.Fprintf(w, `{"status":"success","data":{"result":[{"values":[[%d,0],[%d,%d],[%d,%d],[%d,%d],[%d,%d]]}]}}`,
-			start, start+3600, 20*bytesPerGiB, start+8*3600, 85*bytesPerGiB,
-			start+10*3600, 100*bytesPerGiB, end, 200*bytesPerGiB)
+		fmt.Fprintf(w, `{"cycle":{"available":true,"start":%d,"end":%d,"start_ts":%d,"end_ts":%d,"delta_bytes":%d,"billable_bytes":%d,"night_bytes":%d,"coverage_pct":%.15f,"source":"kernel_wan"}}`,
+			start, end, start, end-1, 100*bytesPerGiB, 85*bytesPerGiB/4, 315*bytesPerGiB/4, 300.0/11)
 	}))
 	defer api.Close()
 	w := newWatchdog(nil, nil, api.URL)
-	measurement, err := w.measureCudyNightUsage(context.Background(), start, end, cycle.NightWindow)
+	measurement, err := w.measureCudyUsage(context.Background(), start, end, cycle.NightWindow)
 	if err != nil || !measurement.Available || *measurement.Delta != 100*bytesPerGiB ||
 		*measurement.Night != (10+65)*bytesPerGiB+15*bytesPerGiB/4 || *measurement.Billable+*measurement.Night != *measurement.Delta {
 		t.Fatalf("incorrect split: %+v (%v)", measurement, err)
@@ -292,6 +291,10 @@ func TestWatchdogZeroRatedUsageAndNightClosingSummary(t *testing.T) {
 	if closed.ClosedBillableBytes == nil || *closed.ClosedBillableBytes != *measurement.Billable || *closed.ClosedCoveragePct != 300.0/11 {
 		t.Fatalf("incorrect closing summary: %+v", closed)
 	}
+	if closed.ClosedSource != "kernel_wan" || *closed.ClosedNightBytes != *measurement.Night {
+		t.Fatalf("recompute did not record canonical WAN: %+v", closed)
+	}
+
 	in := watchdogInput{ActiveCycle: &cycle, Usage: measurement.watchdogUsage()}
 	sample := w.quotaSample(now.Unix(), in)
 	if sample.Value == nil || *sample.Value != 21.25 || !sample.PaceEligible ||
