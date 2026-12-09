@@ -3,33 +3,43 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 )
 
-func TestBootstrapLockstepWithGatewayConfig(t *testing.T) {
-	path := "../gateway/litellm/config.yaml"
-	if _, err := os.Stat(path); err != nil {
-		t.Skip("gateway config not present (standalone/container build); lockstep is checked in-repo")
+func TestBootstrapGatewayContract(t *testing.T) {
+	var config struct {
+		Models []struct {
+			Name   string `yaml:"model_name"`
+			Params struct {
+				Model string `yaml:"model"`
+				Base  string `yaml:"api_base"`
+			} `yaml:"litellm_params"`
+		} `yaml:"model_list"`
+		Gateway struct {
+			MasterKey         string `yaml:"master_key"`
+			StoreModels       bool   `yaml:"store_model_in_db"`
+			ClientCredentials bool   `yaml:"allow_client_side_credentials"`
+		} `yaml:"general_settings"`
 	}
-	bootstrap := mustReadFile(t, path)
-	embedded := make([]byte, len(bootstrapConfig))
-	copy(embedded, bootstrapConfig)
-	if !bytes.Equal(embedded, bootstrap) {
-		t.Error("labops/bootstrapconfig.yaml must be byte-identical to gateway/litellm/config.yaml")
+	if err := yaml.Unmarshal(bootstrapConfig, &config); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func mustReadFile(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
+	if config.Gateway.MasterKey != "os.environ/LITELLM_MASTER_KEY" || !config.Gateway.StoreModels || config.Gateway.ClientCredentials {
+		t.Fatal("bootstrap must use the gateway environment key and server-managed credentials")
 	}
-	return data
+	names := map[string]bool{}
+	for _, model := range config.Models {
+		if !strings.HasPrefix(model.Params.Model, "ollama/") || model.Params.Base != "http://ollama.llms.svc.cluster.local:11434" {
+			t.Fatalf("bootstrap alias %q must use the internal Ollama Service", model.Name)
+		}
+		names[model.Name] = true
+	}
+	if !names["local-private"] || !names["local-fast"] {
+		t.Fatal("missing required local bootstrap aliases")
+	}
 }
 
 func TestRenderEmptyDocStillValidYAML(t *testing.T) {

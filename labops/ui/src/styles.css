@@ -359,34 +359,17 @@ code { padding: 3px 6px; border-radius: 5px; background: #f2f4f7; color: #475467
 .cycle-history table { width: 100%; border-collapse: collapse; text-align: left; }
 .cycle-history th, .cycle-history td { padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
 .cycle-history small { display: block; font-weight: normal; }
-.cycle-dialog { width: min(34rem, calc(100% - 2rem)); border: 1px solid var(--line); border-radius: .8rem; padding: 1.3rem; background: var(--surface); color: var(--ink); }
-.cycle-dialog::backdrop { background: rgb(0 0 0 / .65); }
-.cycle-dialog h2 { margin: 0; }
-.cycle-dialog-actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: 1rem; }
 
 .control-scope { padding: 18px; }
 .cycle-page { display: grid; gap: 16px; }
-.cycle-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
 .cycle-label { margin: 0 0 12px; font-size: 1.1rem; }
 .cycle-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cycle-subtext { display: block; margin-top: 4px; color: var(--muted); }
 .cycle-history td { vertical-align: top; }
 .cycle-history td:last-child { min-width: 155px; }
 .cycle-history th[scope="row"] { min-width: 130px; text-transform: none; letter-spacing: normal; }
-.cycle-dialog { width: min(38rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; }
-.cycle-fields, .cycle-night-fields { display: grid; gap: 12px; margin: 12px 0 0; min-width: 0; }
-.cycle-fields { border: 0; padding: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.cycle-fields .wide { grid-column: 1 / -1; }
-.cycle-fields textarea { min-height: 56px; }
-.cycle-night-fields { margin: 0; border: 1px solid var(--line); padding: 10px; border-radius: 8px; }
-.cycle-field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.cycle-checkbox { display: flex; align-items: center; gap: 8px; }
-.cycle-fields input[type="datetime-local"], .cycle-fields input[type="time"] {
-  width: 100%; min-width: 0; min-height: 38px; padding: 8px 10px; border: 1px solid var(--line-strong);
-  border-radius: 8px; background: var(--surface); color: var(--ink);
-}
-.cycle-renew-summary { margin: 12px 0; padding: 10px; border-radius: 8px; background: var(--surface-soft); }
+
 @media (max-width: 540px) {
-  .cycle-fields, .cycle-field-pair { grid-template-columns: 1fr; }
   .cycle-page .panel-header { align-items: start; flex-wrap: wrap; }
 }

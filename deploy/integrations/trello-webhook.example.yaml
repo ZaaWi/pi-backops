@@ -1,0 +1,15 @@
+# Optional signature settings for a registered public Trello webhook.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: trello-webhook
+  namespace: integrations
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+  labels:
+    app.kubernetes.io/part-of: backops
+    app.kubernetes.io/managed-by: argocd
+type: Opaque
+stringData:
+  app-secret: <REPLACE_WITH_PRIVATE_VALUE>
+  callback-url: <REPLACE_WITH_PUBLIC_CALLBACK_URL>

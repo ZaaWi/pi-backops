@@ -7,6 +7,8 @@ metadata:
   name: signal-bot-llms
   namespace: llms
   labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
     app.kubernetes.io/name: signal-bot
 # The canonical Ollama server stays available and unloads model memory after
 # inactivity. Keep the binding temporarily during migration, but grant no
@@ -19,6 +21,8 @@ metadata:
   name: signal-bot-llms
   namespace: llms
   labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
     app.kubernetes.io/name: signal-bot
 subjects:
   - kind: ServiceAccount

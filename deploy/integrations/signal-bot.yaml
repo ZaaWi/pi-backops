@@ -3,6 +3,8 @@ kind: ServiceAccount
 metadata:
   name: signal-bot
   labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
     app.kubernetes.io/name: signal-bot
     app.kubernetes.io/component: chat-bot
 ---
@@ -11,6 +13,8 @@ kind: Role
 metadata:
   name: signal-bot-config
   labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
     app.kubernetes.io/name: signal-bot
 rules:
   - apiGroups: [""]
@@ -27,6 +31,8 @@ kind: RoleBinding
 metadata:
   name: signal-bot-config
   labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
     app.kubernetes.io/name: signal-bot
 subjects:
   - kind: ServiceAccount
@@ -42,6 +48,8 @@ kind: ConfigMap
 metadata:
   name: signal-bot-config
   labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
     app.kubernetes.io/name: signal-bot
 data:
   # Live configuration, watched by the bot every CONFIG_REFRESH_SECONDS.
@@ -88,6 +96,8 @@ kind: Deployment
 metadata:
   name: signal-bot
   labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
     app.kubernetes.io/name: signal-bot
     app.kubernetes.io/component: chat-bot
 spec:
@@ -106,6 +116,8 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/path: /metrics
         prometheus.io/port: "9000"
+        app.kubernetes.io/part-of: backops
+        app.kubernetes.io/managed-by: argocd
     spec:
       serviceAccountName: signal-bot
       automountServiceAccountToken: true
@@ -254,6 +266,8 @@ kind: Service
 metadata:
   name: signal-bot
   labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
     app.kubernetes.io/name: signal-bot
 spec:
   type: ClusterIP
@@ -269,6 +283,8 @@ kind: NetworkPolicy
 metadata:
   name: signal-bot-egress
   labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
     app.kubernetes.io/name: signal-bot
 spec:
   podSelector:

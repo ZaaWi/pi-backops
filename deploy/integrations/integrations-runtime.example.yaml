@@ -1,0 +1,16 @@
+# Credential contract. Provision through the private homelab-secrets repository.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: integrations-runtime
+  namespace: integrations
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+  labels:
+    app.kubernetes.io/part-of: backops
+    app.kubernetes.io/managed-by: argocd
+type: Opaque
+stringData:
+  redis-password: <REPLACE_WITH_PRIVATE_VALUE>
+  redis-username: <REPLACE_WITH_PRIVATE_VALUE>
+  webhook-token: <REPLACE_WITH_PRIVATE_VALUE>

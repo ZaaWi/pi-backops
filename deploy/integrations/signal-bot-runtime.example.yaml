@@ -1,0 +1,18 @@
+# Credential contract. Provision through the private homelab-secrets repository.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: signal-bot-runtime
+  namespace: integrations
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+  labels:
+    app.kubernetes.io/part-of: backops
+    app.kubernetes.io/managed-by: argocd
+type: Opaque
+stringData:
+  allowed-numbers: <REPLACE_WITH_PRIVATE_VALUE>
+  allowed-senders.json: <REPLACE_WITH_PRIVATE_VALUE>
+  gateway-api-key: <REPLACE_WITH_PRIVATE_VALUE>
+  opencode-password: <REPLACE_WITH_PRIVATE_VALUE>
+  signal-account: <REPLACE_WITH_PRIVATE_VALUE>

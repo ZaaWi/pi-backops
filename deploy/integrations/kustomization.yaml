@@ -19,4 +19,5 @@ generatorOptions:
   # restarted explicitly after a code update.
   disableNameSuffixHash: true
   labels:
-    app.kubernetes.io/part-of: integrations
+    app.kubernetes.io/part-of: backops
+    app.kubernetes.io/managed-by: argocd

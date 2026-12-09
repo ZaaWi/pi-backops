@@ -1,0 +1,15 @@
+# Credential contract. Provision through the private homelab-secrets repository.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: labops-tls
+  namespace: labops
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+  labels:
+    app.kubernetes.io/part-of: backops
+    app.kubernetes.io/managed-by: argocd
+type: kubernetes.io/tls
+stringData:
+  tls.crt: <REPLACE_WITH_PRIVATE_VALUE>
+  tls.key: <REPLACE_WITH_PRIVATE_VALUE>

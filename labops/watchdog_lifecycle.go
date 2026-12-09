@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const watchdogStateKey = "pi-mix:watchdog:state"
+const watchdogStateKey = "backops:watchdog:state"
 
 type alarmState struct {
 	Severity      string           `json:"severity"`
@@ -104,7 +104,7 @@ func (w *watchdog) event(ctx context.Context, now int64, r WatchdogRule, key, se
 	ttl := time.Duration(max(30, r.CooldownSec)) * time.Second
 	if w.rdb != nil {
 		digest := sha256.Sum256([]byte(cooldownKey))
-		claimed, err := w.rdb.SetNX(ctx, "pi-mix:watchdog:cooldown:"+hex.EncodeToString(digest[:]), now, ttl).Result()
+		claimed, err := w.rdb.SetNX(ctx, "backops:watchdog:cooldown:"+hex.EncodeToString(digest[:]), now, ttl).Result()
 		if err == nil && !claimed {
 			return
 		}

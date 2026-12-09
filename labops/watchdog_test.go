@@ -316,7 +316,7 @@ func TestWatchdogNetworkPoliciesAndBotEnvironment(t *testing.T) {
 
 func watchdogFixture(now int64) watchdogInput {
 	cycleStart, _ := watchdogCycleBounds(time.Unix(now, 0), 1)
-	in := watchdogInput{State: map[string]any{"cellular": map[string]any{"ts": float64(now), "connected": true, "band": float64(7), "ca_count": float64(2)}, "wan": map[string]any{"ts": float64(now), "connected": false}, "clients": map[string]any{"ts": float64(now), "clients": []any{}}}, Plan: map[string]any{"plan_cap_bytes": float64(1000), "reset_day": float64(1)}, Usage: map[string]any{"cycle": map[string]any{"available": true, "delta_bytes": float64(200), "start_ts": float64(cycleStart)}}, RecentUsage: map[string]any{"cycle": map[string]any{"available": true, "delta_bytes": float64(1000000), "start_ts": float64(now - 3600), "end_ts": float64(now)}}, Events: []map[string]any{}, EventSummary: map[string]any{}, Latest: map[string]int64{}, SensorValues: map[string]float64{}, SensorErrors: map[string]string{}, Dirty: map[string]map[string]string{}, NodeMetrics: map[string]nodeMetric{}, Workloads: map[string]deploymentList{}, Errors: map[string]string{}}
+	in := watchdogInput{State: map[string]any{"cellular": map[string]any{"ts": float64(now), "connected": true, "band": float64(7), "ca_count": float64(2)}, "wan": map[string]any{"ts": float64(now), "connected": false}, "clients": map[string]any{"ts": float64(now), "clients": []any{}}}, Plan: map[string]any{"plan_cap_bytes": float64(1000), "reset_day": float64(1)}, Usage: map[string]any{"cycle": map[string]any{"available": true, "delta_bytes": float64(200), "start_ts": float64(cycleStart)}}, RecentUsage: map[string]any{"cycle": map[string]any{"available": true, "delta_bytes": float64(1000000), "start_ts": float64(now - 3600), "end_ts": float64(now)}}, Events: []map[string]any{}, EventSummary: map[string]any{}, Latest: map[string]int64{}, SensorValues: map[string]float64{}, SensorErrors: map[string]string{}, RollupLag: new(int64(0)), NodeMetrics: map[string]nodeMetric{}, Workloads: map[string]deploymentList{}, Errors: map[string]string{}}
 	for name, v := range map[string]float64{"sensor_temp_c": 24, "sensor_humidity_pct": 50, "sensor_analog": 200} {
 		in.Latest[name] = now
 		in.SensorValues[name] = v
@@ -556,16 +556,6 @@ func (r *watchdogFakeRedis) SetNX(_ context.Context, key string, v interface{}, 
 	r.claims[key] = true
 	return redis.NewBoolResult(true, nil)
 }
-func (r *watchdogFakeRedis) ZRangeWithScores(_ context.Context, key string, start, stop int64) *redis.ZSliceCmd {
-	r.calls = append(r.calls, "ZRANGE "+key)
-	cmd := redis.NewZSliceCmd(context.Background())
-	cmd.SetVal([]redis.Z{{Score: float64(time.Now().Unix()), Member: strconv.FormatInt(time.Now().Unix(), 10) + ":24"}})
-	return cmd
-}
-func (r *watchdogFakeRedis) HGetAll(_ context.Context, key string) *redis.MapStringStringCmd {
-	r.calls = append(r.calls, "HGETALL "+key)
-	return redis.NewMapStringStringResult(map[string]string{}, nil)
-}
 func TestWatchdogPersistenceOnlyOnTransitionsAndRestart(t *testing.T) {
 	w := isolatedWatchdog("node_disk_usage")
 	st := &watchdogMemoryStore{}
@@ -655,9 +645,8 @@ func TestWatchdogMigrationAuditAndStrictValidation(t *testing.T) {
 		}
 	}
 }
-func TestWatchdogPrometheusJoinMissingSamplesAndRAMCommands(t *testing.T) {
+func TestWatchdogPrometheusAndPiMixHealth(t *testing.T) {
 	w := isolatedWatchdog("node_disk_usage")
-	seen := []string{}
 	w.promURL = "http://prom.invalid"
 	w.http = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		q := r.URL.Query().Get("query")
@@ -685,14 +674,27 @@ func TestWatchdogPrometheusJoinMissingSamplesAndRAMCommands(t *testing.T) {
 		t.Fatal(w.checks["node_disk_usage"])
 	}
 	w = isolatedWatchdog("sensor_streams_health")
+	policy := w.policySnapshot()
+	rollup := policy.Rules["ingestor_rollup_lag"]
+	rollup.Enabled = true
+	policy.Rules["ingestor_rollup_lag"] = rollup
 	rdb := &watchdogFakeRedis{}
 	w.rdb = rdb
-	w.collect(context.Background(), w.policySnapshot())
-	seen = append(seen, rdb.calls...)
-	for _, call := range seen {
-		if !strings.HasPrefix(call, "ZRANGE pi-mix:raw:") {
-			t.Fatal(call)
+	now := time.Now().Unix()
+	requests := 0
+	w.http = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		if r.Method != http.MethodGet || r.URL.Path != "/api/internal/rollup-health" {
+			t.Errorf("unexpected health request: %s %s", r.Method, r.URL.Path)
 		}
+		body := fmt.Sprintf(`{"oldest_dirty_lag_sec":42,"dirty_series_count":1,"streams":{"sensor_temp_c":{"last_seen":%d,"value":0}}}`, now)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	in = w.collect(context.Background(), policy)
+	if requests != 1 || len(rdb.calls) != 0 || in.RollupLag == nil || *in.RollupLag != 42 ||
+		in.DirtySeries != 1 || in.Latest["sensor_temp_c"] != now || in.SensorValues["sensor_temp_c"] != 0 ||
+		in.SensorErrors["sensor_humidity_pct"] == "" {
+		t.Fatalf("unexpected health or Redis use: %+v, requests=%d, Redis=%v", in, requests, rdb.calls)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -807,6 +809,8 @@ func TestWatchdogSourceContractAndDisabledNoIO(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/state":
 			data = map[string]any{"cudy": fixture.State}
+		case "/api/cudy/cycles":
+			data = map[string]any{"version": 1, "active_cycle": nil}
 		case "/api/cudy/config":
 			data = fixture.Plan
 		case "/api/cudy/usage":
@@ -823,7 +827,7 @@ func TestWatchdogSourceContractAndDisabledNoIO(t *testing.T) {
 	})}
 	in = w.collect(context.Background(), w.policySnapshot())
 	evalWatchdog(w, now, in)
-	if len(paths) != 4 || w.checks["cudy_quota"].Status == "unavailable" {
+	if len(paths) != 5 || w.checks["cudy_quota"].Status == "unavailable" {
 		t.Fatalf("bad actual API contract: %v %+v", paths, w.checks["cudy_quota"])
 	}
 }

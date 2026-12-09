@@ -5,11 +5,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,8 +76,6 @@ type watchdogRedis interface {
 	Get(context.Context, string) *redis.StringCmd
 	Set(context.Context, string, interface{}, time.Duration) *redis.StatusCmd
 	SetNX(context.Context, string, interface{}, time.Duration) *redis.BoolCmd
-	ZRangeWithScores(context.Context, string, int64, int64) *redis.ZSliceCmd
-	HGetAll(context.Context, string) *redis.MapStringStringCmd
 }
 type watchdog struct {
 	initializing    bool
@@ -90,7 +88,6 @@ type watchdog struct {
 	states          map[string]*alarmState
 	history         map[string][]trendPoint
 	stateStore      runtimeStore
-	cycleStore      runtimeStore
 	lastInput       watchdogInput
 	lastSample      int64
 	stateVersion    int64
@@ -122,7 +119,8 @@ type watchdogInput struct {
 	SensorErrors map[string]string
 	NodeMetrics  map[string]nodeMetric
 	RecentUsage  map[string]any
-	Dirty        map[string]map[string]string
+	RollupLag    *int64
+	DirtySeries  int
 	Nodes        nodeList
 	Workloads    map[string]deploymentList
 	Jobs         backupJobList
@@ -294,22 +292,6 @@ func (w *watchdog) getJSONWithHeaders(ctx context.Context, path string, out any)
 
 var watchdogSensorNames = []string{"sensor_temp_c", "sensor_humidity_pct", "sensor_analog"}
 
-// Bounded, audited metric inventory: no SCAN/KEYS/SMEMBERS permissions needed.
-func watchdogDirtyMetrics() []string {
-	names := append([]string{}, watchdogSensorNames...)
-	names = append(names, "sensor_weight_kg", "sensor_bits")
-	for _, name := range strings.Fields("rssi rsrp rsrq sinr band ul_bandwidth dl_bandwidth connected pcid cell_id_num ca_count scc_count session_traffic_bytes current_bytes monthly_bytes total_bytes clients_count") {
-		names = append(names, "sensor_cudy_"+name)
-	}
-	for _, iface := range []string{"wn001", "1", "lan", "cellular", "wlan24", "wlan5"} {
-		for _, counter := range []string{"rx_bytes", "tx_bytes", "rx_pkts", "tx_pkts"} {
-			names = append(names, "sensor_cudy_"+iface+"_"+counter)
-			names = append(names, "sensor_cudy_if_"+iface+"_"+counter)
-		}
-	}
-	return names
-}
-
 func csvSet(raw string) map[string]bool {
 	out := map[string]bool{}
 	for _, v := range strings.Split(raw, ",") {
@@ -351,7 +333,7 @@ func text(v any) string {
 }
 
 func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput {
-	in := watchdogInput{Errors: map[string]string{}, Latest: map[string]int64{}, SensorValues: map[string]float64{}, SensorErrors: map[string]string{}, Dirty: map[string]map[string]string{}, Workloads: map[string]deploymentList{}, NodeMetrics: map[string]nodeMetric{}}
+	in := watchdogInput{Errors: map[string]string{}, Latest: map[string]int64{}, SensorValues: map[string]float64{}, SensorErrors: map[string]string{}, Workloads: map[string]deploymentList{}, NodeMetrics: map[string]nodeMetric{}}
 	enabled := func(id string) bool { return p.Enabled && p.Rules[id].Enabled }
 	stateRules := []string{"cudy_cellular_wan", "cudy_wired_wan", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_collector_freshness", "cudy_quota", "unknown_device_joined", "known_device_presence"}
 	need := false
@@ -371,30 +353,17 @@ func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput 
 		}
 	}
 	if enabled("cudy_quota") {
-		var err error
-		if w.cycleStore != nil {
-			var view cudyCycleView
-			view, err = loadCudyCycles(ctx, w.cycleStore)
-			in.ActiveCycle = view.ActiveCycle
-			if err == nil && view.Version > 0 && view.ActiveCycle == nil {
-				err = errors.New("No active billing cycle")
-			}
+		var view struct {
+			ActiveCycle *CudyCycle `json:"active_cycle"`
 		}
-		var start int64
-		if err == nil {
-			if in.ActiveCycle != nil {
-				start = in.ActiveCycle.StartTS
-			} else {
-				err = w.getJSON(ctx, "/api/cudy/config", &in.Plan)
-				start, _ = watchdogCycleBounds(time.Now(), int(number(in.Plan["reset_day"])))
-			}
-		}
-		if err == nil {
-			if in.ActiveCycle.zeroRated() {
-				var measured cudyCycleMeasurement
-				measured, err = w.measureCudyUsage(ctx, start, time.Now().Unix(), in.ActiveCycle.NightWindow)
-				in.Usage = measured.watchdogUsage()
-			} else {
+		err := w.getJSON(ctx, cudyCyclesPath, &view)
+		in.ActiveCycle = view.ActiveCycle
+		if err == nil && in.ActiveCycle != nil {
+			err = w.getJSON(ctx, "/api/cudy/usage?cycle_id="+url.QueryEscape(in.ActiveCycle.ID), &in.Usage)
+		} else if err == nil {
+			err = w.getJSON(ctx, "/api/cudy/config", &in.Plan)
+			if err == nil {
+				start, _ := watchdogCycleBounds(time.Now(), int(number(in.Plan["reset_day"])))
 				err = w.getJSON(ctx, "/api/cudy/usage?days=1&since="+strconv.FormatInt(start, 10), &in.Usage)
 			}
 		}
@@ -423,53 +392,8 @@ func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput 
 	for _, id := range sensorRules {
 		need = need || enabled(id)
 	}
-	if need {
-		for _, name := range watchdogSensorNames {
-			if w.rdb == nil {
-				in.SensorErrors[name] = "Redis unavailable"
-				continue
-			}
-			rows, err := w.rdb.ZRangeWithScores(ctx, "pi-mix:raw:"+name, -1, -1).Result()
-			if err != nil {
-				in.SensorErrors[name] = safeError(err)
-				continue
-			}
-			if len(rows) == 0 {
-				in.SensorErrors[name] = "No samples in Redis RAM"
-				continue
-			}
-			row := rows[0]
-			parts := strings.SplitN(text(row.Member), ":", 2)
-			if len(parts) != 2 {
-				in.SensorErrors[name] = "Malformed Redis sample"
-				continue
-			}
-			v, err := strconv.ParseFloat(parts[1], 64)
-			if err != nil || !finite(v) {
-				in.SensorErrors[name] = "Invalid sensor value"
-				continue
-			}
-			if row.Score <= 0 || row.Score > float64(time.Now().Unix()+60) {
-				in.SensorErrors[name] = "Invalid sample timestamp"
-				continue
-			}
-			in.Latest[name] = int64(row.Score)
-			in.SensorValues[name] = v
-		}
-	}
-	if enabled("ingestor_rollup_lag") {
-		if w.rdb == nil {
-			in.Errors["ingestor_rollup_lag"] = "Redis unavailable"
-		} else {
-			for _, name := range watchdogDirtyMetrics() {
-				fields, err := w.rdb.HGetAll(ctx, "pi-mix:dirty:"+name).Result()
-				if err != nil {
-					in.Errors["ingestor_rollup_lag"] = safeError(err)
-					break
-				}
-				in.Dirty[name] = fields
-			}
-		}
+	if need || enabled("ingestor_rollup_lag") {
+		w.collectRollupHealth(ctx, &in)
 	}
 	if enabled("node_ready") {
 		if w.api == nil {
@@ -509,6 +433,39 @@ func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput 
 		}
 	}
 	return in
+}
+
+func (w *watchdog) collectRollupHealth(ctx context.Context, in *watchdogInput) {
+	var health struct {
+		OldestDirtyLag *int64 `json:"oldest_dirty_lag_sec"`
+		DirtySeries    int    `json:"dirty_series_count"`
+		Streams        map[string]struct {
+			LastSeen *int64   `json:"last_seen"`
+			Value    *float64 `json:"value"`
+		} `json:"streams"`
+	}
+	if err := w.getJSON(ctx, "/api/internal/rollup-health", &health); err != nil {
+		in.Errors["ingestor_rollup_lag"] = safeError(err)
+		for _, name := range watchdogSensorNames {
+			in.SensorErrors[name] = safeError(err)
+		}
+		return
+	}
+	in.RollupLag, in.DirtySeries = health.OldestDirtyLag, health.DirtySeries
+	now := time.Now().Unix()
+	for _, name := range watchdogSensorNames {
+		stream := health.Streams[name]
+		if stream.LastSeen == nil || *stream.LastSeen <= 0 || *stream.LastSeen > now+60 {
+			in.SensorErrors[name] = "No valid sample timestamp from pi-mix"
+			continue
+		}
+		if stream.Value == nil || !finite(*stream.Value) {
+			in.SensorErrors[name] = "No valid sample value from pi-mix"
+			continue
+		}
+		in.Latest[name] = *stream.LastSeen
+		in.SensorValues[name] = *stream.Value
+	}
 }
 
 func watchdogCycleBounds(now time.Time, day int) (int64, int64) {

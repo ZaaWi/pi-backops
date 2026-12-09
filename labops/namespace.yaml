@@ -3,7 +3,8 @@ kind: Namespace
 metadata:
   name: labops
   labels:
-    app.kubernetes.io/part-of: labops
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/audit: restricted
     pod-security.kubernetes.io/warn: restricted

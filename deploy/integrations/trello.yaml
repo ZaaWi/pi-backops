@@ -3,6 +3,8 @@ kind: Deployment
 metadata:
   name: integrations-receiver
   labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
     app.kubernetes.io/name: integrations-receiver
     app.kubernetes.io/component: webhook-receiver
 spec:
@@ -15,6 +17,8 @@ spec:
       labels:
         app.kubernetes.io/name: integrations-receiver
         app.kubernetes.io/component: webhook-receiver
+        app.kubernetes.io/part-of: backops
+        app.kubernetes.io/managed-by: argocd
     spec:
       automountServiceAccountToken: false
       nodeSelector:
@@ -111,64 +115,6 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
-        - name: redis-acl-reconciler
-          image: redis:7-alpine
-          imagePullPolicy: IfNotPresent
-          command:
-            - /bin/sh
-            - -ec
-          args:
-            - |
-              while true; do
-                if REDISCLI_AUTH="$REDIS_BOOTSTRAP_PASSWORD" redis-cli \
-                  -h "$REDIS_HOST" \
-                  --user "$REDIS_BOOTSTRAP_USERNAME" \
-                  ACL SETUSER "$REDIS_USERNAME" \
-                  on ">$REDIS_PASSWORD" \
-                  resetkeys '~integrations:*' \
-                  -@all +ping +get +set +exists +xadd +xrange +eval >/dev/null
-                then
-                  sleep 30
-                else
-                  sleep 5
-                fi
-              done
-          env:
-            - name: REDIS_HOST
-              value: redis.database.svc.cluster.local
-            - name: REDIS_BOOTSTRAP_USERNAME
-              valueFrom:
-                secretKeyRef:
-                  name: integrations-runtime
-                  key: redis-bootstrap-username
-            - name: REDIS_BOOTSTRAP_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: integrations-runtime
-                  key: redis-bootstrap-password
-            - name: REDIS_USERNAME
-              valueFrom:
-                secretKeyRef:
-                  name: integrations-runtime
-                  key: redis-username
-            - name: REDIS_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: integrations-runtime
-                  key: redis-password
-          resources:
-            requests:
-              cpu: 5m
-              memory: 8Mi
-            limits:
-              cpu: 50m
-              memory: 32Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-                - ALL
-            readOnlyRootFilesystem: true
       volumes:
         - name: code
           configMap:
@@ -181,6 +127,8 @@ kind: Service
 metadata:
   name: integrations-receiver
   labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
     app.kubernetes.io/name: integrations-receiver
 spec:
   type: ClusterIP
@@ -194,6 +142,9 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
   name: trello-webhook
 spec:
   ingressClassName: traefik
@@ -211,6 +162,9 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
   name: integrations-receiver-egress
 spec:
   podSelector:

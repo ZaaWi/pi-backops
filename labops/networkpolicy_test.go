@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"io"
 	"os"
 	"testing"
 
@@ -10,58 +12,76 @@ import (
 type networkPolicySelector struct {
 	MatchLabels map[string]string `yaml:"matchLabels"`
 }
-
 type networkPolicyPeer struct {
 	NamespaceSelector *networkPolicySelector `yaml:"namespaceSelector"`
 	PodSelector       *networkPolicySelector `yaml:"podSelector"`
 }
 
-type networkPolicyIngress struct {
-	From  []networkPolicyPeer `yaml:"from"`
-	Ports []struct {
-		Protocol string `yaml:"protocol"`
-		Port     int    `yaml:"port"`
-	} `yaml:"ports"`
-}
-
-type networkPolicyDocument struct {
-	Spec struct {
-		Ingress []networkPolicyIngress `yaml:"ingress"`
-	} `yaml:"spec"`
-}
-
-func TestLiteLLMPoliciesPermitOnlyLabeledLabOpsOnAPIPort(t *testing.T) {
-	paths := []string{
-		"../gateway/litellm/05-networkpolicy.yaml",
-		"../gateway/litellm/cloud-egress.yaml",
+func TestLabOpsAndIntegrationsPolicyPeers(t *testing.T) {
+	type rule struct {
+		From  []networkPolicyPeer `yaml:"from"`
+		To    []networkPolicyPeer `yaml:"to"`
+		Ports []struct {
+			Protocol string `yaml:"protocol"`
+			Port     int    `yaml:"port"`
+		} `yaml:"ports"`
 	}
-	for _, path := range paths {
-		t.Run(path, func(t *testing.T) {
-			raw, err := os.ReadFile(path)
+	for _, check := range []struct {
+		path, policy, direction, namespace, label, name string
+		port                                            int
+	}{
+		{"networkpolicy.yaml", "labops", "egress", "iot", "app", "api-server", 8080},
+		{"networkpolicy.yaml", "labops", "ingress", "integrations", "app.kubernetes.io/name", "signal-bot", 8080},
+		{"../deploy/integrations/signal-bot.yaml", "signal-bot-egress", "egress", "labops", "app.kubernetes.io/name", "labops", 8080},
+		{"../deploy/integrations/trello.yaml", "integrations-receiver-egress", "egress", "database", "app", "redis", 6379},
+	} {
+		t.Run(check.policy+"/"+check.direction+"/"+check.name, func(t *testing.T) {
+			file, err := os.Open(check.path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var policy networkPolicyDocument
-			if err := yaml.Unmarshal(raw, &policy); err != nil {
-				t.Fatal(err)
-			}
-			for _, ingress := range policy.Spec.Ingress {
-				apiPort := false
-				for _, port := range ingress.Ports {
-					apiPort = apiPort || (port.Protocol == "TCP" && port.Port == 4000)
+			defer file.Close()
+			decoder := yaml.NewDecoder(file)
+			for {
+				var policy struct {
+					Kind     string
+					Metadata struct{ Name string }
+					Spec     struct{ Ingress, Egress []rule }
 				}
-				if !apiPort {
+				err := decoder.Decode(&policy)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if policy.Kind != "NetworkPolicy" || policy.Metadata.Name != check.policy {
 					continue
 				}
-				for _, peer := range ingress.From {
-					if peer.NamespaceSelector != nil && peer.PodSelector != nil &&
-						peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == "labops" &&
-						peer.PodSelector.MatchLabels["app.kubernetes.io/name"] == "labops" {
-						return
+				rules := policy.Spec.Egress
+				if check.direction == "ingress" {
+					rules = policy.Spec.Ingress
+				}
+				for _, candidate := range rules {
+					peers := candidate.To
+					if check.direction == "ingress" {
+						peers = candidate.From
+					}
+					for _, port := range candidate.Ports {
+						if port.Protocol != "TCP" || port.Port != check.port {
+							continue
+						}
+						for _, p := range peers {
+							if p.NamespaceSelector != nil && p.PodSelector != nil &&
+								p.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == check.namespace &&
+								p.PodSelector.MatchLabels[check.label] == check.name {
+								return
+							}
+						}
 					}
 				}
 			}
-			t.Fatal("missing TCP/4000 ingress peer that ANDs the labops namespace and workload selectors")
+			t.Fatalf("missing scoped peer for %s/%s on TCP/%d", check.namespace, check.name, check.port)
 		})
 	}
 }

@@ -31,7 +31,7 @@ func TestJSONOrNull(t *testing.T) {
 
 func TestRedisKeyFormat(t *testing.T) {
 	s := &store{}
-	expected := "pi-mix:gateway:config:litellm"
+	expected := "backops:gateway:config:litellm"
 	if got := s.redisKey("litellm"); got != expected {
 		t.Errorf("redisKey = %s, want %s", got, expected)
 	}

@@ -62,16 +62,6 @@ async function mutateJSON<T>(method: 'POST' | 'PUT' | 'DELETE', url: string, bod
 
 export const api = {
   cudyCycles: () => getJSON<CudyCycleLedger>('/api/control/cudy-cycles'),
-  addCudyCycle: (body: Record<string, unknown>) =>
-    mutateJSON<CudyCycleLedger>('POST', '/api/control/cudy-cycles', body),
-  editCudyCycle: (body: Record<string, unknown>) =>
-    mutateJSON<CudyCycleLedger>('PUT', '/api/control/cudy-cycles', body),
-  deleteCudyCycle: (id: string, body: Record<string, unknown>) =>
-    mutateJSON<CudyCycleLedger>('DELETE', `/api/control/cudy-cycles?id=${encodeURIComponent(id)}`, body),
-  recomputeCudyCycle: (body: Record<string, unknown>) =>
-    mutateJSON<CudyCycleLedger>('POST', '/api/control/cudy-cycles/recompute', body),
-  renewCudyCycle: (body: Record<string, unknown>) =>
-    mutateJSON<CudyCycleLedger>('POST', '/api/control/cudy-cycles/renew', body),
   watchdog: () => getJSON<WatchdogState>('/api/watchdog'),
   saveWatchdog: (policy: WatchdogPolicy, reason: string, version: number) => putJSON<ControlResult>('/api/watchdog', { policy, reason, version }),
   testAlert: (reason: string) => mutateJSON<{ message: string }>('POST', '/api/alerts/test', { reason }),

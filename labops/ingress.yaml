@@ -1,6 +1,9 @@
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
   name: labops-auth
   namespace: labops
 spec:
@@ -11,6 +14,9 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
   name: labops
   namespace: labops
   annotations:
@@ -39,6 +45,9 @@ spec:
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
   name: labops-https-redirect
   namespace: labops
 spec:
@@ -50,6 +59,9 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
   name: labops-http
   namespace: labops
   annotations:

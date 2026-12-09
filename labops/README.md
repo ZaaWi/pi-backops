@@ -139,13 +139,13 @@ cooldown re-notifications checkpoint Redis only. There are no per-tick SQL
 reads or writes. A durable-mirror failure is logged while retaining RAM state.
 No Watchdog path queries PostgreSQL `pi_mix` sensor history.
 
-Telemetry sources are the fixed Pi HTTP API, bounded Redis RAM keys,
-Kubernetes read APIs, and the fixed Prometheus HTTP API. Quota uses the
-operator cap/reset date from `/api/cudy/config` and observed
-`cycle.delta_bytes`; hourly deltas support a three-hour online stalled-counter
-condition. Low-pace notices start on cycle day 22. Reconnects count distinct
-connection-up events in 60 minutes. Sensor values/freshness come from
-`pi-mix:raw:*`; dirty-hour lag reads a bounded metric inventory.
+Telemetry comes from pi-mix HTTP, the read-only Kubernetes APIs, and Prometheus.
+Quota uses the active cycle from `/api/cudy/cycles` and measurements from
+`/api/cudy/usage`. Legacy plans without an active cycle use the cap and reset day
+from `/api/cudy/config`. Hourly deltas support stalled-counter checks.
+Reconnects count distinct connection-up events in the last 60 minutes.
+`/api/internal/rollup-health` supplies sensor values, sample times, and
+dirty-hour lag. LabOps uses Redis for its own `backops:*` state.
 
 Node disk/RAM readings use Prometheus node-exporter metrics joined to
 `node_uname_info`, without hardcoded node IPs or kubelet proxy permissions.

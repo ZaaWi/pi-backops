@@ -4,8 +4,9 @@ metadata:
   name: labops
   namespace: labops
   labels:
+    app.kubernetes.io/managed-by: argocd
     app.kubernetes.io/name: labops
-    app.kubernetes.io/part-of: labops
+    app.kubernetes.io/part-of: backops
 spec:
   replicas: 1
   revisionHistoryLimit: 2
@@ -21,7 +22,8 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: labops
-        app.kubernetes.io/part-of: labops
+        app.kubernetes.io/part-of: backops
+        app.kubernetes.io/managed-by: argocd
     spec:
       serviceAccountName: labops
       automountServiceAccountToken: true
@@ -35,7 +37,7 @@ spec:
         - name: labops
           # This image is loaded into the-bear's K3s containerd by tag until a
           # registry workflow is selected. Never pulls from the network.
-          image: docker.io/mhmdzawi/labops:20261208-wan-ledger
+          image: docker.io/mhmdzawi/labops:20261209-backops
           imagePullPolicy: Never
           ports:
             - name: http

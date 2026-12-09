@@ -349,7 +349,7 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 		if now-in.Latest[name] > 300 {
 			return []metricSample{unavailable(id, "Stale "+name+"; see sensor streams health")}
 		}
-		return []metricSample{metricValue(id, v, fmt.Sprintf("%.1f %s", v, r.Unit), "Latest "+sensorLabel(name)+" ("+name+")", "Redis RAM")}
+		return []metricSample{metricValue(id, v, fmt.Sprintf("%.1f %s", v, r.Unit), "Latest "+sensorLabel(name)+" ("+name+")", "pi-mix API")}
 	case "sensor_streams_health":
 		out := []metricSample{}
 		for _, name := range watchdogSensorNames {
@@ -360,26 +360,16 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 				continue
 			}
 			age := float64(max(int64(0), now-ts))
-			out = append(out, metricValue(id, age, formatDurationHuman(int64(age))+" · "+sensorLabel(name), sensorLabel(name)+" stream "+name, "Redis RAM"))
+			out = append(out, metricValue(id, age, formatDurationHuman(int64(age))+" · "+sensorLabel(name), sensorLabel(name)+" stream "+name, "pi-mix API"))
 		}
 		return out
 	case "ingestor_rollup_lag":
-		oldest := now
-		metric := "none"
-		for name, fields := range in.Dirty {
-			for field := range fields {
-				ts, err := strconv.ParseInt(field, 10, 64)
-				if err != nil || ts <= 0 {
-					return []metricSample{unavailable(entity, "Malformed dirty-hour timestamp in "+name)}
-				}
-				if ts < oldest {
-					oldest = ts
-					metric = name
-				}
-			}
+		if in.RollupLag == nil || *in.RollupLag < 0 || in.DirtySeries < 0 {
+			return []metricSample{unavailable(entity, "Missing or invalid rollup health from pi-mix")}
 		}
-		age := float64(now - oldest)
-		return []metricSample{metricValue(entity, age, formatDurationHuman(int64(age)), "Oldest unrolled dirty hour: "+metric, "Redis RAM")}
+		age := *in.RollupLag
+		message := fmt.Sprintf("Oldest unrolled dirty hour across %d series", in.DirtySeries)
+		return []metricSample{metricValue(entity, float64(age), formatDurationHuman(age), message, "pi-mix API")}
 	case "node_disk_usage", "node_memory_usage":
 		out := []metricSample{}
 		for _, node := range watchdogNodes {

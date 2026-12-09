@@ -1,9 +1,8 @@
 // renderlite.go — renders the gateway's runtime config from the Git bootstrap
 // plus the runtime store, per §4 of the governance policy.
 //
-// The bootstrap (embedded bootstrapconfig.yaml, kept in lockstep with
-// gateway/litellm/config.yaml by test) is the reviewed, versioned local-only
-// baseline. Runtime aliases from the store are overlaid: model_list entries
+// The embedded bootstrapconfig.yaml is the reviewed local-only baseline.
+// Its test checks the LiteLLM configuration contract. Runtime aliases from the store are overlaid: model_list entries
 // for active aliases, a model_group_alias map so clients keep stable alias
 // names, and an optional global budget cap. Class A bootstrap entries are
 // never touched. The rendered document is what LabOps writes into the

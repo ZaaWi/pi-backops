@@ -4,9 +4,8 @@
 //
 //	load chain:  Redis (hot)  ->  Postgres (durable)  ->  schema defaults
 //
-// The store holds one document per catalog scope in `gateway_config` (appdb)
-// with the same `pi-mix:gateway:config:<scope>` Redis key used by goproxy, so
-// the hot layer is shared and respects the existing `pi-mix` Redis ACL.
+// The store holds one document per catalog scope in gateway_config (appdb).
+// The hot layer is scoped to the backops Redis account.
 // Every change is appended to `audit_log` in the same Postgres transaction
 // (policy §7/§9: audited, append-only), then flushed to Redis.
 //
@@ -29,8 +28,7 @@ import (
 )
 
 var (
-	errScopeMissing         = errors.New("configuration scope not found")
-	errStoreVersionConflict = errors.New("configuration version conflict")
+	errScopeMissing = errors.New("configuration scope not found")
 )
 
 const (
@@ -83,12 +81,14 @@ func newStore() *store {
 	addr := env("REDIS_ADDR", "redis.database.svc.cluster.local:6379")
 	return &store{
 		rdb: redis.NewClient(&redis.Options{
-			Addr:         addr,
-			Username:     env("REDIS_USERNAME", "pi-mix"),
-			Password:     env("REDIS_PASSWORD", ""),
-			DialTimeout:  3 * time.Second,
-			ReadTimeout:  3 * time.Second,
-			WriteTimeout: 3 * time.Second,
+			Addr:            addr,
+			Username:        env("REDIS_USERNAME", "backops"),
+			Protocol:        2,
+			DisableIdentity: true,
+			Password:        env("REDIS_PASSWORD", ""),
+			DialTimeout:     3 * time.Second,
+			ReadTimeout:     3 * time.Second,
+			WriteTimeout:    3 * time.Second,
 		}),
 		dsn:        pgDSN(),
 		pgAttempts: 6,
@@ -107,13 +107,10 @@ func pgDSN() string {
 }
 
 func (s *store) redisKey(scope string) string {
-	if scope == cudyCyclesScope {
-		return cudyCyclesKey
-	}
 	if scope == "watchdog_state" {
-		return "pi-mix:watchdog:state"
+		return watchdogStateKey
 	}
-	return "pi-mix:gateway:config:" + scope
+	return "backops:gateway:config:" + scope
 }
 
 // connect establishes a Postgres connection, retrying through the short
@@ -140,14 +137,6 @@ func (s *store) connect(ctx context.Context) (*pgx.Conn, error) {
 // load returns the raw payload and version for a scope following
 // Redis -> Postgres -> (nil, sourceDefault). A missing row is not an error.
 func (s *store) load(ctx context.Context, scope string) ([]byte, int64, string, error) {
-	// The ledger supplies billing boundaries, so reads use the durable row.
-	if scope == cudyCyclesScope {
-		payload, version, err := s.loadPostgres(ctx, scope)
-		if errors.Is(err, errScopeMissing) {
-			return nil, 0, sourceDefault, nil
-		}
-		return payload, version, sourcePostgres, err
-	}
 	payload, version, err := s.loadRedis(ctx, scope)
 	if err == nil {
 		s.setSource(sourceRedis)
@@ -230,21 +219,8 @@ func (s *store) saveWithAudit(ctx context.Context, scope string, payload []byte,
 	 ON CONFLICT (scope) DO UPDATE SET payload = EXCLUDED.payload,
 	                                       version = EXCLUDED.version,
 	                                       updated_at = now()`
-	if scope == cudyCyclesScope {
-		if version == 1 {
-			query = `INSERT INTO gateway_config (scope, payload, version, updated_at)
-			 VALUES ($1, $2::jsonb, $3, now()) ON CONFLICT (scope) DO NOTHING`
-		} else {
-			query = `UPDATE gateway_config SET payload = $2::jsonb, version = $3, updated_at = now()
-			 WHERE scope = $1 AND version = $3::bigint - 1`
-		}
-	}
-	result, err := tx.Exec(ctx, query, scope, string(payload), version)
-	if err != nil {
+	if _, err := tx.Exec(ctx, query, scope, string(payload), version); err != nil {
 		return fmt.Errorf("pg write gateway_config: %w", err)
-	}
-	if result.RowsAffected() == 0 {
-		return errStoreVersionConflict
 	}
 	for _, e := range entries {
 		if _, err := tx.Exec(ctx,
@@ -258,14 +234,6 @@ func (s *store) saveWithAudit(ctx context.Context, scope string, payload []byte,
 		return fmt.Errorf("pg commit: %w", err)
 	}
 
-	if scope == cudyCyclesScope {
-		mirrorCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if err := s.syncCudyCycleMirrorOnConn(mirrorCtx, conn); err != nil {
-			log.Printf("store[redis %s] hot copy not updated (durable commit succeeded): %v", scope, err)
-		}
-		return nil
-	}
 	if err := s.saveRedis(ctx, scope, payload, version); err != nil {
 		log.Printf("store[redis %s] hot copy not updated (durable commit succeeded): %v", scope, err)
 	}
@@ -276,42 +244,6 @@ func (s *store) saveWithAudit(ctx context.Context, scope string, payload []byte,
 func (s *store) saveRedis(ctx context.Context, scope string, payload []byte, version int64) error {
 	raw, _ := json.Marshal(map[string]any{"version": version, "payload": json.RawMessage(payload)})
 	return s.rdb.Set(ctx, s.redisKey(scope), string(raw), 0).Err()
-}
-
-func (s *store) syncCudyCycleMirror(ctx context.Context) error {
-	conn, err := s.connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close(ctx)
-	return s.syncCudyCycleMirrorOnConn(ctx, conn)
-}
-
-func (s *store) syncCudyCycleMirrorOnConn(ctx context.Context, conn *pgx.Conn) error {
-	// Hold the row lock while mirroring the latest committed version so a
-	// delayed startup sync or writer cannot overwrite a newer Redis copy.
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	var payload []byte
-	var version int64
-	if err := tx.QueryRow(ctx, `SELECT payload::text, version FROM gateway_config
-	 WHERE scope = $1 FOR UPDATE`, cudyCyclesScope).Scan(&payload, &version); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		return err
-	}
-	raw, err := json.Marshal(struct {
-		Version int64           `json:"version"`
-		Payload json.RawMessage `json:"payload"`
-	}{version, payload})
-	if err != nil {
-		return err
-	}
-	return s.rdb.Set(ctx, cudyCyclesKey, string(raw), 0).Err()
 }
 
 // auditOnly appends audit rows without touching gateway_config — used by

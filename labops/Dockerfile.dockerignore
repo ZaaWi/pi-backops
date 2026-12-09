@@ -12,10 +12,7 @@
 !labops/ui/**
 labops/ui/node_modules
 labops/ui/dist
-!gateway/
-!gateway/litellm/
-!gateway/litellm/05-networkpolicy.yaml
-!gateway/litellm/cloud-egress.yaml
 !deploy/
 !deploy/integrations/
 !deploy/integrations/signal-bot.yaml
+!deploy/integrations/trello.yaml

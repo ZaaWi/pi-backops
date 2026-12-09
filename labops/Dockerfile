@@ -9,8 +9,7 @@ FROM golang:1.26 AS build
 WORKDIR /src/labops
 COPY labops/go.mod labops/go.sum ./
 COPY labops/*.go labops/bootstrapconfig.yaml labops/rbac.yaml labops/networkpolicy.yaml ./
-COPY gateway/litellm/05-networkpolicy.yaml gateway/litellm/cloud-egress.yaml /src/gateway/litellm/
-COPY deploy/integrations/signal-bot.yaml /src/deploy/integrations/
+COPY deploy/integrations/signal-bot.yaml deploy/integrations/trello.yaml /src/deploy/integrations/
 COPY --from=ui /src/ui/dist ./ui/dist
 RUN CGO_ENABLED=0 go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /labops .
 
