@@ -57,8 +57,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/zaawi/backops-labops:${{ github.sha }}
-            ghcr.io/zaawi/backops-labops:latest
+            ghcr.io/zaawi/pi-backops-labops:${{ github.sha }}
+            ghcr.io/zaawi/pi-backops-labops:latest
 
   update-manifests:
     needs: build
@@ -81,12 +81,12 @@ jobs:
 
           manifest = Path("labops/deployment.yaml")
           image = re.compile(
-              r"^([ \t]*image:[ \t]*)(?:(?:docker\.io/)?mhmdzawi/(?:labops|backops-labops)|ghcr\.io/zaawi/backops-labops)"
+              r"^([ \t]*image:[ \t]*)ghcr\.io/zaawi/pi-backops-labops"
               r":[\w][\w.-]*(?=[ \t]*(?:#|$))",
               re.MULTILINE,
           )
           updated, count = image.subn(
-              lambda match: f"{match[1]}ghcr.io/zaawi/backops-labops:{os.environ['IMAGE_SHA']}",
+              lambda match: f"{match[1]}ghcr.io/zaawi/pi-backops-labops:{os.environ['IMAGE_SHA']}",
               manifest.read_text(),
           )
           if count != 1:
