@@ -32,7 +32,7 @@ func TestBootstrapGatewayContract(t *testing.T) {
 	}
 	names := map[string]bool{}
 	for _, model := range config.Models {
-		if !strings.HasPrefix(model.Params.Model, "ollama/") || model.Params.Base != "http://ollama.llms.svc.cluster.local:11434" {
+		if !strings.HasPrefix(model.Params.Model, "ollama/") || model.Params.Base != ollamaEnvRef {
 			t.Fatalf("bootstrap alias %q must use the internal Ollama Service", model.Name)
 		}
 		names[model.Name] = true
@@ -56,6 +56,7 @@ func TestRenderEmptyDocStillValidYAML(t *testing.T) {
 }
 
 func TestRenderActiveLocalAliasProducesModelGroupAlias(t *testing.T) {
+	t.Setenv("OLLAMA_URL", "")
 	doc := map[string]any{
 		"aliases": map[string]any{
 			"engineering": map[string]any{
@@ -82,7 +83,7 @@ func TestRenderActiveLocalAliasProducesModelGroupAlias(t *testing.T) {
 	if !bytes.Contains(out, []byte(runtimeMarkerHead)) {
 		t.Error("runtime model_list entry should have marker comment")
 	}
-	if !strings.Contains(s, "http://ollama.llms.svc.cluster.local:11434") {
+	if !strings.Contains(s, "http://ollama:11434") {
 		t.Error("local alias should point to ollama api_base")
 	}
 }
@@ -120,9 +121,24 @@ func TestRenderCloudAliasUsesHotCredential(t *testing.T) {
 	if strings.Contains(string(out), "os.environ/OPENROUTER_API_KEY") {
 		t.Error("cloud alias must not capture the process environment key")
 	}
-	if !strings.Contains(string(out), "http://ollama.llms") {
-		t.Error("cloud alias should not set ollama api_base")
+	var config struct {
+		Models []struct {
+			Name   string         `yaml:"model_name"`
+			Params map[string]any `yaml:"litellm_params"`
+		} `yaml:"model_list"`
 	}
+	if err := yaml.Unmarshal(out, &config); err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range config.Models {
+		if model.Name == "cloudy" {
+			if _, ok := model.Params["api_base"]; ok {
+				t.Fatal("cloud alias should not set api_base")
+			}
+			return
+		}
+	}
+	t.Fatal("cloud alias missing from rendered model list")
 }
 
 func TestRenderFallbackBlock(t *testing.T) {
@@ -158,6 +174,7 @@ func TestRenderFallbackBlock(t *testing.T) {
 }
 
 func TestRenderOllamaFallbackGetsAPIBase(t *testing.T) {
+	t.Setenv("OLLAMA_URL", "http://ollama.inference:11434/")
 	doc := map[string]any{"aliases": map[string]any{"main": map[string]any{
 		"direction":  "cloud",
 		"provider":   "openrouter",
@@ -173,8 +190,9 @@ func TestRenderOllamaFallbackGetsAPIBase(t *testing.T) {
 	if !strings.Contains(s, "fallbacks:") || !strings.Contains(s, "ollama/llama3") {
 		t.Error("fallbacks block missing or wrong model")
 	}
-	if !strings.Contains(s, "http://ollama.llms.svc.cluster.local:11434") {
-		t.Error("ollama fallback must pin the canonical ollama api_base (not localhost)")
+	// Both bootstrap aliases and the local fallback use the override.
+	if strings.Count(s, "api_base: http://ollama.inference:11434\n") != 3 {
+		t.Error("bootstrap and fallback Ollama aliases must use OLLAMA_URL")
 	}
 }
 
@@ -330,8 +348,8 @@ func TestGatewayModelNamesRejectsBadYAML(t *testing.T) {
 
 func TestRenderOpenCodeConfigPicker(t *testing.T) {
 	names := []string{"test-1", "local-fast", "hybrid-general"} // deliberately unsorted
-	out := renderOpenCodeConfig(names, openCodeGatewayBaseURL, "sk-test-key")
-	if !bytes.Contains(out, []byte(openCodeGatewayBaseURL)) {
+	out := renderOpenCodeConfig(names, "http://litellm:4000/v1", "sk-test-key")
+	if !bytes.Contains(out, []byte("http://litellm:4000/v1")) {
 		t.Error("baseURL missing")
 	}
 	if !bytes.Contains(out, []byte("sk-test-key")) {

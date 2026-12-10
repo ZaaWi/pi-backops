@@ -287,32 +287,39 @@ func (f *statefulControlWriter) CreateSecret(_ context.Context, ns, name string,
 }
 
 func TestSyncOpenCodeProviderCreatesOnFirstWrite(t *testing.T) {
+	t.Setenv("GATEWAY_NAMESPACE", "routing")
+	t.Setenv("INTEGRATIONS_NAMESPACE", "messaging")
+	t.Setenv("OPENCODE_NAMESPACE", "automation")
+	t.Setenv("LITELLM_URL", "http://litellm.routing:4000/")
 	w := newStatefulControlWriter()
-	w.configmaps["gateway/litellm-config"] = map[string]string{"config.yaml": gatewayFixture}
-	w.secrets["gateway/litellm-keys"] = map[string][]byte{"LITELLM_MASTER_KEY": []byte("sk-master"), "SIGNAL_BOT_API_KEY": []byte("sk-signal")}
-	w.secrets["integrations/signal-bot-runtime"] = map[string][]byte{"signal-account": []byte("+15550000001")}
+	w.configmaps["routing/litellm-config"] = map[string]string{"config.yaml": gatewayFixture}
+	w.secrets["routing/litellm-keys"] = map[string][]byte{"LITELLM_MASTER_KEY": []byte("sk-master"), "SIGNAL_BOT_API_KEY": []byte("sk-signal")}
+	w.secrets["messaging/signal-bot-runtime"] = map[string][]byte{"signal-account": []byte("+15550000001")}
 	s := &server{writer: w}
 	if err := s.syncOpenCodeProvider(context.Background()); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
-	pub, ok := w.secrets["opencode/opencode-config"]
+	pub, ok := w.secrets["automation/opencode-config"]
 	if !ok {
 		t.Fatal("opencode-config secret not created")
 	}
 	if !bytes.Contains(pub["opencode.json"], []byte("test-1")) {
 		t.Error("generated picker must include gateway alias test-1")
 	}
+	if !bytes.Contains(pub["opencode.json"], []byte("http://litellm.routing:4000/v1")) {
+		t.Error("generated config must use LITELLM_URL")
+	}
 	if !bytes.Contains(pub["opencode.json"], []byte("sk-master")) {
 		t.Error("generated config must carry the gateway master key")
 	}
-	if got := string(w.secrets["integrations/signal-bot-runtime"]["gateway-api-key"]); got != "sk-signal" {
+	if got := string(w.secrets["messaging/signal-bot-runtime"]["gateway-api-key"]); got != "sk-signal" {
 		t.Errorf("Signal gateway key = %q, want dedicated virtual key", got)
 	}
-	if got := string(w.secrets["integrations/signal-bot-runtime"]["signal-account"]); got != "+15550000001" {
+	if got := string(w.secrets["messaging/signal-bot-runtime"]["signal-account"]); got != "+15550000001" {
 		t.Error("Signal credential sync must preserve existing Secret fields")
 	}
-	if len(w.restarts) != 1 || w.restarts[0] != "opencode/opencode" {
-		t.Errorf("restarts = %v, want [opencode/opencode]", w.restarts)
+	if len(w.restarts) != 1 || w.restarts[0] != "automation/opencode" {
+		t.Errorf("restarts = %v, want [automation/opencode]", w.restarts)
 	}
 }
 
@@ -326,7 +333,7 @@ func TestSyncOpenCodeProviderNoopWhenCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.secrets["opencode/opencode-config"] = map[string][]byte{
-		"opencode.json": renderOpenCodeConfig(names, openCodeGatewayBaseURL, "sk-master"),
+		"opencode.json": renderOpenCodeConfig(names, "http://litellm:4000/v1", "sk-master"),
 	}
 	s := &server{writer: w}
 	if err := s.syncOpenCodeProvider(context.Background()); err != nil {
@@ -363,7 +370,7 @@ func TestApplyGatewayDocumentSkipsRolloutWhenRenderedConfigIsCurrent(t *testing.
 		t.Fatal(err)
 	}
 	w.secrets["opencode/opencode-config"] = map[string][]byte{
-		"opencode.json": renderOpenCodeConfig(names, openCodeGatewayBaseURL, "sk-master"),
+		"opencode.json": renderOpenCodeConfig(names, "http://litellm:4000/v1", "sk-master"),
 	}
 	s := &server{writer: w}
 	if err := s.applyDocument(context.Background(), litellmScope(), doc); err != nil {
@@ -392,7 +399,7 @@ func TestApplyGatewayBreakerChangeIsHot(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.secrets["opencode/opencode-config"] = map[string][]byte{
-		"opencode.json": renderOpenCodeConfig(names, openCodeGatewayBaseURL, "sk-master"),
+		"opencode.json": renderOpenCodeConfig(names, "http://litellm.test/v1", "sk-master"),
 	}
 
 	requests := 0

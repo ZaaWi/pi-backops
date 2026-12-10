@@ -148,7 +148,7 @@ spec:
             - name: BOT_SECRET
               value: signal-bot-runtime
             - name: SIGNAL_API_URL
-              value: http://signal-api.integrations.svc.cluster.local:8080
+              value: http://signal-api:8080
             - name: SIGNAL_ACCOUNT
               valueFrom:
                 secretKeyRef:

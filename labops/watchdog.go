@@ -148,7 +148,7 @@ type backupJobList struct {
 func newWatchdog(api kubeReader, rdb watchdogRedis, iotURL string) *watchdog {
 	var nonce [8]byte
 	_, _ = rand.Read(nonce[:])
-	w := &watchdog{api: api, rdb: rdb, http: &http.Client{Timeout: 5 * time.Second}, iotURL: strings.TrimRight(iotURL, "/"), started: time.Now().Unix(), instance: hex.EncodeToString(nonce[:]), wake: make(chan struct{}, 1), checks: map[string]watchdogCheck{}, states: map[string]*alarmState{}, history: map[string][]trendPoint{}, promURL: "http://kps-kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090", cooldowns: map[string]int64{}, alerts: []AlertEvent{}}
+	w := &watchdog{api: api, rdb: rdb, http: &http.Client{Timeout: 5 * time.Second}, iotURL: strings.TrimRight(iotURL, "/"), started: time.Now().Unix(), instance: hex.EncodeToString(nonce[:]), wake: make(chan struct{}, 1), checks: map[string]watchdogCheck{}, states: map[string]*alarmState{}, history: map[string][]trendPoint{}, promURL: strings.TrimRight(env("PROMETHEUS_URL", "http://kps-kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090"), "/"), cooldowns: map[string]int64{}, alerts: []AlertEvent{}}
 	w.setPolicy(defaultWatchdogPolicy(), 0, sourceDefault)
 	return w
 }
@@ -410,7 +410,7 @@ func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput 
 		if w.api == nil {
 			in.Errors["cluster_workload_health"] = "Kubernetes reader unavailable"
 		} else {
-			for _, ns := range overviewNamespaces {
+			for _, ns := range watchdogNamespaces() {
 				if ignored[ns] {
 					continue
 				}
@@ -425,10 +425,11 @@ func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput 
 			}
 		}
 	}
-	if enabled("postgres_backup_health") && !ignored["database"] {
+	database := databaseNamespace()
+	if enabled("postgres_backup_health") && !ignored[database] {
 		if w.api == nil {
 			in.Errors["postgres_backup_health"] = "Kubernetes reader unavailable"
-		} else if err := w.api.Get(ctx, "/apis/batch/v1/namespaces/database/jobs", &in.Jobs); err != nil {
+		} else if err := w.api.Get(ctx, "/apis/batch/v1/namespaces/"+database+"/jobs", &in.Jobs); err != nil {
 			in.Errors["postgres_backup_health"] = safeError(err)
 		}
 	}

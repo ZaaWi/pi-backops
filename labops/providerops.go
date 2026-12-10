@@ -23,7 +23,7 @@ var errLiteLLMUnreachable = errors.New("LiteLLM activation endpoint is unreachab
 
 const (
 	openRouterKeyURL       = "https://openrouter.ai/api/v1/key"
-	defaultLiteLLMURL      = "http://litellm.gateway.svc.cluster.local:4000"
+	defaultLiteLLMURL      = "http://litellm:4000"
 	openRouterCredential   = "openrouter-labops"
 	providerResponseMaxLen = 256 << 10
 )
@@ -118,7 +118,7 @@ func (s *server) openRouterStatusHandler(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusServiceUnavailable, "credential storage unavailable")
 		return
 	}
-	data, _, err := s.writer.GetSecret(r.Context(), "gateway", "litellm-keys")
+	data, _, err := s.writer.GetSecret(r.Context(), gatewayNamespace(), "litellm-keys")
 	if err != nil || !secretDataIsSet(data, "OPENROUTER_API_KEY") {
 		writeJSON(w, http.StatusOK, providerStatus{State: "not_configured", CheckedAt: time.Now().UTC().Format(time.RFC3339), Message: "No OpenRouter key is configured"})
 		return
@@ -139,6 +139,13 @@ type liteLLMCredential struct {
 	CredentialInfo   map[string]any `json:"credential_info"`
 }
 
+func (s *server) liteLLMBaseURL() string {
+	if s.liteLLMURL != "" {
+		return strings.TrimRight(s.liteLLMURL, "/")
+	}
+	return strings.TrimRight(env("LITELLM_URL", defaultLiteLLMURL), "/")
+}
+
 func (s *server) liteLLMRequest(ctx context.Context, method, path, masterKey string, body any) (int, error) {
 	var reader io.Reader
 	if body != nil {
@@ -148,11 +155,7 @@ func (s *server) liteLLMRequest(ctx context.Context, method, path, masterKey str
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	baseURL := s.liteLLMURL
-	if baseURL == "" {
-		baseURL = defaultLiteLLMURL
-	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(baseURL, "/")+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, s.liteLLMBaseURL()+path, reader)
 	if err != nil {
 		return 0, err
 	}

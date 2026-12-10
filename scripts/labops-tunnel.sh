@@ -6,8 +6,14 @@ set -euo pipefail
 # "cluster ssh"; plain ssh is the default.
 host="${LABOPS_SSH_HOST:-the-bear}"
 ssh_command="${LABOPS_SSH_COMMAND:-ssh}"
+namespace="${LABOPS_NAMESPACE:-labops}"
 local_port="${LABOPS_LOCAL_PORT:-}"
 remote_port="${LABOPS_REMOTE_PORT:-}"
+
+if [[ ! "$namespace" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]]; then
+  printf 'Invalid LABOPS_NAMESPACE\n' >&2
+  exit 1
+fi
 
 read -r -a ssh_args <<< "$ssh_command"
 
@@ -44,4 +50,4 @@ exec "${ssh_args[@]}" \
   -o ExitOnForwardFailure=yes \
   -L "${local_port}:127.0.0.1:${remote_port}" \
   "$host" \
-  "sudo -n k3s kubectl -n labops port-forward --address 127.0.0.1 service/labops ${remote_port}:8080"
+  "sudo -n k3s kubectl -n ${namespace} port-forward --address 127.0.0.1 service/labops ${remote_port}:8080"

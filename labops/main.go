@@ -38,7 +38,20 @@ const (
 //go:embed ui/dist/index.html ui/dist/assets/*
 var staticFiles embed.FS
 
-var overviewNamespaces = []string{"llms", "gateway", "integrations", "iot", "opencode", "cudy", "database", "monitoring"}
+func watchdogNamespaces() []string {
+	var namespaces []string
+	for part := range strings.SplitSeq(os.Getenv("WATCHDOG_NAMESPACES"), ",") {
+		if namespace := strings.TrimSpace(part); namespaceRE.MatchString(namespace) {
+			namespaces = append(namespaces, namespace)
+		}
+	}
+	return namespaces
+}
+
+func gatewayNamespace() string      { return env("GATEWAY_NAMESPACE", "gateway") }
+func integrationsNamespace() string { return env("INTEGRATIONS_NAMESPACE", "integrations") }
+func opencodeNamespace() string     { return env("OPENCODE_NAMESPACE", "opencode") }
+func databaseNamespace() string     { return env("DATABASE_NAMESPACE", "database") }
 
 type kubeReader interface {
 	Get(context.Context, string, any) error
@@ -278,7 +291,7 @@ func initControl(api kubeReader) (*server, error) {
 	server := &server{
 		api: api, st: runtime, reg: newRegistry(),
 		http:       &http.Client{Timeout: 20 * time.Second},
-		signalURL:  strings.TrimRight(env("SIGNAL_API_URL", "http://signal-api.integrations.svc.cluster.local:8080"), "/"),
+		signalURL:  strings.TrimRight(env("SIGNAL_API_URL", "http://signal-api:8080"), "/"),
 		liteLLMURL: strings.TrimRight(env("LITELLM_URL", defaultLiteLLMURL), "/"),
 	}
 	if ok {
@@ -287,7 +300,7 @@ func initControl(api kubeReader) (*server, error) {
 		server.writer = kube
 		server.mutations = envBool("LABOPS_MUTATIONS")
 	}
-	server.watchdog = newWatchdog(api, runtime.rdb, env("IOT_API_URL", "http://api-server.iot.svc.cluster.local:8080"))
+	server.watchdog = newWatchdog(api, runtime.rdb, env("IOT_API_URL", "http://api-server:8080"))
 	server.watchdog.initializing = true
 	return server, nil
 }
@@ -320,11 +333,11 @@ func (s *server) collect(ctx context.Context) overview {
 		}
 	}
 
-	for _, namespace := range overviewNamespaces {
+	for _, namespace := range watchdogNamespaces() {
 		s.collectNamespace(ctx, &o, namespace)
 	}
-	s.collectConfigSummary(ctx, &o, "integrations", "signal-bot-config")
-	s.collectConfigSummary(ctx, &o, "gateway", "litellm-config")
+	s.collectConfigSummary(ctx, &o, integrationsNamespace(), "signal-bot-config")
+	s.collectConfigSummary(ctx, &o, gatewayNamespace(), "litellm-config")
 	sort.Slice(o.Nodes, func(i, j int) bool { return o.Nodes[i].Name < o.Nodes[j].Name })
 	sort.Slice(o.Workloads, func(i, j int) bool {
 		return o.Workloads[i].Namespace+o.Workloads[i].Name < o.Workloads[j].Namespace+o.Workloads[j].Name
@@ -389,7 +402,7 @@ func (s *server) collectNamespace(ctx context.Context, o *overview, namespace st
 			}
 			o.Automations = append(o.Automations, automationSummary{Namespace: namespace, Name: job.Metadata.Name, Schedule: job.Spec.Schedule, Suspended: suspended, Active: len(job.Status.Active), LastScheduleTime: job.Status.LastScheduleTime})
 		}
-	} else if namespace == "iot" || namespace == "opencode" || namespace == "database" || namespace == "cudy" || namespace == "monitoring" {
+	} else if csvSet(os.Getenv("CRONJOB_NAMESPACES"))[namespace] {
 		o.Warnings = append(o.Warnings, warningSummary{Namespace: namespace, Message: "cronjobs: " + safeError(err)})
 	}
 }

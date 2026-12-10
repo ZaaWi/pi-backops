@@ -295,7 +295,7 @@ func (s *server) writeKey(w http.ResponseWriter, r *http.Request, d scopeDefinit
 	// Environment-backed gateway credentials become active only in a new
 	// process. LabOps owns that rolling activation and does not claim success
 	// until Kubernetes has observed the new Deployment generation as ready.
-	if d.Secret.Namespace == "gateway" {
+	if d.Secret.Name == "litellm-keys" {
 		if err := s.activateGatewayCredential(r.Context()); err != nil {
 			rollbackOK := s.restoreSecret(r.Context(), d, data)
 			if rollbackOK {
@@ -314,7 +314,7 @@ func (s *server) writeKey(w http.ResponseWriter, r *http.Request, d scopeDefinit
 	auditRows := 1
 	auditErr := s.auditSecretChange(r.Context(), d.Name, actor, reason, entry)
 	message := "secret updated and verified; the bot will pick it up on its next live refresh"
-	if d.Secret.Namespace == "gateway" {
+	if d.Secret.Name == "litellm-keys" {
 		message = "key updated and activated by a verified gateway rollout"
 	}
 	if auditErr != nil {
@@ -342,10 +342,10 @@ func (s *server) restoreSecret(ctx context.Context, d scopeDefinition, before ma
 }
 
 func (s *server) activateGatewayCredential(ctx context.Context) error {
-	if err := s.writer.RolloutRestart(ctx, "gateway", "litellm"); err != nil {
+	if err := s.writer.RolloutRestart(ctx, gatewayNamespace(), "litellm"); err != nil {
 		return fmt.Errorf("start gateway rollout: %w", err)
 	}
-	if err := s.writer.WaitRollout(ctx, "gateway", "litellm", rolloutTimeout); err != nil {
+	if err := s.writer.WaitRollout(ctx, gatewayNamespace(), "litellm", rolloutTimeout); err != nil {
 		return fmt.Errorf("verify gateway rollout: %w", err)
 	}
 	return nil
@@ -451,7 +451,7 @@ func (s *server) applyDocument(ctx context.Context, d scopeDefinition, doc map[s
 	if err != nil {
 		return err
 	}
-	current, _, err := s.writer.GetConfigMap(ctx, "gateway", "litellm-config")
+	current, _, err := s.writer.GetConfigMap(ctx, gatewayNamespace(), "litellm-config")
 	if err != nil {
 		return fmt.Errorf("configmap read: %w", err)
 	}
@@ -467,7 +467,7 @@ func (s *server) applyDocument(ctx context.Context, d scopeDefinition, doc map[s
 		next[k] = v
 	}
 	next["config.yaml"] = string(rendered)
-	if err := s.writer.UpdateConfigMap(ctx, "gateway", "litellm-config", next); err != nil {
+	if err := s.writer.UpdateConfigMap(ctx, gatewayNamespace(), "litellm-config", next); err != nil {
 		return fmt.Errorf("configmap update: %w", err)
 	}
 	if hotBreakerOnly {
@@ -481,7 +481,7 @@ func (s *server) applyDocument(ctx context.Context, d scopeDefinition, doc map[s
 		}
 		// Keep the durable ConfigMap and the live router consistent if either
 		// hot activation or downstream credential reconciliation fails.
-		rollbackErr := s.writer.UpdateConfigMap(ctx, "gateway", "litellm-config", current)
+		rollbackErr := s.writer.UpdateConfigMap(ctx, gatewayNamespace(), "litellm-config", current)
 		if rollbackErr == nil {
 			rollbackErr = s.applyHotRouterSettings(ctx, []byte(current["config.yaml"]))
 		}
@@ -490,10 +490,10 @@ func (s *server) applyDocument(ctx context.Context, d scopeDefinition, doc map[s
 		}
 		return fmt.Errorf("hot router update failed and was rolled back: %w", hotErr)
 	}
-	if err := s.writer.RolloutRestart(ctx, "gateway", "litellm"); err != nil {
+	if err := s.writer.RolloutRestart(ctx, gatewayNamespace(), "litellm"); err != nil {
 		return fmt.Errorf("rollout restarted: %w", err)
 	}
-	if err := s.writer.WaitRollout(ctx, "gateway", "litellm", rolloutTimeout); err != nil {
+	if err := s.writer.WaitRollout(ctx, gatewayNamespace(), "litellm", rolloutTimeout); err != nil {
 		return err
 	}
 	return s.syncOpenCodeProvider(ctx)
@@ -551,13 +551,13 @@ func (s *server) applyHotRouterSettings(ctx context.Context, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	keys, _, err := s.writer.GetSecret(ctx, "gateway", "litellm-keys")
+	keys, _, err := s.writer.GetSecret(ctx, gatewayNamespace(), "litellm-keys")
 	if err != nil {
 		return fmt.Errorf("litellm-keys read: %w", err)
 	}
 	masterKey := strings.TrimSpace(string(keys["LITELLM_MASTER_KEY"]))
 	if masterKey == "" || masterKey == "unused" {
-		return fmt.Errorf("LITELLM_MASTER_KEY not set in gateway/litellm-keys")
+		return fmt.Errorf("LITELLM_MASTER_KEY not set in the LiteLLM keys Secret")
 	}
 	if _, err := s.liteLLMRequest(ctx, http.MethodPost, "/config/update", masterKey, payload); err != nil {
 		return fmt.Errorf("LiteLLM hot router update: %w", err)
@@ -596,7 +596,7 @@ func (s *server) applyLiveConfigMap(ctx context.Context, d scopeDefinition, doc 
 // Secret, then derives the OpenCode model picker and restarts OpenCode only
 // when its mounted provider file actually changed.
 func (s *server) syncOpenCodeProvider(ctx context.Context) error {
-	merged, _, err := s.writer.GetConfigMap(ctx, "gateway", "litellm-config")
+	merged, _, err := s.writer.GetConfigMap(ctx, gatewayNamespace(), "litellm-config")
 	if err != nil {
 		return fmt.Errorf("gateway configmap read: %w", err)
 	}
@@ -611,46 +611,46 @@ func (s *server) syncOpenCodeProvider(ctx context.Context) error {
 	if len(names) == 0 {
 		return fmt.Errorf("no gateway model names to publish to opencode")
 	}
-	keys, _, err := s.writer.GetSecret(ctx, "gateway", "litellm-keys")
+	keys, _, err := s.writer.GetSecret(ctx, gatewayNamespace(), "litellm-keys")
 	if err != nil {
 		return fmt.Errorf("litellm-keys read: %w", err)
 	}
 	key := string(keys["LITELLM_MASTER_KEY"])
 	if key == "" || key == "unused" {
-		return fmt.Errorf("LITELLM_MASTER_KEY not set in gateway/litellm-keys")
+		return fmt.Errorf("LITELLM_MASTER_KEY not set in the LiteLLM keys Secret")
 	}
 	signalKey := keys["SIGNAL_BOT_API_KEY"]
 	if len(signalKey) == 0 || string(signalKey) == "unused" {
-		return fmt.Errorf("SIGNAL_BOT_API_KEY not set in gateway/litellm-keys")
+		return fmt.Errorf("SIGNAL_BOT_API_KEY not set in the LiteLLM keys Secret")
 	}
 	if err := s.syncSignalGatewayCredential(ctx, signalKey); err != nil {
 		return err
 	}
-	next := renderOpenCodeConfig(names, openCodeGatewayBaseURL, key)
+	next := renderOpenCodeConfig(names, s.liteLLMBaseURL()+"/v1", key)
 
-	existing, _, err := s.writer.GetSecret(ctx, "opencode", "opencode-config")
+	existing, _, err := s.writer.GetSecret(ctx, opencodeNamespace(), "opencode-config")
 	switch {
 	case err != nil:
-		if err := s.writer.CreateSecret(ctx, "opencode", "opencode-config",
+		if err := s.writer.CreateSecret(ctx, opencodeNamespace(), "opencode-config",
 			map[string][]byte{"opencode.json": next}); err != nil {
 			return fmt.Errorf("opencode-config create: %w", err)
 		}
 	case !bytes.Equal(existing["opencode.json"], next):
-		if err := s.writer.UpdateSecret(ctx, "opencode", "opencode-config",
+		if err := s.writer.UpdateSecret(ctx, opencodeNamespace(), "opencode-config",
 			map[string][]byte{"opencode.json": next}); err != nil {
 			return fmt.Errorf("opencode-config update: %w", err)
 		}
 	default:
 		return nil
 	}
-	if err := s.writer.RolloutRestart(ctx, "opencode", "opencode"); err != nil {
+	if err := s.writer.RolloutRestart(ctx, opencodeNamespace(), "opencode"); err != nil {
 		return fmt.Errorf("opencode restart: %w", err)
 	}
-	return s.writer.WaitRollout(ctx, "opencode", "opencode", openCodeTimeout)
+	return s.writer.WaitRollout(ctx, opencodeNamespace(), "opencode", openCodeTimeout)
 }
 
 func (s *server) syncSignalGatewayCredential(ctx context.Context, key []byte) error {
-	data, version, err := s.writer.GetSecret(ctx, "integrations", "signal-bot-runtime")
+	data, version, err := s.writer.GetSecret(ctx, integrationsNamespace(), "signal-bot-runtime")
 	if err != nil {
 		return fmt.Errorf("signal-bot-runtime read: %w", err)
 	}
@@ -663,7 +663,7 @@ func (s *server) syncSignalGatewayCredential(ctx context.Context, key []byte) er
 	}
 	next["gateway-api-key"] = key
 	if err := s.writer.UpdateSecretVersion(
-		ctx, "integrations", "signal-bot-runtime", next, version,
+		ctx, integrationsNamespace(), "signal-bot-runtime", next, version,
 	); err != nil {
 		return fmt.Errorf("signal gateway credential publish: %w", err)
 	}

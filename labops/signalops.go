@@ -161,7 +161,7 @@ func (s *server) requireSignalMutation(w http.ResponseWriter, reason string) boo
 }
 
 func (s *server) readAllowedSenders(ctx context.Context) (allowedSendersDocument, map[string][]byte, string, error) {
-	data, rv, err := s.writer.GetSecret(ctx, "integrations", "signal-bot-runtime")
+	data, rv, err := s.writer.GetSecret(ctx, integrationsNamespace(), "signal-bot-runtime")
 	if err != nil {
 		return allowedSendersDocument{}, nil, "", err
 	}
@@ -174,7 +174,7 @@ func (s *server) writeAllowedSenders(ctx context.Context, doc allowedSendersDocu
 	if err != nil {
 		return err
 	}
-	return s.writer.UpdateSecretVersion(ctx, "integrations", "signal-bot-runtime", next, rv)
+	return s.writer.UpdateSecretVersion(ctx, integrationsNamespace(), "signal-bot-runtime", next, rv)
 }
 
 func (s *server) signalSendersHandler(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +330,7 @@ func (s *server) signalAccounts(ctx context.Context) ([]string, error) {
 }
 
 func (s *server) activeSignalAccount(ctx context.Context) (string, error) {
-	data, _, err := s.writer.GetSecret(ctx, "integrations", "signal-bot-runtime")
+	data, _, err := s.writer.GetSecret(ctx, integrationsNamespace(), "signal-bot-runtime")
 	if err != nil {
 		return "", err
 	}
@@ -418,7 +418,7 @@ func (s *server) signalAccountActivateHandler(w http.ResponseWriter, r *http.Req
 		writeJSONError(w, http.StatusBadRequest, "the selected account is not linked in Signal API")
 		return
 	}
-	data, rv, err := s.writer.GetSecret(r.Context(), "integrations", "signal-bot-runtime")
+	data, rv, err := s.writer.GetSecret(r.Context(), integrationsNamespace(), "signal-bot-runtime")
 	if err != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, safeError(err))
 		return
@@ -429,7 +429,7 @@ func (s *server) signalAccountActivateHandler(w http.ResponseWriter, r *http.Req
 		next[key] = value
 	}
 	next["signal-account"] = []byte(selected)
-	if err := s.writer.UpdateSecretVersion(r.Context(), "integrations", "signal-bot-runtime", next, rv); err != nil {
+	if err := s.writer.UpdateSecretVersion(r.Context(), integrationsNamespace(), "signal-bot-runtime", next, rv); err != nil {
 		writeJSONError(w, http.StatusConflict, "Signal account changed concurrently; refresh and retry")
 		return
 	}

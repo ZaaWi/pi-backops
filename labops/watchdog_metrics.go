@@ -472,7 +472,7 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 		}
 		return []metricSample{metricValue(entity, float64(count), display, cause, "Kubernetes API")}
 	case "postgres_backup_health":
-		if csvSet(p.IgnoredNamespaces)["database"] {
+		if csvSet(p.IgnoredNamespaces)[databaseNamespace()] {
 			return []metricSample{unavailable(entity, "Database excluded by policy")}
 		}
 		latest := -1

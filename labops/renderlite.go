@@ -2,11 +2,9 @@
 // plus the runtime store, per §4 of the governance policy.
 //
 // The embedded bootstrapconfig.yaml is the reviewed local-only baseline.
-// Its test checks the LiteLLM configuration contract. Runtime aliases from the store are overlaid: model_list entries
-// for active aliases, a model_group_alias map so clients keep stable alias
-// names, and an optional global budget cap. Class A bootstrap entries are
-// never touched. The rendered document is what LabOps writes into the
-// litellm-config ConfigMap before restarting the proxy.
+// The renderer resolves the bootstrap Ollama endpoint from OLLAMA_URL and
+// overlays active aliases, their stable model group names, and any budget cap.
+// LabOps writes the result to the litellm-config ConfigMap.
 package main
 
 import (
@@ -25,7 +23,7 @@ import (
 var bootstrapConfig []byte
 
 const (
-	ollamaBase        = "http://ollama.llms.svc.cluster.local:11434"
+	ollamaEnvRef      = "os.environ/OLLAMA_API_BASE"
 	runtimeMarker     = "runtime-managed"
 	runtimeMarkerHead = "rendered by LabOps (runtime store)"
 	fallbackSuffix    = "--fallback"
@@ -52,7 +50,16 @@ func renderGatewayConfig(bootstrap []byte, doc map[string]any) ([]byte, error) {
 	mapping := root.Content[0]
 
 	aliases, _ := doc["aliases"].(map[string]any)
-	replaceRuntimeModels(ensureSequence(mapping, "model_list"), aliases)
+	models := ensureSequence(mapping, "model_list")
+	ollamaURL := strings.TrimRight(env("OLLAMA_URL", "http://ollama:11434"), "/")
+	for _, entry := range models.Content {
+		if params, ok := keyNode(entry, "litellm_params"); ok {
+			if base, ok := keyNode(params, "api_base"); ok && base.Value == ollamaEnvRef {
+				base.Value = ollamaURL
+			}
+		}
+	}
+	replaceRuntimeModels(models, aliases, ollamaURL)
 
 	active := activeAliases(aliases)
 	routerSettings := ensureMapping(mapping, "router_settings")
@@ -148,8 +155,8 @@ func routerBudget(doc map[string]any) float64 {
 
 // replaceRuntimeModels drops previously-rendered runtime entries (marked by
 // HeadComment) and re-appends entries for the current active aliases.
-// Bootstrap class A entries are preserved untouched.
-func replaceRuntimeModels(modelList *yaml.Node, aliases map[string]any) {
+// Bootstrap class A entries are retained.
+func replaceRuntimeModels(modelList *yaml.Node, aliases map[string]any, ollamaURL string) {
 	active := activeAliases(aliases)
 	kept := modelList.Content[:0]
 	for _, entry := range modelList.Content {
@@ -169,11 +176,11 @@ func replaceRuntimeModels(modelList *yaml.Node, aliases map[string]any) {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		entry := runtimeModelEntry(name, active[name])
+		entry := runtimeModelEntry(name, active[name], ollamaURL)
 		entry.HeadComment = runtimeMarkerHead
 		modelList.Content = append(modelList.Content, entry)
 		if fb, ok := active[name]["fallback"].(map[string]any); ok && fb["enabled"] == true {
-			fallback := fallbackModelEntry(name+fallbackSuffix, fb)
+			fallback := fallbackModelEntry(name+fallbackSuffix, fb, ollamaURL)
 			fallback.HeadComment = runtimeMarkerHead
 			modelList.Content = append(modelList.Content, fallback)
 		}
@@ -194,7 +201,7 @@ func isRuntimeAliasName(name string, aliases map[string]any) bool {
 	return name != "local-private" && name != "local-fast"
 }
 
-func runtimeModelEntry(name string, a map[string]any) *yaml.Node {
+func runtimeModelEntry(name string, a map[string]any, ollamaURL string) *yaml.Node {
 	entry := &yaml.Node{Kind: yaml.MappingNode}
 	addString(entry, "model_name", name)
 	params := &yaml.Node{Kind: yaml.MappingNode}
@@ -203,7 +210,7 @@ func runtimeModelEntry(name string, a map[string]any) *yaml.Node {
 	provider := str(a["provider"], "ollama")
 	if direction == "local" {
 		addString(params, "model", "ollama/"+strings.TrimPrefix(model, "ollama/"))
-		addString(params, "api_base", ollamaBase)
+		addString(params, "api_base", ollamaURL)
 	} else {
 		// LiteLLM resolves the provider from the model's name prefix, so a
 		// cloud alias must carry the provider qualifier even when the UI
@@ -225,7 +232,7 @@ func runtimeModelEntry(name string, a map[string]any) *yaml.Node {
 	return entry
 }
 
-func fallbackModelEntry(name string, fb map[string]any) *yaml.Node {
+func fallbackModelEntry(name string, fb map[string]any, ollamaURL string) *yaml.Node {
 	entry := &yaml.Node{Kind: yaml.MappingNode}
 	addString(entry, "model_name", name)
 	params := &yaml.Node{Kind: yaml.MappingNode}
@@ -235,7 +242,7 @@ func fallbackModelEntry(name string, fb map[string]any) *yaml.Node {
 	case "ollama":
 		// The gateway pod is not an Ollama host; pin the canonical lane or the
 		// fallback would try localhost inside the proxy.
-		addString(params, "api_base", ollamaBase)
+		addString(params, "api_base", ollamaURL)
 	default:
 		if credential := providerCredential[provider]; credential != "" {
 			addString(params, "litellm_credential_name", credential)
@@ -399,10 +406,6 @@ func restartedAt() string {
 	// template even when both activation patches happen within one second.
 	return time.Now().UTC().Format(time.RFC3339Nano)
 }
-
-// openCodeGatewayBaseURL is the in-cluster LiteLLM endpoint the opencode
-// provider generated by LabOps talks to.
-const openCodeGatewayBaseURL = "http://litellm.gateway.svc.cluster.local:4000/v1"
 
 // gatewayModelNames returns the canonical model names a client can address on
 // the rendered gateway config: every model_list entry plus every

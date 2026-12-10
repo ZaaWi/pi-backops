@@ -87,11 +87,11 @@ func newRegistry() *registry {
 	r.add(signalBotScope())
 	r.add(litellmScope())
 	r.add(keysScope("keys.openrouter", "OpenRouter API key",
-		"Keystone route for class B/C cloud traffic. Stored masked in gateway/litellm-keys.",
-		SecretRef{Namespace: "gateway", Name: "litellm-keys", Key: "OPENROUTER_API_KEY"}, "gateway"))
+		"Keystone route for class B/C cloud traffic. Stored masked in the LiteLLM keys Secret.",
+		SecretRef{Namespace: gatewayNamespace(), Name: "litellm-keys", Key: "OPENROUTER_API_KEY"}, "gateway"))
 	r.add(keysScope("keys.nvidia", "NVIDIA NIM API key",
-		"Optional class B/C cloud lane. Stored masked in gateway/litellm-keys.",
-		SecretRef{Namespace: "gateway", Name: "litellm-keys", Key: "NVIDIA_NIM_API_KEY"}, "gateway"))
+		"Optional class B/C cloud lane. Stored masked in the LiteLLM keys Secret.",
+		SecretRef{Namespace: gatewayNamespace(), Name: "litellm-keys", Key: "NVIDIA_NIM_API_KEY"}, "gateway"))
 	r.add(watchdogScope())
 	return r
 }
@@ -159,7 +159,7 @@ func litellmScope() scopeDefinition {
 
 func keysScope(name, title, help string, ref SecretRef, section string) scopeDefinition {
 	applyMode := "hot-reload"
-	if ref.Namespace == "gateway" && name != "keys.openrouter" {
+	if ref.Name == "litellm-keys" && name != "keys.openrouter" {
 		applyMode = "rolling-restart"
 	}
 	return scopeDefinition{
@@ -187,7 +187,7 @@ func signalBotScope() scopeDefinition {
 		Help:      "Live assistant behavior and routing. Changes are validated and observed by the bot within about 10 seconds; no pod restart or YAML edit is required.",
 		Section:   "signal",
 		ApplyMode: "hot-reload",
-		ConfigMap: &ConfigMapRef{Namespace: "integrations", Name: "signal-bot-config"},
+		ConfigMap: &ConfigMapRef{Namespace: integrationsNamespace(), Name: "signal-bot-config"},
 		Fields: []FieldSpec{
 			{Name: "mode", Label: "Conversation mode", Help: "single shares one conversation; multi keeps a separate session per sender.", Type: FieldEnum, Options: []string{"single", "multi"}, Default: "single", Required: true},
 			{Name: "backend", Label: "Chat backend", Help: "Gateway sends normal chat directly through the governed route; Ollama is an explicit local-only choice.", Type: FieldEnum, Options: []string{"gateway", "ollama"}, Default: "gateway", Required: true},
@@ -450,12 +450,12 @@ func checkCloudKeys(ctx context.Context, kube kubeWriter, doc map[string]any) er
 		}
 	}
 	for envKey, provider := range needed {
-		data, _, err := kube.GetSecret(ctx, "gateway", "litellm-keys")
+		data, _, err := kube.GetSecret(ctx, gatewayNamespace(), "litellm-keys")
 		if err != nil {
-			return fmt.Errorf("preflight %s (%s): cannot read gateway/litellm-keys: %w", provider, envKey, err)
+			return fmt.Errorf("preflight %s (%s): cannot read the LiteLLM keys Secret: %w", provider, envKey, err)
 		}
 		if len(data[envKey]) == 0 {
-			return fmt.Errorf("preflight %s: %s is not set in gateway/litellm-keys — set it via Control -> keys.%s first", provider, envKey, provider)
+			return fmt.Errorf("preflight %s: %s is not set in the LiteLLM keys Secret — set it via Control -> keys.%s first", provider, envKey, provider)
 		}
 	}
 	return nil

@@ -35,10 +35,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: labops
-          # This image is loaded into the-bear's K3s containerd by tag until a
-          # registry workflow is selected. Never pulls from the network.
           image: docker.io/mhmdzawi/labops:20261209-backops
-          imagePullPolicy: Never
+          imagePullPolicy: IfNotPresent
           ports:
             - name: http
               containerPort: 8080
@@ -47,6 +45,36 @@ spec:
               value: "1"
             - name: PORT
               value: "8080"
+            - name: PROMETHEUS_URL
+              value: http://kps-kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090
+            - name: OLLAMA_URL
+              value: http://ollama.llms.svc.cluster.local:11434
+            - name: LITELLM_URL
+              value: http://litellm.gateway.svc.cluster.local:4000
+            - name: OPENCODE_URL
+              value: http://opencode.opencode.svc.cluster.local:4096
+            - name: SIGNAL_API_URL
+              value: http://signal-api.integrations.svc.cluster.local:8080
+            - name: IOT_API_URL
+              value: http://api-server.iot.svc.cluster.local:8080
+            - name: DATABASE_NAMESPACE
+              value: database
+            - name: INTEGRATIONS_NAMESPACE
+              value: integrations
+            - name: GATEWAY_NAMESPACE
+              value: gateway
+            - name: OPENCODE_NAMESPACE
+              value: opencode
+            - name: LLMS_NAMESPACE
+              value: llms
+            - name: LABOPS_NAMESPACE
+              value: labops
+            - name: WATCHDOG_NAMESPACES
+              value: $(LLMS_NAMESPACE),$(GATEWAY_NAMESPACE),$(INTEGRATIONS_NAMESPACE),iot,$(OPENCODE_NAMESPACE),cudy,$(DATABASE_NAMESPACE),monitoring
+            - name: CRONJOB_NAMESPACES
+              value: iot,$(OPENCODE_NAMESPACE),$(DATABASE_NAMESPACE),cudy,monitoring
+            - name: WATCHDOG_IGNORED_NAMESPACES
+              value: mq-why,storage-system
           envFrom:
             - secretRef:
                 name: labops-db-credentials

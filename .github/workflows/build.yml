@@ -1,0 +1,101 @@
+name: Test and build Backops
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backops-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: >-
+      ${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'ci: bump images') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund && npm run build
+        working-directory: labops/ui
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: labops/go.mod
+          cache-dependency-path: labops/go.sum
+      - run: go vet ./... && go test -count=1 ./...
+        working-directory: labops
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m unittest discover -s tests
+        working-directory: deploy/integrations
+  build:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: labops/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/zaawi/backops-labops:${{ github.sha }}
+            ghcr.io/zaawi/backops-labops:latest
+
+  update-manifests:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Update the deployment image
+        env:
+          IMAGE_SHA: ${{ github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$IMAGE_SHA" || { echo 'Source advanced; a newer build will publish its images.'; exit 0; }
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+
+          manifest = Path("labops/deployment.yaml")
+          image = re.compile(
+              r"^([ \t]*image:[ \t]*)(?:(?:docker\.io/)?mhmdzawi/(?:labops|backops-labops)|ghcr\.io/zaawi/backops-labops)"
+              r":[\w][\w.-]*(?=[ \t]*(?:#|$))",
+              re.MULTILINE,
+          )
+          updated, count = image.subn(
+              lambda match: f"{match[1]}ghcr.io/zaawi/backops-labops:{os.environ['IMAGE_SHA']}",
+              manifest.read_text(),
+          )
+          if count != 1:
+              raise SystemExit(f"Expected one matching image in {manifest}; found {count}")
+          manifest.write_text(updated)
+          PY
+          git add labops/deployment.yaml
+          git diff --cached --quiet && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "ci: bump images to ${IMAGE_SHA}"
+          git push origin HEAD:main
