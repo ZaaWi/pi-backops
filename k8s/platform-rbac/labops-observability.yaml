@@ -1,0 +1,159 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: backops-labops-node-read
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: backops-labops-node-read
+subjects:
+  - kind: ServiceAccount
+    name: labops
+    namespace: backops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: backops-labops-node-read
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: backops-labops-workload-read
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "events"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["cronjobs", "jobs"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: backops-labops-workload-read
+  namespace: backops
+subjects:
+  - kind: ServiceAccount
+    name: labops
+    namespace: backops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: backops-labops-workload-read
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: backops-labops-workload-read
+  namespace: gateway
+subjects:
+  - kind: ServiceAccount
+    name: labops
+    namespace: backops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: backops-labops-workload-read
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: backops-labops-workload-read
+  namespace: pi-mix
+subjects:
+  - kind: ServiceAccount
+    name: labops
+    namespace: backops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: backops-labops-workload-read
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: backops-labops-workload-read
+  namespace: database
+subjects:
+  - kind: ServiceAccount
+    name: labops
+    namespace: backops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: backops-labops-workload-read
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: backops-labops-workload-read
+  namespace: monitoring
+subjects:
+  - kind: ServiceAccount
+    name: labops
+    namespace: backops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: backops-labops-workload-read
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: backops-labops-workload-read
+  namespace: dimora
+subjects:
+  - kind: ServiceAccount
+    name: labops
+    namespace: backops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: backops-labops-workload-read
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: backops-labops-workload-read
+  namespace: llm-router
+subjects:
+  - kind: ServiceAccount
+    name: labops
+    namespace: backops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: backops-labops-workload-read
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: backops-labops-config-read
+  namespace: gateway
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["litellm-config"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: backops-labops-config-read
+  namespace: gateway
+subjects:
+  - kind: ServiceAccount
+    name: labops
+    namespace: backops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: backops-labops-config-read

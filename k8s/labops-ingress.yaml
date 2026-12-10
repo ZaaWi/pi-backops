@@ -1,0 +1,82 @@
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
+  name: labops-auth
+  namespace: backops
+spec:
+  basicAuth:
+    secret: labops-auth-secret
+    removeHeader: true
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
+  name: labops
+  namespace: backops
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: backops-labops-auth@kubernetescrd
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  # Provision a trusted certificate for this hostname before deploying.
+  tls:
+    - hosts:
+        - labops.pi
+      secretName: labops-tls
+  rules:
+    - host: labops.pi
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: labops
+                port:
+                  number: 8080
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
+  name: labops-https-redirect
+  namespace: backops
+spec:
+  redirectScheme:
+    scheme: https
+    port: "443"
+    permanent: true
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
+  name: labops-http
+  namespace: backops
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    traefik.ingress.kubernetes.io/router.middlewares: backops-labops-https-redirect@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: labops.pi
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: labops
+                port:
+                  number: 8080

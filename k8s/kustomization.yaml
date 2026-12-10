@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: backops
+resources:
+  - ../deploy/integrations/code
+  - labops.yaml
+  - labops-ingress.yaml
+  - integrations-receiver.yaml
+  - signal-api.yaml
+  - signal-bot.yaml
+  - networkpolicies.yaml
+configMapGenerator:
+  - name: integrations-receiver-config
+    literals:
+      # Set the public HTTPS origin after the cutover route and TLS are ready.
+      # An empty origin disables webhook delivery and registration.
+      - trello-callback-origin=
+    options:
+      labels:
+        app.kubernetes.io/managed-by: argocd
+        app.kubernetes.io/part-of: backops
+        app.kubernetes.io/name: integrations-receiver

@@ -1,0 +1,294 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: signal-bot
+  namespace: backops
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
+    app.kubernetes.io/name: signal-bot
+    app.kubernetes.io/component: chat-bot
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: signal-bot-config
+  namespace: backops
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
+    app.kubernetes.io/name: signal-bot
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["signal-bot-config"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["signal-bot-runtime"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: signal-bot-config
+  namespace: backops
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
+    app.kubernetes.io/name: signal-bot
+subjects:
+  - kind: ServiceAccount
+    name: signal-bot
+    namespace: backops
+roleRef:
+  kind: Role
+  name: signal-bot-config
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: signal-bot-config
+  namespace: backops
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
+    app.kubernetes.io/name: signal-bot
+data:
+  # Live configuration, watched by the bot every CONFIG_REFRESH_SECONDS.
+  # LabOps validates and patches catalogued fields on this map.
+  mode: single
+  # Ordinary chat talks directly to LiteLLM. OpenCode is reserved for the
+  # explicit /agent command so a simple chat does not carry an agent prompt.
+  backend: gateway
+  gateway-model: hybrid-general
+  response-max-tokens: "256"
+  temperature: "0.2"
+  chat-timeout-seconds: "90"
+  max-input-chars: "4000"
+  structured-output-policy: block
+  history-ttl-seconds: "86400"
+  history-max-chars: "12000"
+  knowledge-enabled: "true"
+  knowledge-timeout-seconds: "10"
+  knowledge-report-limit: "2"
+  knowledge-max-chars: "5000"
+  agent-enabled: "true"
+  agent-command: /agent
+  agent-gateway-model: hybrid-general
+  agent-timeout-seconds: "600"
+  agent-structured-output-policy: extract-text
+  signal-send-timeout-seconds: "15"
+  max-reply-chars: "1999"
+  max-reply-chunks: "4"
+  self-talk: "true"
+  max-context: "8"
+  idle-nap-seconds: "300"
+  # Raw Signal content is excluded from the audit stream unless explicitly enabled.
+  audit-content: "false"
+  # Legacy compatibility only; LabOps stores sender identities write-only in
+  # signal-bot-runtime, which the bot hot-refreshes alongside this ConfigMap.
+  allowed-numbers: ""
+  system-prompt: >-
+    You are a concise, helpful assistant running on the user's homelab
+    cluster. Answer simply and directly; keep replies short unless the
+    question needs more detail.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: signal-bot
+  namespace: backops
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
+    app.kubernetes.io/name: signal-bot
+    app.kubernetes.io/component: chat-bot
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: signal-bot
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: signal-bot
+        app.kubernetes.io/component: chat-bot
+        app.kubernetes.io/part-of: backops
+        app.kubernetes.io/managed-by: argocd
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "9000"
+    spec:
+      serviceAccountName: signal-bot
+      automountServiceAccountToken: true
+      nodeSelector:
+        kubernetes.io/hostname: vaio-server
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: signal-bot
+          image: python:3.13-alpine@sha256:7415fbc3c9e4979cc717d92377ab2bc7b2b4a2af1ac03cc52b5f3f88efedaf3a
+          imagePullPolicy: IfNotPresent
+          command:
+            - python
+            - -u
+            - /app/bot.py
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: PORT
+              value: "9000"
+            - name: BOT_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: BOT_CONFIGMAP
+              value: signal-bot-config
+            - name: BOT_SECRET
+              value: signal-bot-runtime
+            - name: SIGNAL_API_URL
+              value: http://signal-api.backops.svc.cluster.local:8080
+            - name: SIGNAL_ACCOUNT
+              valueFrom:
+                secretKeyRef:
+                  name: signal-bot-runtime
+                  key: signal-account
+            - name: GATEWAY_URL
+              value: http://litellm.gateway.svc.cluster.local:4000/v1
+            - name: GATEWAY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: signal-bot-runtime
+                  key: gateway-api-key
+            - name: OPENCODE_URL
+              value: http://opencode.opencode.svc.cluster.local:4096
+            - name: OPENCODE_USERNAME
+              value: opencode
+            - name: OPENCODE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: signal-bot-runtime
+                  key: opencode-password
+                  optional: true
+            - name: OLLAMA_URL
+              value: http://ollama.llms.svc.cluster.local:11434
+            - name: OLLAMA_MODEL
+              value: qwen2.5-coder:1.5b
+            - name: LABOPS_URL
+              value: "http://labops.backops.svc.cluster.local:8080"
+            - name: IOT_API_URL
+              value: http://api-server.pi-mix.svc.cluster.local:8080
+            - name: KNOWLEDGE_REPORT_LIMIT
+              value: "2"
+            - name: KNOWLEDGE_MAX_CHARS
+              value: "5000"
+            - name: LLM_DEPLOYMENT
+              value: ollama
+            - name: LLM_NAMESPACE
+              value: llms
+            - name: LLM_MANAGE_SCALING
+              value: "false"
+            - name: REDIS_HOST
+              value: redis.database.svc.cluster.local
+            - name: REDIS_PORT
+              value: "6379"
+            - name: REDIS_STREAM
+              value: integrations:signal:events
+            - name: REDIS_STREAM_MAXLEN
+              value: "5000"
+            - name: CONVERSATION_TTL_SECONDS
+              value: "86400"
+            - name: MESSAGE_QUEUE_SIZE
+              value: "32"
+            - name: REDIS_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: integrations-runtime
+                  key: redis-username
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: integrations-runtime
+                  key: redis-password
+            - name: ALLOWED_NUMBERS
+              valueFrom:
+                secretKeyRef:
+                  name: signal-bot-runtime
+                  key: allowed-numbers
+                  optional: true
+          ports:
+            - name: http
+              containerPort: 9000
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            failureThreshold: 30
+            periodSeconds: 5
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 25m
+              memory: 48Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: code
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: code
+          configMap:
+            name: signal-bot-code
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: signal-bot
+  namespace: backops
+  labels:
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: backops
+    app.kubernetes.io/name: signal-bot
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: signal-bot
+  ports:
+    - name: http
+      port: 9000
+      targetPort: http

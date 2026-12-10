@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -80,6 +81,35 @@ class AuthenticationTests(unittest.TestCase):
     def test_requires_signature_configuration_as_a_pair(self):
         with self.assertRaisesRegex(ValueError, "configured together"):
             receiver.Settings(webhook_token="x", trello_app_secret="secret").validate()
+
+    def test_empty_callback_origin_disables_webhook(self):
+        with patch.dict("os.environ", {
+            "WEBHOOK_TOKEN": "path-token",
+            "TRELLO_APP_SECRET": "app-secret",
+            "TRELLO_CALLBACK_ORIGIN": "",
+        }, clear=True):
+            settings = receiver.Settings.from_environment()
+        settings.validate()
+        self.assertFalse(receiver.webhook_path_is_valid("/trello/webhook/path-token", settings))
+        self.assertFalse(receiver.signature_is_valid(b"{}", None, settings))
+
+    def test_callback_origin_constructs_exact_signed_url(self):
+        with patch.dict("os.environ", {
+            "WEBHOOK_TOKEN": "path+token",
+            "TRELLO_APP_SECRET": "app-secret",
+            "TRELLO_CALLBACK_ORIGIN": "https://hooks.example/",
+        }, clear=True):
+            settings = receiver.Settings.from_environment()
+        settings.validate()
+        body = b"{}"
+        callback_url = "https://hooks.example/trello/webhook/path%2Btoken"
+        signature = base64.b64encode(
+            hmac.new(b"app-secret", body + callback_url.encode(), hashlib.sha1).digest()
+        ).decode()
+        self.assertEqual(settings.trello_callback_url, callback_url)
+        self.assertTrue(receiver.webhook_path_is_valid("/trello/webhook/path%2Btoken", settings))
+        self.assertTrue(receiver.signature_is_valid(body, signature, settings))
+        self.assertFalse(receiver.signature_is_valid(body, None, settings))
 
 
 class EventStoreTests(unittest.TestCase):

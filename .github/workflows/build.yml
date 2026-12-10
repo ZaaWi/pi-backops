@@ -79,21 +79,21 @@ jobs:
           from pathlib import Path
           import re
 
-          manifest = Path("labops/deployment.yaml")
           image = re.compile(
               r"^([ \t]*image:[ \t]*)ghcr\.io/zaawi/pi-backops-labops"
               r":[\w][\w.-]*(?=[ \t]*(?:#|$))",
               re.MULTILINE,
           )
-          updated, count = image.subn(
-              lambda match: f"{match[1]}ghcr.io/zaawi/pi-backops-labops:{os.environ['IMAGE_SHA']}",
-              manifest.read_text(),
-          )
-          if count != 1:
-              raise SystemExit(f"Expected one matching image in {manifest}; found {count}")
-          manifest.write_text(updated)
+          for manifest in map(Path, ("labops/deployment.yaml", "k8s/labops.yaml")):
+              updated, count = image.subn(
+                  lambda match: f"{match[1]}ghcr.io/zaawi/pi-backops-labops:{os.environ['IMAGE_SHA']}",
+                  manifest.read_text(),
+              )
+              if count != 1:
+                  raise SystemExit(f"Expected one matching image in {manifest}; found {count}")
+              manifest.write_text(updated)
           PY
-          git add labops/deployment.yaml
+          git add labops/deployment.yaml k8s/labops.yaml
           git diff --cached --quiet && exit 0
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
