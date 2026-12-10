@@ -53,15 +53,18 @@ this CA on devices you administer. Its certificate restricts DNS issuance to
 ## Certificate lifecycle and recovery
 
 The single-hostname PKI lives root-only on the Pi at `/var/lib/labops-pki`.
-The root CA expires in September 2036. Server certificates last 90 days;
-`labops-cert-renew.timer` checks daily, with up to one hour jitter, and renews
-when fewer than 30 days remain. A missed run is caught up after boot.
+The root CA expires in September 2036. Server certificates last 90 days.
+`labops-cert-renew.timer` checks daily, with up to one hour of jitter.
+A missed run is caught up after boot.
 
 `/usr/local/sbin/labops-pki` is installed from `scripts/labops-pki.py`. The
-service was run successfully; its first run confirmed renewal was not needed.
-Renewal updates the same Kubernetes TLS Secret; Traefik watches it, so no
-application rollout is needed. CA renewal is deliberately manual and fails
-closed when fewer than 100 days remain on the root.
+service runs `labops-pki check-backops` to verify the chain, hostname, expiry
+and SealedSecret ownership of `backops/labops-tls`. From the 30-day renewal
+window onward, the service exits with a renewal message. Issue the new leaf
+certificate with the existing CA and update the `backops/labops-tls`
+SealedSecret in `pi-cluster-vault`. Sync that resource in place with pruning
+disabled, then verify the certificate served by Traefik and rerun the service.
+CA renewal is manual.
 
 ```sh
 ssh the-bear 'sudo systemctl status labops-cert-renew.timer --no-pager'
@@ -69,8 +72,7 @@ ssh the-bear 'sudo systemctl start labops-cert-renew.service'
 ssh the-bear 'sudo journalctl -u labops-cert-renew.service --no-pager -n 20'
 ```
 
-The online CA key is a tradeoff for unattended renewal on this small lab.
-It is root-only, not stored in Kubernetes or Git, and is not the K3s CA.
+The online private CA key is root-only and lives on the Pi.
 There is **no off-host encrypted PKI backup yet** and no external alert for
 renewal-service failure. Those remain follow-up work; losing the CA requires
 reissuing certificates and replacing device trust. Back up this directory only

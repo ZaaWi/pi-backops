@@ -90,6 +90,28 @@ def renew(force=False):
         kube('replace' if current else 'create', '-f', '-', obj=obj)
     print('90-day certificate issued and chain/hostname verified.')
 
+def check_backops():
+    current = get_secret('backops', 'labops-tls')
+    if not current or current.get('type') != 'kubernetes.io/tls':
+        raise RuntimeError('Backops TLS Secret is missing or invalid')
+    sealed = json.loads(kube('get', 'sealedsecret', 'labops-tls', '-n', 'backops', '-o', 'json'))
+    if not any(owner['uid'] == sealed['metadata']['uid'] and owner['kind'] == 'SealedSecret'
+               for owner in current['metadata'].get('ownerReferences', [])):
+        raise RuntimeError('Backops TLS Secret is not owned by the expected SealedSecret')
+    if not any(condition['type'] == 'Synced' and condition['status'] == 'True'
+               for condition in sealed.get('status', {}).get('conditions', [])):
+        raise RuntimeError('Backops TLS SealedSecret is out of sync')
+    with tempfile.TemporaryDirectory() as directory:
+        certificate = Path(directory) / 'tls.crt'
+        write(certificate, base64.b64decode(current['data']['tls.crt']))
+        run(['openssl', 'verify', '-CAfile', str(ROOT / 'ca.crt'),
+             '-verify_hostname', 'labops.pi', str(certificate)])
+        check = subprocess.run(['openssl', 'x509', '-checkend', str(30 * 86400),
+                                '-noout', '-in', str(certificate)], capture_output=True)
+        if check.returncode:
+            sys.exit('Backops TLS certificate needs renewal through pi-cluster-vault.')
+    print('Backops TLS certificate verified and valid for more than 30 days.')
+
 def install_timer():
     target = Path('/usr/local/sbin/labops-pki')
     if target.exists():
@@ -128,7 +150,8 @@ if __name__ == '__main__':
         if os.geteuid() != 0:
             raise RuntimeError('root required')
         os.umask(0o077)
-        {'setup': setup, 'renew': renew, 'install-timer': install_timer}[sys.argv[1]]()
+        {'setup': setup, 'renew': renew, 'check-backops': check_backops,
+         'install-timer': install_timer}[sys.argv[1]]()
     except Exception:
         print('LabOps PKI action failed; sensitive diagnostics suppressed. Inspect before retrying.', file=sys.stderr)
         sys.exit(1)
