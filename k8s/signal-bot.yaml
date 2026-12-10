@@ -165,14 +165,14 @@ spec:
                   name: signal-bot-runtime
                   key: signal-account
             - name: GATEWAY_URL
-              value: http://litellm.gateway.svc.cluster.local:4000/v1
+              value: http://litellm.llm-router.svc.cluster.local:4000/v1
             - name: GATEWAY_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: signal-bot-runtime
                   key: gateway-api-key
             - name: OPENCODE_URL
-              value: http://opencode.opencode.svc.cluster.local:4096
+              value: http://opencode.llm-router.svc.cluster.local:4096
             - name: OPENCODE_USERNAME
               value: opencode
             - name: OPENCODE_PASSWORD
@@ -182,7 +182,7 @@ spec:
                   key: opencode-password
                   optional: true
             - name: OLLAMA_URL
-              value: http://ollama.llms.svc.cluster.local:11434
+              value: http://ollama.llm-router.svc.cluster.local:11434
             - name: OLLAMA_MODEL
               value: qwen2.5-coder:1.5b
             - name: LABOPS_URL

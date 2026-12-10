@@ -58,11 +58,11 @@ spec:
             - name: PROMETHEUS_URL
               value: http://kps-kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090
             - name: OLLAMA_URL
-              value: http://ollama.llms.svc.cluster.local:11434
+              value: http://ollama.llm-router.svc.cluster.local:11434
             - name: LITELLM_URL
-              value: http://litellm.gateway.svc.cluster.local:4000
+              value: http://litellm.llm-router.svc.cluster.local:4000
             - name: OPENCODE_URL
-              value: http://opencode.opencode.svc.cluster.local:4096
+              value: http://opencode.llm-router.svc.cluster.local:4096
             - name: SIGNAL_API_URL
               value: http://signal-api.backops.svc.cluster.local:8080
             - name: IOT_API_URL
@@ -72,11 +72,13 @@ spec:
             - name: INTEGRATIONS_NAMESPACE
               value: backops
             - name: GATEWAY_NAMESPACE
-              value: gateway
+              value: llm-router
+            - name: OPENCODE_NAMESPACE
+              value: llm-router
             - name: WATCHDOG_NAMESPACES
-              value: backops,gateway,pi-mix,database,monitoring,dimora,llm-router
+              value: backops,pi-mix,database,monitoring,dimora,llm-router
             - name: CRONJOB_NAMESPACES
-              value: backops,gateway,pi-mix,database,monitoring,dimora,llm-router
+              value: backops,pi-mix,database,monitoring,dimora,llm-router
             - name: WATCHDOG_IGNORED_NAMESPACES
               value: mq-why,storage-system
           envFrom:
