@@ -8,14 +8,13 @@ import type {
   SignalAccountsResponse,
   SignalSendersResponse,
   ProviderStatus,
-  WatchdogSnapshot,
   WatchdogState,
   WatchdogPolicy,
 } from './types';
 
 export const auditReasonLength = (reason: string) => Array.from(reason.trim()).length;
 
-export class ApiError extends Error {
+class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -28,20 +27,6 @@ async function getJSON<T>(url: string): Promise<T> {
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new ApiError(response.status, (body && body.error) || `HTTP ${response.status}`);
-  }
-  return response.json() as Promise<T>;
-}
-
-async function putJSON<T>(url: string, body: Record<string, unknown>): Promise<T> {
-  const response = await fetch(url, {
-    method: 'PUT',
-    cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new ApiError(response.status, (data && (data.error || data.message)) || `HTTP ${response.status}`);
   }
   return response.json() as Promise<T>;
 }
@@ -63,15 +48,14 @@ async function mutateJSON<T>(method: 'POST' | 'PUT' | 'DELETE', url: string, bod
 export const api = {
   cudyCycles: () => getJSON<CudyCycleLedger>('/api/control/cudy-cycles'),
   watchdog: () => getJSON<WatchdogState>('/api/watchdog'),
-  saveWatchdog: (policy: WatchdogPolicy, reason: string, version: number) => putJSON<ControlResult>('/api/watchdog', { policy, reason, version }),
+  saveWatchdog: (policy: WatchdogPolicy, reason: string, version: number) => mutateJSON<ControlResult>('PUT', '/api/watchdog', { policy, reason, version }),
   testAlert: (reason: string) => mutateJSON<{ message: string }>('POST', '/api/alerts/test', { reason }),
-  alerts: () => getJSON<WatchdogSnapshot>('/api/alerts'),
   overview: () => getJSON<Overview>('/api/overview'),
   control: () => getJSON<ControlCatalog>('/api/control'),
   scope: (name: string) => getJSON<ScopeState>(`/api/control/${encodeURIComponent(name)}`),
   audit: () => getJSON<AuditResponse>('/api/control/audit'),
   put: (name: string, body: Record<string, unknown>) =>
-    putJSON<ControlResult>(`/api/control/${encodeURIComponent(name)}`, body),
+    mutateJSON<ControlResult>('PUT', `/api/control/${encodeURIComponent(name)}`, body),
   signalSenders: () => getJSON<SignalSendersResponse>('/api/signal/senders'),
   addSignalSender: (body: Record<string, unknown>) => mutateJSON<Record<string, unknown>>('POST', '/api/signal/senders', body),
   updateSignalSender: (id: string, body: Record<string, unknown>) => mutateJSON<Record<string, unknown>>('PUT', `/api/signal/senders/${encodeURIComponent(id)}`, body),

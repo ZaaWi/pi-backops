@@ -8,18 +8,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-readonly cluster_host=the-bear
+readonly cluster_host="${LABOPS_SSH_HOST:-}"
+readonly namespace="${LABOPS_NAMESPACE:-backops}"
 readonly username_pattern='^[A-Za-z0-9_.@+-]{1,128}$'
-
-# Rows contain the service ID, display name, URL, auth backend, and handler.
-# An empty handler marks a service whose reset workflow is pending.
-services=(
-  'labops|LabOps|https://labops.pi|Traefik BasicAuth labops/labops-auth-secret|reset_labops'
-  'argocd|ArgoCD|http://argocd.pi|ArgoCD local accounts|'
-  'opencode|OpenCode|http://opencode.pi|OpenCode server BasicAuth|'
-  'home-keep|Home Keep|http://home-keep.pi|Home Keep application accounts|'
-  'grafana|Grafana|http://grafana.pi|Grafana local accounts|'
-)
 
 die() {
   printf '%s\n' "$1" >&2
@@ -29,8 +20,9 @@ die() {
 usage() {
   printf '%s\n' \
     'Usage: reset-password.sh [--service SERVICE] [--dry-run]' \
-    'Run without --service to choose from the menu.' \
-    'Services: labops, argocd, opencode, home-keep, grafana (LabOps reset available).' \
+    'The service defaults to labops.' \
+    'Set LABOPS_SSH_HOST to the maintenance SSH destination.' \
+    'LABOPS_NAMESPACE defaults to backops.' \
     '--dry-run shows the plan without connecting or collecting a password.'
 }
 
@@ -49,32 +41,6 @@ ask_hidden() {
     die 'Input ended.'
   fi
   printf '\n' >&3
-}
-
-choose_service() {
-  local row id name url backend handler choice index=1
-  for row in "${services[@]}"; do
-    IFS='|' read -r id name url backend handler <<< "$row"
-    printf '  %s) %s (%s — %s)' "$index" "$name" "$url" "$backend" >&3
-    if [[ -z "$handler" ]]; then
-      printf ' [pending]' >&3
-    fi
-    printf '\n' >&3
-    ((index += 1))
-  done
-
-  while :; do
-    ask 'Select a service: ' choice
-    index=1
-    for row in "${services[@]}"; do
-      if [[ "$choice" == "$index" ]]; then
-        selected_row=$row
-        return
-      fi
-      ((index += 1))
-    done
-    printf 'Enter a number from the menu.\n' >&3
-  done
 }
 
 valid_username() {
@@ -113,7 +79,7 @@ choose_password() {
   done
 }
 
-# Keep Secret objects, kubectl diagnostics, and credential handling on the-bear.
+# Keep Secret objects, kubectl diagnostics, and credential handling on the SSH host.
 # Only the list operation returns data, limited to validated usernames.
 labops_remote() {
   local operation=$1 program quoted
@@ -137,7 +103,7 @@ NAME = "labops-auth-secret"
 CA = "/var/lib/labops-pki/ca.crt"
 ANNOTATION = "kubectl.kubernetes.io/last-applied-configuration"
 USERNAME = re.compile(rb"[A-Za-z0-9_.@+-]{1,128}")
-KUBE = ["sudo", "-n", "k3s", "kubectl", "-n", "labops", "--request-timeout=10s"]
+KUBE = ["sudo", "-n", "k3s", "kubectl", "-n", sys.argv[2], "--request-timeout=10s"]
 
 
 def run(args, payload=b"", pass_fds=()):
@@ -176,11 +142,24 @@ def update_users(lines, username, password):
     return base64.b64encode(b"".join(updated)).decode("ascii")
 
 
-def probe(fd, username=None, password=None):
+def ingress_hostname():
+    result = run(KUBE + ["get", "ingress", "labops", "-o", "json"])
+    result.check_returncode()
+    hosts = {host for tls in json.loads(result.stdout)["spec"]["tls"]
+             if tls.get("secretName") == "labops-tls" for host in tls.get("hosts", [])}
+    if len(hosts) != 1:
+        raise ValueError("expected one LabOps TLS hostname")
+    host = hosts.pop()
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", host):
+        raise ValueError("invalid LabOps TLS hostname")
+    return host
+
+
+def probe(fd, host, username=None, password=None):
     args = [
         "curl", "-q", "-s", "-o", "/dev/null", "-w", "%{http_code}",
         "--max-time", "5", "--noproxy", "*", "--cacert", f"/proc/self/fd/{fd}",
-        "--resolve", "labops.pi:443:127.0.0.1", "https://labops.pi",
+        "--resolve", f"{host}:443:127.0.0.1", f"https://{host}",
     ]
     header = b""
     if username is not None:
@@ -196,13 +175,14 @@ def rotate(username, password):
     try:
         if not USERNAME.fullmatch(username) or not 1 <= len(password) <= 72:
             return status
+        host = ingress_hostname()
         ca = run(["sudo", "-n", "cat", CA])
         ca.check_returncode()
         with tempfile.TemporaryFile() as trust:
             trust.write(ca.stdout)
             trust.flush()
             fd = trust.fileno()
-            if probe(fd) != b"401":
+            if probe(fd, host) != b"401":
                 return 21
 
             secret, lines = read_secret()
@@ -227,7 +207,7 @@ def rotate(username, password):
             if wrong == password:
                 wrong += b"-"
             for attempt in range(6):
-                if probe(fd, username, wrong) == b"401" and probe(fd, username, password) == b"200":
+                if probe(fd, host, username, wrong) == b"401" and probe(fd, host, username, password) == b"200":
                     return 0
                 if attempt < 5:
                     time.sleep(2)
@@ -257,7 +237,7 @@ PYTHON
 )
   quoted=${program//\'/\'\\\'\'}
   ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes \
-    "$cluster_host" "python3 -I -c '$quoted' $operation" 2>/dev/null
+    -- "$cluster_host" "python3 -I -c '$quoted' $operation $namespace" 2>/dev/null
 }
 
 reset_labops() {
@@ -265,15 +245,15 @@ reset_labops() {
   local generated=0 password confirmation
   if ((dry_run)); then
     printf '%s\n' \
-      'Dry run: LabOps on the-bear (default username: admin).' \
+      "Dry run: LabOps in namespace $namespace (default username: admin)." \
       'Would read Traefik BasicAuth usernames, hash the new password with bcrypt cost 12,' \
-      'update data.users in labops/labops-auth-secret while preserving other users,' \
+      "update data.users in $namespace/labops-auth-secret while preserving other users," \
       'remove the last-applied annotation, and check HTTPS for HTTP 401 and 200.'
     return
   fi
 
   names=$(labops_remote list </dev/null) ||
-    die 'Could not read LabOps usernames. Check SSH, sudo, K3s, and Python bcrypt on the-bear.'
+    die 'Could not read LabOps usernames. Check SSH, sudo, K3s, and Python bcrypt on the maintenance host.'
   if [[ -n "$names" ]]; then
     printf 'Existing LabOps usernames:\n' >&3
     while IFS= read -r name; do
@@ -295,7 +275,7 @@ reset_labops() {
   done
 
   choose_password
-  ask "Proceed with updating $service_name credentials on $cluster_host? [y/N] " answer
+  ask "Proceed with updating LabOps credentials on $cluster_host? [y/N] " answer
   if [[ "$answer" != [yY] ]]; then
     printf 'Cancelled.\n'
     return
@@ -307,8 +287,8 @@ reset_labops() {
   printf '%s\n%s' "$username" "$password" | labops_remote rotate >/dev/null || status=$?
   case "$status" in
     0) printf 'LabOps credentials updated and verified (HTTP 401 and 200).\n' ;;
-    20) die 'LabOps reset preparation failed on the-bear.' ;;
-    21) die 'LabOps HTTPS preflight failed on the-bear. Expected HTTP 401 over verified TLS.' ;;
+    20) die 'LabOps reset preparation failed.' ;;
+    21) die 'LabOps HTTPS preflight failed. Expected HTTP 401 over verified TLS.' ;;
     22) die 'The LabOps Secret changed concurrently. Run the reset again.' ;;
     24) die 'The LabOps Secret was updated, but Traefik authentication verification failed.' ;;
     *) die 'The LabOps update could not be confirmed. Check the current login before retrying.' ;;
@@ -331,23 +311,10 @@ while (($#)); do
   esac
 done
 
-selected_row=''
-if [[ -z "$service" ]]; then
+[[ -z "$service" || "$service" == labops ]] || die 'Unknown service. Use --help for usage.'
+[[ "$namespace" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die 'Invalid LABOPS_NAMESPACE.'
+if ((!dry_run)); then
+  [[ -n "$cluster_host" ]] || die 'Set LABOPS_SSH_HOST to the maintenance SSH destination.'
   open_terminal
-  choose_service
-else
-  for row in "${services[@]}"; do
-    if [[ "${row%%|*}" == "$service" ]]; then
-      selected_row=$row
-      break
-    fi
-  done
-  [[ -n "$selected_row" ]] || die 'Unknown service. Use --help for available services.'
-  if ((!dry_run)); then
-    open_terminal
-  fi
 fi
-
-IFS='|' read -r service service_name service_url service_backend service_handler <<< "$selected_row"
-[[ -n "$service_handler" ]] || die "$service_name password reset is pending."
-"$service_handler" "$dry_run"
+reset_labops "$dry_run"

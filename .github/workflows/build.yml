@@ -21,7 +21,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --no-audit --no-fund && npm run build
+          cache: npm
+          cache-dependency-path: labops/ui/package-lock.json
+      - run: npm ci --no-audit --no-fund && npm run build
         working-directory: labops/ui
       - uses: actions/setup-go@v5
         with:
@@ -32,8 +34,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m unittest discover -s tests
-        working-directory: deploy/integrations
+      - run: python -m pip install pytest
+      - run: python -m pytest deploy/integrations/tests scripts
   build:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: test
@@ -84,16 +86,16 @@ jobs:
               r":[\w][\w.-]*(?=[ \t]*(?:#|$))",
               re.MULTILINE,
           )
-          for manifest in map(Path, ("labops/deployment.yaml", "k8s/labops.yaml")):
-              updated, count = image.subn(
-                  lambda match: f"{match[1]}ghcr.io/zaawi/pi-backops-labops:{os.environ['IMAGE_SHA']}",
-                  manifest.read_text(),
-              )
-              if count != 1:
-                  raise SystemExit(f"Expected one matching image in {manifest}; found {count}")
-              manifest.write_text(updated)
+          manifest = Path("k8s/labops.yaml")
+          updated, count = image.subn(
+              lambda match: f"{match[1]}ghcr.io/zaawi/pi-backops-labops:{os.environ['IMAGE_SHA']}",
+              manifest.read_text(),
+          )
+          if count != 1:
+              raise SystemExit(f"Expected one matching image in {manifest}; found {count}")
+          manifest.write_text(updated)
           PY
-          git add labops/deployment.yaml k8s/labops.yaml
+          git add k8s/labops.yaml
           git diff --cached --quiet && exit 0
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'

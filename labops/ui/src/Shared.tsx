@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'preact/hooks';
-import type { JSX } from 'preact';
 
 export interface StatusTone {
   key: string;
@@ -18,14 +17,6 @@ export function EmptyState({ text, icon = '⌁' }: { text: string; icon?: string
       {text}
     </div>
   );
-}
-
-export function WaitingState({ text = 'Loading…' }: { text?: string }) {
-  return <div className="waiting">{text}</div>;
-}
-
-export function Skeleton({ width = '100%', height = 14 }: { width?: string | number; height?: number }) {
-  return <div className="skeleton" style={{ width, height }} />;
 }
 
 export function Code({ children }: { children: preact.ComponentChildren }) {
@@ -50,8 +41,6 @@ export function Truncated({ value }: { value: string }) {
 export function Chip({ status }: { status: StatusTone }) {
   return <StatusChip tone={status.tone}>{status.label}</StatusChip>;
 }
-
-export type FieldChange = <T,>(k: string) => (e: JSX.TargetedEvent<HTMLInputElement | HTMLSelectElement, Event>) => void;
 
 export interface TableColumn<T> {
   label: string;

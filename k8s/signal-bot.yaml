@@ -196,7 +196,7 @@ spec:
             - name: LLM_DEPLOYMENT
               value: ollama
             - name: LLM_NAMESPACE
-              value: llms
+              value: llm-router
             - name: LLM_MANAGE_SCALING
               value: "false"
             - name: REDIS_HOST

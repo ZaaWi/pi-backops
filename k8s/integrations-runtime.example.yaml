@@ -1,0 +1,11 @@
+# Credential contract. Supply private values through the vault.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: integrations-runtime
+  namespace: backops
+type: Opaque
+stringData:
+  redis-username: "<Redis ACL user>"
+  redis-password: "<Redis ACL password>"
+  webhook-token: "<private Trello callback path token>"

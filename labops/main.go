@@ -1,8 +1,6 @@
-// LabOps is the read-only operations surface for the homelab.
-//
-// The first milestone deliberately has no mutating HTTP endpoint and no
-// Kubernetes Secret permission. It is a typed inventory adapter, not a generic
-// Kubernetes proxy.
+// LabOps serves the control-plane UI and API behind authenticated ingress.
+// It collects cluster and device telemetry, evaluates Watchdog alarms, and
+// supports audited operator changes when mutations are enabled.
 package main
 
 import (

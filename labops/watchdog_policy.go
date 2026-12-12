@@ -38,8 +38,6 @@ type WatchdogRule struct {
 	SuggestedAction string          `json:"suggested_action"`
 	Conditions      []RuleCondition `json:"conditions"`
 }
-type WatchdogRuleConfig = WatchdogRule
-
 type KnownDevice struct {
 	MAC           string `json:"mac"`
 	Name          string `json:"name"`

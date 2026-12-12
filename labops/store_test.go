@@ -37,16 +37,6 @@ func TestRedisKeyFormat(t *testing.T) {
 	}
 }
 
-func TestIsUndefinedTableRejectsNil(t *testing.T) {
-	if isUndefinedTable(nil) {
-		t.Error("nil error should not be undefined table")
-	}
-	var p *struct{}
-	if isUndefinedTable(json.Unmarshal(nil, p)) {
-		t.Error("non-pg error should not be undefined table")
-	}
-}
-
 func TestPgDSNDefaultsWhenEnvUnset(t *testing.T) {
 	for _, k := range []string{"PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DB"} {
 		t.Setenv(k, "")

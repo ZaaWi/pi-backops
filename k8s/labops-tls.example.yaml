@@ -1,0 +1,10 @@
+# Credential contract. Supply private values through the vault.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: labops-tls
+  namespace: backops
+type: kubernetes.io/tls
+stringData:
+  tls.crt: "<PEM certificate chain>"
+  tls.key: "<PEM private key>"

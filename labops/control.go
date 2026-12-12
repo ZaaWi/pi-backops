@@ -167,9 +167,7 @@ func (s *server) readScope(w http.ResponseWriter, r *http.Request, d scopeDefini
 		state.Set = secretDataIsSet(data, d.Secret.Key)
 		if state.Set {
 			state.Checksum = checksumOf(data[d.Secret.Key])
-			if d.Name != "signal.allowed-numbers" {
-				state.Last4 = last4Of(data[d.Secret.Key])
-			}
+			state.Last4 = last4Of(data[d.Secret.Key])
 		}
 		writeJSON(w, http.StatusOK, state)
 		return

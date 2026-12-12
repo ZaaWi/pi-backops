@@ -1,16 +1,19 @@
 import { Fragment } from 'preact';
 import { useEffect } from 'preact/hooks';
-import { computed, signal } from '@preact/signals';
-import { catalog, overview, overviewLoading, refreshAll, refreshAlerts, watchdogState, refreshCudyCycles, cudyCyclesLoading } from './store';
+import { computed } from '@preact/signals';
+import { catalog, overview, overviewError, overviewLoading, refreshAll, refreshAlerts, watchdogState, refreshCudyCycles, cudyCyclesLoading } from './store';
 import { CUDY_CYCLES_SCOPE, CUDY_CYCLES_TITLE, href, isActive, route } from './router';
 import type { PageName } from './router';
 import { OverviewPage, WorkloadsPage, ServicesPage, AutomationPage, ConfigurationPage, HeroSide } from './Overview';
 import { ControlPage, ControlScopePage, AuditPage, SignalPage } from './Control';
 import { CudyCyclesPage } from './CudyCycles';
 import { WatchdogPage } from './Watchdog';
-import { StatusChip } from './Shared';
 
-const connectionState = signal<string>('Connecting');
+const connectionState = computed(() => {
+  if (overviewLoading.value && overview.value) return 'Syncing';
+  if (overview.value) return 'Connected';
+  return overviewError.value ? 'Unavailable' : 'Connecting';
+});
 
 const isReadOnly = computed(() => !!(catalog.value && catalog.value.readOnly));
 
@@ -135,7 +138,6 @@ function ScopeSubnav() {
 }
 
 function Sidebar() {
-  const r = route.value;
   return (
     <aside className="sidebar">
       <a className="brand" href={href('overview')} aria-label="LabOps home">
@@ -187,7 +189,7 @@ function PageHeader() {
     const def = catalog.value?.scopes.find(s => s.name === r.scope);
     if (r.scope === CUDY_CYCLES_SCOPE) {
       title = CUDY_CYCLES_TITLE;
-      caption = 'Manage Cudy allowances, renewals, and Night / Free Windows.';
+      caption = 'View Cudy allowances, renewals, and Night / Free Windows in this read-only ledger.';
     } else if (def) { title = def.title; caption = def.help; }
   }
   return (
@@ -226,16 +228,6 @@ export default function App() {
     const timer = window.setInterval(() => void refreshAlerts(), 15000);
     return () => window.clearInterval(timer);
   }, []);
-
-  useEffect(() => {
-    if (overviewLoading.value) {
-      connectionState.value = overview.value ? 'Syncing' : 'Connecting';
-    } else if (overview.value) {
-      connectionState.value = 'Connected';
-    } else {
-      connectionState.value = 'Unavailable';
-    }
-  }, [overview.value, overviewLoading.value]);
 
   return (
     <div className="app-shell">

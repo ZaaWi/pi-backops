@@ -1,30 +1,29 @@
-# Backops
+# pi-backops
 
-Backops owns the LabOps operations portal, Watchdog, Trello receiver and
-Signal integration. Argo CD runs LabOps in `labops` and the integrations in
-`integrations`. The operator Roles for `gateway` and `opencode` live with
-their workloads in `llm-router`.
+Backops runs four workloads in the Kubernetes namespace `backops`.
 
-## Development
+| Workload | Purpose |
+| --- | --- |
+| `labops` | Authenticated operations console, cluster inventory, and Watchdog alarms |
+| `signal-bot` | Signal commands, chat, and Watchdog notifications |
+| `signal-api` | Internal Signal REST API and persistent account state |
+| `integrations-receiver` | Trello webhook verification and Redis event ingestion |
 
-Build the web assets with `bun install --frozen-lockfile` and `bun run build`
-in `labops/ui`. Then run `go vet ./...` and `go test -count=1 ./...` in
-`labops`. Build the container from the repository root with
-`docker build -f labops/Dockerfile .`.
+[Deployment and secret contracts](k8s/README.md) · [LabOps](labops/README.md) ·
+[HTTPS access](docs/LABOPS-HTTPS.md) · [Signal and Trello operations](deploy/integrations/USAGE.md)
 
-## Runtime and GitOps
+## Local verification
 
-- Pi-mix owns Cudy cycles and usage. Backops reads the HTTP API at
-  `http://api-server.iot.svc.cluster.local:8080`, including
-  `/api/cudy/cycles`, `/api/cudy/usage`, `/api/cudy/events`, and
-  `/api/internal/rollup-health`. Manage billing cycles in the pi-mix dashboard.
-- The LabOps cache and Watchdog keys live under `backops:*`. Runtime config
-  and audits remain in `appdb`. The existing SQL contract is in
-  [labops/database/gateway-config-schema.yaml](labops/database/gateway-config-schema.yaml).
-- Argo CD generates the integrations code ConfigMaps from
-  `deploy/integrations/kustomization.yaml`. The Trello receiver and Signal bot
-  use the static integrations Redis ACL supplied by the private
-  `homelab-secrets` repository.
-- The workload manifests reference existing Secret names. The
-  `*.example.yaml` files document required keys and stay outside the rendered
-  manifests.
+With Node.js 22, Go 1.26 or later, Python, pytest, and kubectl installed, run
+these commands from the repository root.
+
+```sh
+(cd labops/ui && npm ci && npm run build)
+(cd labops && go vet ./... && go test -count=1 ./...)
+python3 -m pytest deploy/integrations/tests scripts
+kubectl kustomize k8s
+kubectl kustomize k8s/platform-rbac
+```
+
+The UI build includes TypeScript checking. Build the LabOps container with
+`docker build -f labops/Dockerfile -t labops:local .`.

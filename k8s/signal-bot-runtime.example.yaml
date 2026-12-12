@@ -1,0 +1,16 @@
+# Credential contract. Supply private values through the vault.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: signal-bot-runtime
+  namespace: backops
+type: Opaque
+stringData:
+  signal-account: "<Signal account in E.164 format>"
+  gateway-api-key: "<LiteLLM API key>"
+  # Authorized sender records managed through LabOps.
+  allowed-senders.json: "[]"
+  # Optional compatibility allowlist of comma-separated E.164 numbers.
+  allowed-numbers: ""
+  # Optional when the OpenCode endpoint does not require authentication.
+  opencode-password: ""

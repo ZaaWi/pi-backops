@@ -470,17 +470,3 @@ func (w *watchdog) evaluate(ctx context.Context, now int64, p WatchdogPolicy, in
 	w.mu.Unlock()
 	w.checkpoint(ctx, raw, version, transition)
 }
-
-// Sorting makes composite alarm identities and test snapshots reproducible.
-func activeConditionLabels(r WatchdogRule, ids []string) []string {
-	out := []string{}
-	for _, c := range r.Conditions {
-		for _, id := range ids {
-			if id == c.ID {
-				out = append(out, c.Label)
-			}
-		}
-	}
-	sort.Strings(out)
-	return out
-}

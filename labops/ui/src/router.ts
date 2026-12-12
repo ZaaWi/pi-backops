@@ -32,25 +32,11 @@ export function href(page: PageName, scope?: string): string {
   return scope ? `#/control/${encodeURIComponent(scope)}` : `#/${page}`;
 }
 
-export function hrefFor(page: PageName, scope?: string): string {
-  return href(page, scope);
-}
-
-export function navigate(page: PageName, scope?: string): void {
-  const target = href(page, scope);
-  if (window.location.hash === target) return;
-  window.location.hash = target;
-}
-
 export function isActive(page: PageName, scope?: string): boolean {
   const r = route.value;
   if (scope !== undefined) return r.page === 'control' && r.scope === scope;
   if (page === 'control') return r.page === 'control' && r.scope === undefined;
   return r.page === page;
-}
-
-export function hrefResolve(page: PageName, scope?: string): string {
-  return href(page, scope);
 }
 
 if (typeof window !== 'undefined') {

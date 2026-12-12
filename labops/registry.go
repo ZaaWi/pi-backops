@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -589,15 +588,6 @@ func (d scopeDefinition) normalizeAlias(a map[string]any) map[string]any {
 		a["fallback"] = map[string]any{"enabled": false}
 	}
 	return a
-}
-
-func sortedAliasNames(aliases map[string]any) []string {
-	names := make([]string, 0, len(aliases))
-	for name := range aliases {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 // flattenDoc turns a normalized doc into leaf paths (e.g.

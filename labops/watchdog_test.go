@@ -5,17 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/redis/go-redis/v9"
-	"gopkg.in/yaml.v3"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 func decodeWatchdogJSON(t *testing.T, raw string, out any) {
@@ -185,132 +184,106 @@ func TestWatchdogSeverityFeedMuteAndTestAlert(t *testing.T) {
 		t.Fatal("read-only test alert emitted")
 	}
 }
-func TestWatchdogRBACNewNamespacesAreReadOnly(t *testing.T) {
-	raw, err := os.ReadFile("rbac.yaml")
-	if err != nil {
-		t.Fatal(err)
+func TestWatchdogRBACIsReadOnly(t *testing.T) {
+	type resource struct {
+		Kind     string
+		Metadata struct{ Name, Namespace string }
+		Rules    []struct {
+			Resources, Verbs []string
+			ResourceNames    []string `yaml:"resourceNames"`
+		}
+		Subjects []struct{ Kind, Name, Namespace string }
+		RoleRef  struct{ Kind, Name string } `yaml:"roleRef"`
 	}
-	decoder := yaml.NewDecoder(strings.NewReader(string(raw)))
-	found := map[string]bool{}
-	for {
-		var doc struct {
-			Kind     string `yaml:"kind"`
-			Metadata struct {
-				Namespace string `yaml:"namespace"`
-			} `yaml:"metadata"`
-			Rules []struct {
-				Verbs []string `yaml:"verbs"`
-			} `yaml:"rules"`
-		}
-		if err := decoder.Decode(&doc); err == io.EOF {
-			break
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		if doc.Kind != "Role" || !csvSet("cudy,database,monitoring")[doc.Metadata.Namespace] {
-			continue
-		}
-		found[doc.Metadata.Namespace] = true
-		for _, rule := range doc.Rules {
-			if !reflect.DeepEqual(rule.Verbs, []string{"get", "list"}) {
-				t.Fatalf("monitoring role grants mutation: %+v", rule)
+	platform := readManifest[resource](t, "../k8s/platform-rbac/labops-observability.yaml")
+	workloads := readManifest[resource](t, "../k8s/labops.yaml")
+	found := make(map[string]bool)
+	for _, doc := range append(platform, workloads...) {
+		switch doc.Kind {
+		case "Role", "ClusterRole":
+			for _, rule := range doc.Rules {
+				for _, verb := range rule.Verbs {
+					if verb != "get" && verb != "list" {
+						t.Fatalf("%s grants unexpected verb %s", doc.Metadata.Name, verb)
+					}
+				}
+				if doc.Metadata.Name == "backops-labops-config-read" {
+					if doc.Metadata.Namespace != "llm-router" ||
+						!slices.Equal(rule.Resources, []string{"configmaps"}) ||
+						!slices.Equal(rule.ResourceNames, []string{"litellm-config"}) ||
+						!slices.Equal(rule.Verbs, []string{"get"}) {
+						t.Fatalf("unexpected LiteLLM config permissions: %+v", doc)
+					}
+					found["config-read-role"] = true
+				}
+			}
+		case "RoleBinding":
+			for _, subject := range doc.Subjects {
+				if subject.Kind != "ServiceAccount" || subject.Name != "labops" || subject.Namespace != "backops" {
+					continue
+				}
+				if doc.RoleRef.Kind == "ClusterRole" && doc.RoleRef.Name == "backops-labops-workload-read" {
+					found[doc.Metadata.Namespace] = true
+				}
+				if doc.RoleRef.Kind == "Role" && doc.RoleRef.Name == "backops-labops-config-read" && doc.Metadata.Namespace == "llm-router" {
+					found["config-read-binding"] = true
+				}
 			}
 		}
 	}
-	if len(found) != 3 {
-		t.Fatalf("missing monitoring roles: %v", found)
+	for _, name := range []string{"backops", "pi-mix", "database", "monitoring", "dimora", "llm-router", "config-read-role", "config-read-binding"} {
+		if !found[name] {
+			t.Errorf("missing read permission for %s", name)
+		}
 	}
 }
 
-func TestWatchdogNetworkPoliciesAndBotEnvironment(t *testing.T) {
-	type port struct {
-		Protocol string `yaml:"protocol"`
-		Port     int    `yaml:"port"`
-	}
-	type rule struct {
-		From  []networkPolicyPeer `yaml:"from"`
-		To    []networkPolicyPeer `yaml:"to"`
-		Ports []port              `yaml:"ports"`
-	}
-	type policy struct {
-		Kind string `yaml:"kind"`
-		Spec struct {
-			Ingress  []rule `yaml:"ingress"`
-			Egress   []rule `yaml:"egress"`
+func TestWatchdogDeploymentEnvironment(t *testing.T) {
+	type deployment struct {
+		Kind     string
+		Metadata struct{ Name, Namespace string }
+		Spec     struct {
 			Template struct {
 				Spec struct {
 					Containers []struct {
-						Env []struct {
-							Name  string `yaml:"name"`
-							Value string `yaml:"value"`
-						} `yaml:"env"`
-					} `yaml:"containers"`
-				} `yaml:"spec"`
-			} `yaml:"template"`
-		} `yaml:"spec"`
-	}
-	hasPeer := func(rules []rule, namespace, label, value string, ingress bool) bool {
-		for _, rule := range rules {
-			tcp8080 := false
-			for _, p := range rule.Ports {
-				if p.Port == 8080 && p.Protocol == "TCP" {
-					tcp8080 = true
-				}
-			}
-			if !tcp8080 {
-				continue
-			}
-			peers := rule.To
-			if ingress {
-				peers = rule.From
-			}
-			for _, peer := range peers {
-				if peer.NamespaceSelector != nil && peer.PodSelector != nil && peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == namespace && peer.PodSelector.MatchLabels[label] == value {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	raw, err := os.ReadFile("networkpolicy.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var labopsPolicy policy
-	if err := yaml.Unmarshal(raw, &labopsPolicy); err != nil {
-		t.Fatal(err)
-	}
-	if !hasPeer(labopsPolicy.Spec.Ingress, "integrations", "app.kubernetes.io/name", "signal-bot", true) || !hasPeer(labopsPolicy.Spec.Egress, "iot", "app", "api-server", false) {
-		t.Fatal("missing narrow Watchdog network paths")
-	}
-	raw, err = os.ReadFile("../deploy/integrations/signal-bot.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dec := yaml.NewDecoder(strings.NewReader(string(raw)))
-	egress, environment := false, false
-	for {
-		var doc policy
-		if err := dec.Decode(&doc); err == io.EOF {
-			break
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		if doc.Kind == "NetworkPolicy" {
-			egress = hasPeer(doc.Spec.Egress, "labops", "app.kubernetes.io/name", "labops", false)
-		}
-		if doc.Kind == "Deployment" {
-			for _, container := range doc.Spec.Template.Spec.Containers {
-				for _, env := range container.Env {
-					if env.Name == "LABOPS_URL" && env.Value == "http://labops.labops.svc.cluster.local:8080" {
-						environment = true
+						Name string
+						Env  []struct{ Name, Value string }
 					}
 				}
 			}
 		}
 	}
-	if !egress || !environment {
-		t.Fatal("Signal bot missing LabOps URL or narrow egress")
+	for name, expected := range map[string]map[string]string{
+		"labops": {
+			"LABOPS_MUTATIONS":       "0",
+			"INTEGRATIONS_NAMESPACE": "backops",
+			"GATEWAY_NAMESPACE":      "llm-router",
+		},
+		"signal-bot": {
+			"LABOPS_URL":    "http://labops.backops.svc.cluster.local:8080",
+			"LLM_NAMESPACE": "llm-router",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := make(map[string]string)
+			for _, doc := range readManifest[deployment](t, "../k8s/"+name+".yaml") {
+				if doc.Kind != "Deployment" || doc.Metadata.Name != name || doc.Metadata.Namespace != "backops" {
+					continue
+				}
+				for _, container := range doc.Spec.Template.Spec.Containers {
+					if container.Name == name {
+						for _, variable := range container.Env {
+							env[variable.Name] = variable.Value
+						}
+					}
+				}
+			}
+			for key, value := range expected {
+				if env[key] != value {
+					t.Errorf("%s = %q, want %q", key, env[key], value)
+				}
+			}
+		})
 	}
 }
 

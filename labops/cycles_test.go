@@ -38,7 +38,7 @@ func TestWatchdogQuotaUsesLedgerBoundary(t *testing.T) {
 	}))
 	defer api.Close()
 	w := newWatchdog(nil, nil, api.URL)
-	p := WatchdogPolicy{Enabled: true, Rules: map[string]WatchdogRuleConfig{"cudy_quota": {Enabled: true}}}
+	p := WatchdogPolicy{Enabled: true, Rules: map[string]WatchdogRule{"cudy_quota": {Enabled: true}}}
 	in := w.collect(context.Background(), p)
 	in.Plan = map[string]any{"reset_day": 1, "plan_cap_bytes": 50 * float64(bytesPerGiB)}
 	sample := w.quotaSample(now, in)

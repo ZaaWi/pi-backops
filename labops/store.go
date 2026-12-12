@@ -328,13 +328,3 @@ func (s *store) setSource(src string) {
 	s.lastSource = src
 	s.mu.Unlock()
 }
-
-// isUndefinedTable matches Postgres SQLSTATE 42P01, e.g. before the
-// gateway_config migration has been applied.
-func isUndefinedTable(err error) bool {
-	var pgErr interface{ Code() string }
-	if errors.As(err, &pgErr) {
-		return pgErr.Code() == "42P01"
-	}
-	return false
-}

@@ -113,7 +113,6 @@ type watchdogInput struct {
 	ActiveCycle  *CudyCycle
 	Events       []map[string]any
 	EventSummary map[string]any
-	Reboots      []map[string]any
 	Latest       map[string]int64
 	SensorValues map[string]float64
 	SensorErrors map[string]string
@@ -314,14 +313,6 @@ func number(v any) float64 {
 	case string:
 		f, _ := strconv.ParseFloat(n, 64)
 		return f
-	}
-	return 0
-}
-func firstNumber(m map[string]any, keys ...string) float64 {
-	for _, key := range keys {
-		if v, ok := m[key]; ok {
-			return number(v)
-		}
 	}
 	return 0
 }

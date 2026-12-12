@@ -4,7 +4,6 @@
 *.pem
 *.p12
 *.pfx
-users
 __pycache__/
 node_modules/
 dist/

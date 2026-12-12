@@ -1,8 +1,7 @@
 import { useState } from 'preact/hooks';
 import { api, auditReasonLength } from './api';
 import { href } from './router';
-import { computed } from '@preact/signals';
-import { alerts, alertsError, refreshAlerts, submitScope, lastRefreshedAt, overview, overviewError, searchTerm } from './store';
+import { watchdogState, alertsError, refreshAlerts, submitScope, lastRefreshedAt, overview, overviewError, searchTerm } from './store';
 import type {
   AutomationSummary,
   NodeSummary,
@@ -20,13 +19,6 @@ function workloadStatus(w: WorkloadSummary): StatusTone {
   }
   return { key: 'review', label: 'Needs review', tone: 'warn' };
 }
-
-export const heroCopy = computed(() => {
-  const o = overview.value;
-  return o && o.readOnly
-    ? 'A calm, read-only view of the services, workloads, and automations running in your lab.'
-    : 'A calm view of the services, workloads, and automations running in your lab, with audited runtime controls below.';
-});
 
 function matches(text: string): boolean {
   const term = searchTerm.value.trim().toLowerCase();
@@ -259,7 +251,7 @@ function InventoryPlaceholder() {
 }
 
 function WatchdogPanel() {
-  const data = alerts.value;
+  const data = watchdogState.value;
   const error = alertsError.value;
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { catalog, catalogError, mutationBusy, submitScope, scopeErrors, scopes, auditItems, auditError, overview } from '../src/store';
+import { catalog, catalogError, mutationBusy, submitScope, scopeErrors, scopes, auditItems, auditError, overview } from './store';
 import type { AliasDescriptor, ScopeState, ScopeView } from './types';
 import { Code, EmptyState, PaginationBar, StatusChip } from './Shared';
 import { api, auditReasonLength } from './api';
@@ -229,10 +229,10 @@ function DocumentEditor({ def, st }: DocumentEditorProps) {
         ))}
       </div>
       <div className="control-actions document-actions">
-        <span className="apply-mode"><StatusChip tone="ok">hot reload</StatusChip> {def.name === 'watchdog' ? 'Used on the next Watchdog check' : 'Observed by the bot in about 10 seconds'}</span>
+        {def.applyMode === 'hot-reload' && <span className="apply-mode"><StatusChip tone="ok">Hot reload</StatusChip></span>}
         <div className="actions-right">
           <textarea className="kd-reason" placeholder="Change reason (required and audited)" value={reason} disabled={readOnly} onInput={e => setReason((e.target as HTMLTextAreaElement).value)} />
-          <button className="btn primary" type="button" disabled={readOnly || mutationBusy.value || !dirty || auditReasonLength(reason) < 4} onClick={() => void submit()}>Apply {def.name === 'watchdog' ? 'Watchdog' : 'Signal'} settings</button>
+          <button className="btn primary" type="button" disabled={readOnly || mutationBusy.value || !dirty || auditReasonLength(reason) < 4} onClick={() => void submit()}>Apply settings</button>
         </div>
       </div>
       {result && <p className={result.ok ? 'control-ok' : 'control-error'}>{result.msg}</p>}
@@ -245,7 +245,6 @@ function KeyEditor({ def, st }: KeyEditorProps) {
   const [reason, setReason] = useState('');
   const [result, setResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const readOnly = !!(catalog.value && catalog.value.readOnly);
-  const isAllowlist = def.name === 'signal.allowed-numbers';
   const isOpenRouter = def.name === 'keys.openrouter';
   const [providerStatus, setProviderStatus] = useState<import('./types').ProviderStatus | null>(null);
 
@@ -278,7 +277,7 @@ function KeyEditor({ def, st }: KeyEditorProps) {
         {st.set && (
           <>
             <span className="lock-chip">sha256 {st.checksum}</span>
-            {!isAllowlist && <span className="masked-value">{st.last4}</span>}
+            <span className="masked-value">{st.last4}</span>
           </>
         )}
       </div>
@@ -302,7 +301,7 @@ function KeyEditor({ def, st }: KeyEditorProps) {
         id={`keyValue_${def.name}`}
         className="kd-field"
         type="password"
-        placeholder={isAllowlist ? 'Phone numbers, separated by commas or new lines (write-only)' : 'New key value (write-only — never shown again)'}
+        placeholder="New key value (write-only)"
         value={value}
         disabled={readOnly}
         onInput={e => { setValue((e.target as HTMLInputElement).value); setResult(null); }}
@@ -322,7 +321,7 @@ function KeyEditor({ def, st }: KeyEditorProps) {
         disabled={readOnly || mutationBusy.value || value.trim().length < 4 || auditReasonLength(reason) < 4}
         onClick={() => void submit()}
       >
-        {isAllowlist ? 'Replace allowed numbers' : isOpenRouter ? 'Validate & activate' : 'Rotate key'}
+        {isOpenRouter ? 'Validate & activate' : 'Rotate key'}
       </button>
       {result && <p className={result.ok ? 'control-ok' : 'control-error'}>{result.msg}</p>}
     </div>
@@ -583,7 +582,7 @@ function SignalSenderManager() {
         )}
         <div className="sender-form">
           <label><span className="setting-label">Label</span><input className="kd-field" value={label} disabled={readOnly} placeholder="Personal phone" onInput={e => setLabel((e.target as HTMLInputElement).value)} /></label>
-          <label><span className="setting-label">Phone number</span><input className="kd-field" type="tel" value={number} disabled={readOnly} placeholder="+218…" onInput={e => setNumber((e.target as HTMLInputElement).value)} /></label>
+          <label><span className="setting-label">Phone number</span><input className="kd-field" type="tel" value={number} disabled={readOnly} placeholder="+15550100" onInput={e => setNumber((e.target as HTMLInputElement).value)} /></label>
           <label className="sender-reason"><span className="setting-label">Change reason</span><input className="kd-field" value={reason} disabled={readOnly} placeholder="Required for add, pause, or removal" onInput={e => setReason((e.target as HTMLInputElement).value)} /></label>
           <button className="btn primary" disabled={readOnly || !label.trim() || !number.trim() || auditReasonLength(reason) < 4} onClick={() => void add()}>Authorize sender</button>
         </div>
@@ -595,12 +594,12 @@ function SignalSenderManager() {
 
 export function SignalPage() {
   const defs = (catalog.value?.scopes ?? []).filter(def => def.section === 'signal');
-  const workload = overview.value?.workloads.find(item => item.namespace === 'integrations' && item.name === 'signal-bot');
+  const workload = overview.value?.workloads.find(item => item.namespace === 'backops' && item.name === 'signal-bot');
   const state = scopes.value['signal-bot'];
   return (
     <>
       <section className="signal-status-grid" aria-label="Signal Bot status">
-        <div className="stat-card"><div className="stat-label">Workload</div><div className="signal-stat-value">{workload ? `${workload.ready}/${workload.desired} ready` : 'Unavailable'}</div><div className="stat-note">integrations/signal-bot</div></div>
+        <div className="stat-card"><div className="stat-label">Workload</div><div className="signal-stat-value">{workload ? `${workload.ready}/${workload.desired} ready` : 'Unavailable'}</div><div className="stat-note">backops/signal-bot</div></div>
         <div className="stat-card"><div className="stat-label">Settings activation</div><div className="signal-stat-value">Hot reload</div><div className="stat-note">No deployment restart</div></div>
         <div className="stat-card"><div className="stat-label">Live source</div><div className="signal-stat-value">{state?.source ? 'Connected' : 'Loading'}</div><div className="stat-note truncate">{state?.source ?? 'Waiting for ConfigMap'}</div></div>
       </section>
