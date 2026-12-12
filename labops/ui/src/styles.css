@@ -357,3 +357,23 @@ code { padding: 3px 6px; border-radius: 5px; background: #f2f4f7; color: #475467
 @media (max-width: 540px) {
   .cycle-page .panel-header { align-items: start; flex-wrap: wrap; }
 }
+
+.backups .stats { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 16px; }
+.backups .stat-value { font-size: 19px; line-height: 1.25; }
+.backups .panel-body { overflow: auto; max-height: 30rem; }
+.backups th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.backup-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.backup-tabs { padding: 4px; margin-bottom: 16px; width: fit-content; border-radius: 10px; background: #e8ecf4; gap: 3px; }
+.backup-tabs .btn { background: transparent; border: 0; color: var(--muted); }
+.backup-tabs .btn[aria-pressed=true] { background: var(--surface); color: var(--accent); box-shadow: var(--shadow); }
+.backup-fields { padding: 16px 18px; display: grid; gap: 14px; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); align-items: end; }
+.backup-fields label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); font-weight: 650; }
+.backups :is(input:not([type=checkbox]),select) { width: 100%; min-width: 126px; border: 1px solid var(--line-strong); border-radius: 7px; padding: 8px; color: var(--ink); background: var(--surface); font-size: 13px; }
+.backups input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
+.backups .backup-fields .toggle-row { display: flex; align-items: center; min-height: 34px; }
+.backups .panel-header { flex-wrap: wrap; }
+.backups .panel-header select { width: auto; }
+.backups .backup-notice { margin: 12px 0; font-size: 13px; color: var(--accent); }
+.backups .backup-error { color: var(--bad); }
+.backups .backup-detail { padding: 0 18px 16px; }
+.backups .backup-detail summary { cursor: pointer; padding-top: 14px; font-weight: 650; }

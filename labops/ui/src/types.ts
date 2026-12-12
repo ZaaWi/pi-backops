@@ -284,3 +284,43 @@ export interface CudyCycleLedger {
   active_cycle: CudyCycle | null;
   cycles: CudyCycle[];
 }
+
+export type BackupPolicy = {
+  enabled: boolean; schedule_cron: string; timezone: string; active_remote: string;
+  window_enabled: boolean; window_start: string; window_end: string; bwlimit_kbps: number;
+  keep_daily: number; keep_weekly: number; keep_monthly: number;
+  verify_every_n_runs: number; verify_subset_percent: number; max_delta_ratio: number;
+  min_free_disk_mb: number; delta_lookback: number; freshness_hours: number;
+  job_timeout_seconds: number; job_ttl_seconds: number;
+};
+
+export type BackupSource = {
+  collector_type: string;
+  config_json: { claim?: string; paths?: string[] };
+};
+
+export type BackupTarget = BackupSource & {
+  id: string; name: string; tier: string; schedule_mode: string; enabled: boolean;
+  node_pin: string | null; last_raw_bytes: number | null; last_added_bytes: number | null;
+  last_status: string | null; last_run_at: string | null;
+};
+
+export type BackupRemote = {
+  name: string; label: string; rclone_remote: string; enabled: boolean;
+  last_tested_at?: string; last_test_status?: string;
+};
+
+export type BackupOverview = {
+  settings: BackupPolicy & { id: number; updated_at: string };
+  read_only: boolean; next_scheduled_run: string | null; last_deep_verification: string | null;
+  footprint_bytes: number | null; targets: BackupTarget[]; remotes: BackupRemote[]; sources: BackupSource[];
+  runs: {
+    run_id: string; mode: string; trigger: string; status: string; remote_name: string;
+    started_at: string; finished_at: string | null; raw_bytes: number; added_bytes: number;
+    verify_level: string; verified: boolean; error_message: string | null;
+  }[];
+  snapshots: {
+    snapshot_id: string; target_name: string; target_id: string; created_at: string;
+    raw_bytes: number; added_bytes: number; verified: boolean;
+  }[];
+};

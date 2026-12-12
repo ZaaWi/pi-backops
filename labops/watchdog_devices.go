@@ -348,13 +348,17 @@ func (s *server) prepareWatchdogPolicy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	p, seed, err := migrateWatchdogPolicy(raw)
+	p, migrated, err := migrateWatchdogPolicy(raw)
 	if err != nil {
 		return err
 	}
-	reason := "Apply Watchdog v3 alarm defaults"
-	if seed {
-		reason = "Migrate Watchdog v3 and seed connected trusted devices"
+	reason := "Migrate Watchdog v4 backup rules and alarm defaults"
+	var previous struct {
+		Version int `json:"schema_version"`
+	}
+	_ = json.Unmarshal(raw, &previous)
+	if migrated && previous.Version < 3 {
+		reason = "Migrate Watchdog v4 and seed connected trusted devices"
 		var state map[string]any
 		if err = s.watchdog.getJSON(ctx, "/api/state", &state); err != nil {
 			return fmt.Errorf("migration needs client snapshot: %w", err)
@@ -370,7 +374,7 @@ func (s *server) prepareWatchdogPolicy(ctx context.Context) error {
 	if updateDefaults {
 		applyWatchdogAlarmDefaults(&p)
 	}
-	if seed || updateDefaults {
+	if migrated || updateDefaults {
 		if err := validateWatchdogPolicy(p); err != nil {
 			return err
 		}

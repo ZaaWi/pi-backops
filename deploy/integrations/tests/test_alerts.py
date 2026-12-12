@@ -189,6 +189,22 @@ class RecipientAndCommandTests(unittest.TestCase):
         raw = json.dumps({"version": 1, "senders": [{"uuid": other, "enabled": True}, {"number": account, "enabled": False}]})
         self.assertEqual(bot.parse_allowed_senders_document(raw), [other])
 
+    def test_backups_command_is_read_only(self):
+        client = configured_bot()
+        data = {"runs": [{"status": "paused_delta", "error_message": "private"}],
+                "next_scheduled_run": "tomorrow", "last_deep_verification": "yesterday"}
+        with mock.patch.object(bot, "labops_request", return_value=data) as request:
+            command, reply = client._command_reply("source", "/backups", client.runtime.config)
+            request.assert_called_once_with(client.settings, "/api/backups/overview")
+            self.assertEqual(command, "/backups")
+            self.assertIn("paused_delta", reply)
+            self.assertIn("tomorrow", reply)
+            self.assertNotIn("private", reply)
+            request.return_value = {"runs": []}
+            self.assertIn("no runs", client._command_reply("source", command, client.runtime.config)[1])
+            request.side_effect = OSError("private")
+            self.assertIn("unavailable", client._command_reply("source", command, client.runtime.config)[1])
+
     def test_alerts_and_mute_commands_are_deterministic(self):
         configured = configured_bot()
         config = configured.runtime.config

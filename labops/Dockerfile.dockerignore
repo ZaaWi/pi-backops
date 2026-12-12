@@ -3,6 +3,8 @@
 !labops/Dockerfile
 !labops/Dockerfile.dockerignore
 !labops/*.go
+!labops/database/
+!labops/database/backup-schema.yaml
 !labops/go.mod
 !labops/go.sum
 !labops/bootstrapconfig.yaml

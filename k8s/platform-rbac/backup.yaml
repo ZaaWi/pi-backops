@@ -1,0 +1,35 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: backops-sealing-keys, namespace: kube-system}
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles]
+    resourceNames: [backops-sealing-keys]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [secrets]
+    # Replace with the exact active Secret names before deployment and on rotation.
+    resourceNames: [sealed-secrets-key-unconfigured]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: backops-sealing-keys, namespace: kube-system}
+subjects:
+  - {kind: ServiceAccount, name: backup-key-reader, namespace: backops}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: backops-sealing-keys}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: labops-backup-review}
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: labops-backup-review}
+subjects:
+  - {kind: ServiceAccount, name: labops, namespace: backops}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: labops-backup-review}

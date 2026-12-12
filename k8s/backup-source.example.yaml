@@ -1,0 +1,31 @@
+# Platform-managed static alias for an existing directory. Render with envsubst.
+# Keep outside the application Kustomization. The source must already exist.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: backops-${CLAIM}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: backops, name: "${CLAIM}"}
+  local:
+    path: "${SOURCE_PATH}"
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: ["${NODE_PIN}"]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: "${CLAIM}", namespace: backops}
+spec:
+  storageClassName: ""
+  volumeName: backops-${CLAIM}
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 1Gi}

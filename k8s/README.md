@@ -6,11 +6,12 @@ network policy. A platform administrator manages the cluster-wide and
 cross-namespace read permissions from `platform-rbac/` as a separate
 Kustomization. LabOps runs with mutations disabled in the application profile.
 
-Provision these six Secrets through the vault in namespace `backops`. The
+Provision these seven Secrets through the vault in namespace `backops`. The
 linked files document the key contracts and are outside both Kustomizations.
 
 | Secret | Consumer |
 | --- | --- |
+| [`backup-credentials`](backup-credentials.example.yaml) | [Backup workers](../docs/BACKUP.md) |
 | [`labops-auth-secret`](labops-auth-secret.example.yaml) | Traefik BasicAuth |
 | [`labops-tls`](labops-tls.example.yaml) | LabOps HTTPS Ingress |
 | [`labops-db-credentials`](labops-db-credentials.example.yaml) | LabOps PostgreSQL and Redis client |

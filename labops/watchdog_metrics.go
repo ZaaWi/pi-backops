@@ -471,6 +471,23 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 			cause = "Unavailable workloads: " + strings.Join(names, ", ")
 		}
 		return []metricSample{metricValue(entity, float64(count), display, cause, "Kubernetes API")}
+	case "cloud_backup_health", "cloud_backup_freshness":
+		display := in.BackupStatus
+		fault := display == "failed" || display == "paused_delta"
+		if r.ID == "cloud_backup_freshness" {
+			fault = in.BackupStale
+			display = "Within policy"
+			if fault {
+				display = "No successful backup within policy"
+			}
+		}
+		value := 0.0
+		if fault {
+			value = 1
+		}
+		sample := metricValue(entity, value, display, display, "Backup history")
+		sample.Fault = fault
+		return []metricSample{sample}
 	case "postgres_backup_health":
 		if csvSet(p.IgnoredNamespaces)[databaseNamespace()] {
 			return []metricSample{unavailable(entity, "Database excluded by policy")}

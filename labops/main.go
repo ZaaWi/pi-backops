@@ -30,7 +30,7 @@ const (
 	cacheTTL            = 5 * time.Second
 	// uiVersion is reported as X-LabOps-Build on every response so a browser
 	// can never silently pin an old UI shell (no-cache forces revalidation).
-	uiVersion = "2026-11-15-watchdog5"
+	uiVersion = "2026-12-backups"
 )
 
 //go:embed ui/dist/index.html ui/dist/assets/*
@@ -264,6 +264,7 @@ type overview struct {
 }
 
 type server struct {
+	backups           *store
 	api               kubeReader
 	writer            kubeWriter
 	st                runtimeStore
@@ -287,7 +288,7 @@ func initControl(api kubeReader) (*server, error) {
 	kube, ok := api.(*kubeClient)
 	runtime := newStore()
 	server := &server{
-		api: api, st: runtime, reg: newRegistry(),
+		api: api, backups: runtime, st: runtime, reg: newRegistry(),
 		http:       &http.Client{Timeout: 20 * time.Second},
 		signalURL:  strings.TrimRight(env("SIGNAL_API_URL", "http://signal-api:8080"), "/"),
 		liteLLMURL: strings.TrimRight(env("LITELLM_URL", defaultLiteLLMURL), "/"),
@@ -299,6 +300,7 @@ func initControl(api kubeReader) (*server, error) {
 		server.mutations = envBool("LABOPS_MUTATIONS")
 	}
 	server.watchdog = newWatchdog(api, runtime.rdb, env("IOT_API_URL", "http://api-server:8080"))
+	server.watchdog.backups = runtime
 	server.watchdog.initializing = true
 	return server, nil
 }
@@ -446,6 +448,7 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
+	backupRoutes(mux, s)
 	mux.HandleFunc("/healthz", s.healthz)
 	mux.HandleFunc("/readyz", s.healthz)
 	mux.HandleFunc("/api/overview", s.overview)
@@ -515,6 +518,15 @@ func writeJSONError(w http.ResponseWriter, status int, message string) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "backup-worker" {
+		syscall.Umask(0077)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if backupWorker(ctx, os.Args[2:]) != nil {
+			log.Fatal("backup worker failed")
+		}
+		return
+	}
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
@@ -531,9 +543,15 @@ func main() {
 	if s.mutations {
 		mode = "operator (mutations enabled)"
 	}
+	handler := s.handler()
+	// Internal clients cannot present the identity asserted by Traefik.
+	internal := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del("X-LabOps-User")
+		handler.ServeHTTP(w, r)
+	})
 	httpServer := &http.Server{
 		Addr:              ":" + port,
-		Handler:           s.handler(),
+		Handler:           internal,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		// A governed credential rotation can include a Kubernetes rollout and
@@ -545,12 +563,28 @@ func main() {
 	log.Printf("LabOps control plane listening on :%s (%s)", port, mode)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	c, err := s.backups.connect(ctx)
+	if err != nil {
+		log.Fatal("backup database unavailable")
+	}
+	if migrateBackups(ctx, c) != nil {
+		log.Fatal("backup schema initialization failed")
+	}
+	c.Close(ctx)
+	go s.runBackups(ctx)
+	ingress := &http.Server{Addr: ":8081", Handler: handler, ReadHeaderTimeout: httpServer.ReadHeaderTimeout, ReadTimeout: httpServer.ReadTimeout, WriteTimeout: httpServer.WriteTimeout, IdleTimeout: httpServer.IdleTimeout}
+	go func() {
+		if err := ingress.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
 	watchdogDone := make(chan struct{})
 	go func() { defer close(watchdogDone); s.runWatchdog(ctx) }()
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
+		_ = ingress.Shutdown(shutdownCtx)
 		_ = httpServer.Shutdown(shutdownCtx)
 	}()
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

@@ -47,6 +47,8 @@ func v2PolicyFixture(t *testing.T) []byte {
 	d["schema_version"] = 2
 	delete(d, "known_devices")
 	rules := d["rules"].(map[string]any)
+	delete(rules, "cloud_backup_health")
+	delete(rules, "cloud_backup_freshness")
 	delete(rules, "unknown_device_joined")
 	delete(rules, "known_device_presence")
 	raw, _ := json.Marshal(d)
@@ -57,7 +59,7 @@ func TestWatchdogV3MigrationPreservesV2AndSeedsOnce(t *testing.T) {
 	var before WatchdogPolicy
 	_ = json.Unmarshal(raw, &before)
 	p, changed, err := migrateWatchdogPolicy(raw)
-	if err != nil || !changed || p.SchemaVersion != 3 || len(p.Rules) != 19 || p.Recipients != before.Recipients || p.MutedUntil != before.MutedUntil || p.IgnoredNamespaces != before.IgnoredNamespaces || !reflect.DeepEqual(p.NotifySeverities, before.NotifySeverities) {
+	if err != nil || !changed || p.SchemaVersion != watchdogPolicySchema || len(p.Rules) != 21 || p.Recipients != before.Recipients || p.MutedUntil != before.MutedUntil || p.IgnoredNamespaces != before.IgnoredNamespaces || !reflect.DeepEqual(p.NotifySeverities, before.NotifySeverities) {
 		t.Fatalf("migration lost settings: %v %+v", err, p)
 	}
 	for id, r := range before.Rules {
@@ -347,7 +349,7 @@ func TestWatchdogV3AlarmDefaultsMigration(t *testing.T) {
 	}
 	got := s.watchdog.policySnapshot()
 	rule = got.Rules["cudy_quota"]
-	if got.Rules[custom.ID].DurationSec != 0 || store.version != 13 || got.SchemaVersion != 3 || got.NotifySeverities["minor"] || got.NotifySeverities["info"] || !got.NotifySeverities["cleared"] || got.KnownDevices[bearMAC].AddedAt != 123 || len(got.KnownDevices) != 1 || rule.DurationSec != 120 || rule.RecoverySec != 60 || rule.Conditions[4].Enabled || rule.Conditions[4].Severity != "info" {
+	if got.Rules[custom.ID].DurationSec != 0 || store.version != 13 || got.SchemaVersion != watchdogPolicySchema || got.NotifySeverities["minor"] || got.NotifySeverities["info"] || !got.NotifySeverities["cleared"] || got.KnownDevices[bearMAC].AddedAt != 123 || len(got.KnownDevices) != 1 || rule.DurationSec != 120 || rule.RecoverySec != 60 || rule.Conditions[4].Enabled || rule.Conditions[4].Severity != "info" {
 		t.Fatalf("unexpected migrated policy: version=%d devices=%+v quota=%+v", store.version, got.KnownDevices, rule)
 	}
 }

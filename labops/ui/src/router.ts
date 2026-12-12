@@ -3,14 +3,14 @@ import { signal } from '@preact/signals';
 export const CUDY_CYCLES_SCOPE = 'cudy-cycles';
 export const CUDY_CYCLES_TITLE = 'Plan & Billing Cycles';
 
-export type PageName = 'overview' | 'workloads' | 'services' | 'automation' | 'configuration' | 'signal' | 'control' | 'audit' | 'watchdog';
+export type PageName = 'overview' | 'workloads' | 'services' | 'automation' | 'configuration' | 'signal' | 'control' | 'audit' | 'watchdog' | 'backups';
 
 export interface RouteState {
   page: PageName;
   scope?: string;
 }
 
-const PAGES: PageName[] = ['overview', 'workloads', 'services', 'automation', 'configuration', 'signal', 'control', 'audit', 'watchdog'];
+const PAGES: PageName[] = ['overview', 'workloads', 'services', 'automation', 'configuration', 'signal', 'control', 'audit', 'watchdog', 'backups'];
 
 function splitHash(hash: string): string[] {
   return hash.replace(/^#\/?/, '').split('/').filter(Boolean);

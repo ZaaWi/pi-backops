@@ -318,7 +318,7 @@ func TestWatchdogCatalogAndRealShapes(t *testing.T) {
 	w := newWatchdog(nil, nil, "")
 	now := int64(1800000000)
 	evalWatchdog(w, now, watchdogFixture(now))
-	if len(w.checks) != 19 {
+	if len(w.checks) != 21 {
 		t.Fatal(len(w.checks))
 	}
 	for id, c := range w.checks {

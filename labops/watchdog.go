@@ -78,6 +78,7 @@ type watchdogRedis interface {
 	SetNX(context.Context, string, interface{}, time.Duration) *redis.BoolCmd
 }
 type watchdog struct {
+	backups         *store
 	initializing    bool
 	mu              sync.Mutex
 	policy          WatchdogPolicy
@@ -107,6 +108,8 @@ type watchdog struct {
 }
 type reconnectDelta struct{ ts, count int64 }
 type watchdogInput struct {
+	BackupStatus string
+	BackupStale  bool
 	State        map[string]any
 	Usage        map[string]any
 	Plan         map[string]any
@@ -221,7 +224,7 @@ func (w *watchdog) setPolicy(p WatchdogPolicy, version int64, source string) {
 	}
 }
 
-// Load/migrate configuration once. Telemetry ticks never read PostgreSQL.
+// Load/migrate configuration once. Backup checks read the current run state independently.
 func (s *server) runWatchdog(ctx context.Context) {
 	s.watchdog.mu.Lock()
 	s.watchdog.initializing = true
@@ -413,6 +416,20 @@ func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput 
 						in.Workloads[ns+"/"+kind] = rows
 					}
 				}
+			}
+		}
+	}
+	if w.backups != nil && (enabled("cloud_backup_health") || enabled("cloud_backup_freshness")) {
+		c, err := w.backups.connect(ctx)
+		if err == nil {
+			err = c.QueryRow(ctx, `SELECT coalesce((SELECT status FROM backup_runs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1),'no completed runs'),
+ s.enabled AND NOT EXISTS(SELECT FROM backup_runs WHERE status='succeeded' AND mode<>'verify_only' AND remote_name=s.active_remote AND finished_at>=now()-make_interval(hours=>s.freshness_hours))
+ FROM backup_settings s`).Scan(&in.BackupStatus, &in.BackupStale)
+			c.Close(ctx)
+		}
+		if err != nil {
+			for _, id := range []string{"cloud_backup_health", "cloud_backup_freshness"} {
+				in.Errors[id] = "Backup state unavailable"
 			}
 		}
 	}

@@ -263,12 +263,21 @@ spec:
                 - ALL
             readOnlyRootFilesystem: true
           volumeMounts:
+            - name: backup-auth
+              mountPath: /var/run/labops
+              readOnly: true
             - name: code
               mountPath: /app
               readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
+        - name: backup-auth
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: labops-backups
+                  path: token
         - name: code
           configMap:
             name: signal-bot-code

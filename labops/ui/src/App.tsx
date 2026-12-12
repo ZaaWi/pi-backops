@@ -1,3 +1,5 @@
+import { Backups } from './Backups';
+import { refreshBackups } from './store';
 import { Fragment } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { computed } from '@preact/signals';
@@ -52,6 +54,7 @@ function RefreshButton() {
       aria-busy={overviewLoading.value || cudyCyclesLoading.value}
       onClick={() => {
         refreshAll();
+        if (isActive('backups')) void refreshBackups();
         if (isActive('control', CUDY_CYCLES_SCOPE)) void refreshCudyCycles();
       }}
     >
@@ -67,6 +70,7 @@ const PAGE_META: Record<PageName, { label: string; breadcrumb: string; caption: 
   automation: { label: 'Automation', breadcrumb: 'Automation', caption: 'Scheduled jobs and suspension state.' },
   configuration: { label: 'Configuration', breadcrumb: 'Configuration', caption: 'Approved runtime configuration metadata — values stay private.' },
   signal: { label: 'Signal Bot', breadcrumb: 'Signal Bot', caption: 'Live assistant behavior, routing, privacy, and access settings — no YAML edits or bot restart.' },
+  backups: { label: 'Backups', breadcrumb: 'Backups', caption: 'Run and verify backups, browse recovery points and manage upload policy.' },
   watchdog: { label: 'Watchdog', breadcrumb: 'Watchdog', caption: 'Live checks and audited alarm policies for the router, sensors, and cluster.' },
   control: { label: 'Control', breadcrumb: 'Control', caption: 'Watchdog settings and governed gateway changes, with a reason recorded for each change.' },
   audit: { label: 'Audit', breadcrumb: 'Audit', caption: 'Append-only change history.' },
@@ -112,6 +116,7 @@ const NAV_SECTIONS: { label: string; items: { page: PageName; icon: string; labe
     { page: 'configuration', icon: '⚙', label: 'Configuration' },
   ] },
   { label: 'Operations', items: [
+    { page: 'backups', icon: '↥', label: 'Backups' },
     { page: 'watchdog', icon: '◈', label: 'Watchdog' },
     { page: 'signal', icon: '◉', label: 'Signal Bot' },
     { page: 'control', icon: '✎', label: 'Runtime controls' },
@@ -211,6 +216,7 @@ function Page() {
     case 'services': return <ServicesPage />;
     case 'automation': return <AutomationPage />;
     case 'configuration': return <ConfigurationPage />;
+    case 'backups': return <Backups />;
     case 'watchdog': return <WatchdogPage />;
     case 'signal': return <SignalPage />;
     case 'control':

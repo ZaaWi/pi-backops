@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"sync"
 	"time"
 
@@ -103,7 +104,7 @@ func pgDSN() string {
 	user := env("PG_USER", "gateway")
 	pass := env("PG_PASSWORD", "")
 	db := env("PG_DB", "appdb")
-	return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=disable", user, pass, host, port, db)
+	return fmt.Sprintf("postgres://%s@%s:%s/%s?sslmode=disable", url.UserPassword(user, pass), host, port, url.PathEscape(db))
 }
 
 func (s *store) redisKey(scope string) string {

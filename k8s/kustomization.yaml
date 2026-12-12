@@ -4,6 +4,8 @@ namespace: backops
 resources:
   - ../deploy/integrations/code
   - labops.yaml
+  - backup-rbac.yaml
+  - backup-networkpolicy.yaml
   - labops-ingress.yaml
   - integrations-receiver.yaml
   - signal-api.yaml

@@ -2306,6 +2306,9 @@ def labops_request(settings: Settings, path: str, payload: dict | None = None) -
         headers={"Accept": "application/json", "Content-Type": "application/json"},
         method="POST" if payload is not None else "GET",
     )
+    if path == "/api/backups/overview":
+        with open("/var/run/labops/token", encoding="ascii") as token:
+            request.add_header("Authorization", "Bearer " + token.read().strip())
     with urllib.request.urlopen(request, timeout=min(settings.http_timeout, 15)) as response:
         decoded = json.loads(response.read(2 << 20))
     if not isinstance(decoded, dict):
@@ -2710,6 +2713,7 @@ class Bot:
                 "/devices (/clients) — connected trusted/unknown devices\n"
                 "/reset — forget your saved conversation and agent session\n"
                 "/cudy — live LTE, WAN, clients and quota\n"
+                "/backups — latest backup and verification status\n"
                 "/alerts — Watchdog health and mute status\n"
                 "/mute [minutes|off] — mute alerts (default 60 minutes)\n"
                 "/help — show this message"
@@ -2729,6 +2733,20 @@ class Bot:
             return (command, reply)
         if command == "/cudy":
             return (command, self.knowledge.cudy_summary())
+        if command == "/backups":
+            try:
+                state = labops_request(self.settings, "/api/backups/overview")
+                runs = state["runs"]
+                last = runs[0] if runs else {}
+                status = last.get("status", "no runs")
+                stamp = last.get("finished_at") or last.get("started_at") or "—"
+                return (command, (
+                    f"Backups · {status} · {stamp}\n"
+                    f"Next run · {state.get('next_scheduled_run') or 'disabled'}\n"
+                    f"Last deep check · {state.get('last_deep_verification') or 'none'}"
+                ))
+            except (OSError, ValueError, KeyError, AttributeError, TypeError, IndexError):
+                return (command, "Backup status is currently unavailable.")
         if command == "/alerts":
             try:
                 return (command, format_watchdog_status(labops_request(self.settings, "/api/alerts")))

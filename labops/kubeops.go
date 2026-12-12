@@ -1,10 +1,8 @@
 // kubeops.go — the mutating surface of the LabOps Kubernetes client.
 //
-// Every write target is pinned by the gateway namespace Role in rbac.yaml
-// under the reviewed resourceNames (litellm-config ConfigMap, litellm-keys
-// Secret, the litellm Deployment). The HTTP layer here stays a thin typed
-// transport; policy gating (feature flag, catalog validation, audit) lives in
-// control.go and registry.go.
+// The control panel uses resource-scoped RBAC. The backup reconciler also
+// creates batch Jobs under a separate namespaced Role. Its queue and policy
+// checks live in backup_jobs.go.
 package main
 
 import (
@@ -35,6 +33,13 @@ func secretDataIsSet(data map[string][]byte, key string) bool {
 	return ok && len(v) > 0 && string(v) != "" && string(v) != "unused"
 }
 
+type kubeStatusError struct {
+	code    int
+	message string
+}
+
+func (e *kubeStatusError) Error() string { return e.message }
+
 func (k *kubeClient) do(ctx context.Context, method, path, contentType string, body io.Reader, out any) error {
 	req, err := http.NewRequestWithContext(ctx, method, k.baseURL+path, body)
 	if err != nil {
@@ -51,7 +56,7 @@ func (k *kubeClient) do(ctx context.Context, method, path, contentType string, b
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("kubernetes %s %s: status=%d: %s", method, path, resp.StatusCode, string(respBody))
+		return &kubeStatusError{resp.StatusCode, fmt.Sprintf("kubernetes %s %s: status=%d: %s", method, path, resp.StatusCode, string(respBody))}
 	}
 	if out == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))

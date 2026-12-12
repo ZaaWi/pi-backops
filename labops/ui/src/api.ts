@@ -1,5 +1,6 @@
 import type {
   AuditResponse,
+  BackupOverview,
   ControlCatalog,
   ControlResult,
   CudyCycleLedger,
@@ -46,6 +47,9 @@ async function mutateJSON<T>(method: 'POST' | 'PUT' | 'DELETE', url: string, bod
 }
 
 export const api = {
+  backups: () => getJSON<BackupOverview>('/api/backups/overview'),
+  changeBackup: (path: string, body: Record<string, unknown>, method: 'PUT' | 'POST') =>
+    mutateJSON<{ result: string }>(method, '/api/backups/' + path, body),
   cudyCycles: () => getJSON<CudyCycleLedger>('/api/control/cudy-cycles'),
   watchdog: () => getJSON<WatchdogState>('/api/watchdog'),
   saveWatchdog: (policy: WatchdogPolicy, reason: string, version: number) => mutateJSON<ControlResult>('PUT', '/api/watchdog', { policy, reason, version }),

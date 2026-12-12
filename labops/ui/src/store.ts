@@ -114,3 +114,19 @@ export function refreshAll(): void {
   void refreshOverview();
   void refreshControl();
 }
+
+export const backups = signal<import('./types').BackupOverview | null>(null);
+export const backupError = signal('');
+let backupRequest = 0;
+export async function refreshBackups() {
+  const request = ++backupRequest;
+  try {
+    const data = await api.backups();
+    if (request === backupRequest) {
+      backups.value = data;
+      backupError.value = '';
+    }
+  } catch (error) {
+    if (request === backupRequest) backupError.value = String(error);
+  }
+}
