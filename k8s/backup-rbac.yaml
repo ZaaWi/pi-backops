@@ -12,6 +12,10 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: labops-backup-jobs, namespace: backops}
 rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: ["backup-credentials"]
+    verbs: [get, create, update, patch]
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [create, get, list, watch]
@@ -22,3 +26,24 @@ metadata: {name: labops-backup-jobs, namespace: backops}
 subjects:
   - {kind: ServiceAccount, name: labops, namespace: backops}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: labops-backup-jobs}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: backops-sealing-keys, namespace: kube-system}
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles]
+    resourceNames: [backops-sealing-keys]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [secrets]
+    # Refresh the allowlist on each sealing key rotation.
+    resourceNames: [sealed-secrets-key846lg, sealed-secrets-keyj56kh, sealed-secrets-keyx5fgd, sealed-secrets-keyxbfst]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: backops-sealing-keys, namespace: kube-system}
+subjects:
+  - {kind: ServiceAccount, name: backup-key-reader, namespace: backops}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: backops-sealing-keys}

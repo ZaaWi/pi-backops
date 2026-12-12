@@ -2,9 +2,11 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 configMapGenerator:
   - name: integrations-receiver-code
+    namespace: backops
     files:
       - receiver.py
   - name: signal-bot-code
+    namespace: backops
     files:
       - bot.py
 generatorOptions:

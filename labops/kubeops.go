@@ -227,3 +227,59 @@ func (k *kubeClient) WaitRollout(ctx context.Context, namespace, name string, ti
 	}
 	return fmt.Errorf("rollout verify: deployment %s/%s not available within %s", namespace, name, timeout)
 }
+
+const backupSecretPath = "/api/v1/namespaces/backops/secrets/backup-credentials"
+
+type backupSecret struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Metadata   struct {
+		Name            string            `json:"name"`
+		Namespace       string            `json:"namespace"`
+		ResourceVersion string            `json:"resourceVersion,omitempty"`
+		Labels          map[string]string `json:"labels"`
+	} `json:"metadata"`
+	Type string            `json:"type"`
+	Data map[string][]byte `json:"data"`
+}
+
+func (k *kubeClient) backupCredentials(ctx context.Context) (*backupSecret, error) {
+	var doc backupSecret
+	err := k.do(ctx, http.MethodGet, backupSecretPath, "", nil, &doc)
+	if status, ok := err.(*kubeStatusError); ok && status.code == http.StatusNotFound {
+		return nil, nil
+	}
+	if err != nil || doc.Metadata.ResourceVersion == "" {
+		return nil, fmt.Errorf("cannot read backup credentials")
+	}
+	return &doc, nil
+}
+
+// CreateOrUpdateSecret only writes the worker credential contract. A named
+// apply PATCH can bootstrap it without permission to POST arbitrary Secrets.
+// Subsequent edits require the resourceVersion observed under the queue lock.
+func (k *kubeClient) CreateOrUpdateSecret(ctx context.Context, mode, rv string, config, password []byte) error {
+	if !credentialMode(mode) || len(config) == 0 || len(password) == 0 {
+		return errInvalidBackup
+	}
+	doc := backupSecret{APIVersion: "v1", Kind: "Secret", Type: "Opaque", Data: map[string][]byte{
+		"rclone.conf": config, "RESTIC_PASSWORD": password,
+	}}
+	doc.Metadata.Name, doc.Metadata.Namespace = "backup-credentials", "backops"
+	doc.Metadata.Labels = map[string]string{remoteTypeLabel: mode}
+	doc.Metadata.ResourceVersion = rv
+	body, err := json.Marshal(doc)
+	if err != nil {
+		return errInvalidBackup
+	}
+	if rv == "" {
+		err = k.do(ctx, http.MethodPatch, backupSecretPath+"?fieldManager=labops-backups", "application/apply-patch+yaml", bytes.NewReader(body), nil)
+	} else {
+		err = k.do(ctx, http.MethodPut, backupSecretPath, "application/json", bytes.NewReader(body), nil)
+	}
+	// Kubernetes admission failures may echo the request.
+	if err != nil {
+		return fmt.Errorf("cannot save backup credentials")
+	}
+	return nil
+}

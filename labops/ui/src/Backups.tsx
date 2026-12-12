@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'preact/hooks';
-import { api } from './api';
+import { api, auditReasonLength } from './api';
 import { backups, backupError, refreshBackups } from './store';
-import type { BackupOverview, BackupPolicy, BackupRemote, BackupTarget } from './types';
+import type {
+  BackupOverview,
+  BackupPolicy,
+  BackupRemote,
+  BackupTarget,
+  CredentialStatus,
+  CredentialMode,
+} from './types';
 
 const schedules = { every_run: 'Every Run', weekly_sunday: 'Weekly Sunday', manual: 'Manual' };
 const tabs = ['Operations', 'Backup Targets', 'Remotes & Policy'];
@@ -78,11 +85,18 @@ function Targets({ data, locked, change }: Actions) {
         <table>
           <thead>
             <tr>
-              {['Target', 'Tier', 'Node pin', 'Schedule', 'Raw / added', 'Last result', 'Enabled', 'Actions'].map(
-                (h) => (
-                  <th>{h}</th>
-                ),
-              )}
+              {[
+                'Target',
+                'Tier',
+                'Node pin',
+                'Schedule',
+                'Raw / added',
+                'Last result',
+                'Enabled',
+                'Actions',
+              ].map((h) => (
+                <th>{h}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
@@ -168,7 +182,8 @@ function Targets({ data, locked, change }: Actions) {
             <select
               value={data.sources.findIndex(
                 (s) =>
-                  s.collector_type === draft.collector_type && s.config_json.claim === draft.config_json.claim,
+                  s.collector_type === draft.collector_type &&
+                  s.config_json.claim === draft.config_json.claim,
               )}
               onChange={(e) => edit({ ...draft, ...data.sources[Number(e.currentTarget.value)] })}
             >
@@ -201,7 +216,9 @@ function Targets({ data, locked, change }: Actions) {
 }
 
 function Remote({ remote, locked, change, data }: Actions & { remote?: BackupRemote }) {
-  const [m, set] = useState<BackupRemote>(remote || { name: '', label: '', rclone_remote: '', enabled: true });
+  const [m, set] = useState<BackupRemote>(
+    remote || { name: '', label: '', rclone_remote: '', enabled: true },
+  );
   const { name, label, rclone_remote, enabled } = m;
   return (
     <div className="backup-fields">
@@ -262,6 +279,352 @@ function Remote({ remote, locked, change, data }: Actions & { remote?: BackupRem
   );
 }
 
+const modes = {
+  google_drive: 'Google Drive',
+  s3: 'S3 / R2 / Backblaze',
+  custom_rclone: 'Custom rclone.conf',
+};
+
+function ConnectRemote({ data, locked }: Actions) {
+  const [status, setStatus] = useState<CredentialStatus>();
+  const [mode, setMode] = useState<CredentialMode>('google_drive');
+  const [values, edit] = useState<Record<string, string>>({});
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, notify] = useState('');
+  const [error, fail] = useState('');
+  const [bundle, setBundle] = useState('');
+  const active = data.remotes.find((m) => m.name === data.settings.active_remote);
+  const configured = status?.has_rclone_conf && status.has_restic_password;
+  const disabled = locked || busy || !status || active?.last_test_status === 'queued';
+  const validReason = auditReasonLength(reason) >= 4;
+  const complete =
+    mode === 's3'
+      ? ['endpoint', 'bucket', 'region', 'access_key_id', 'secret_access_key'].every((k) => values[k]?.trim())
+      : mode === 'google_drive'
+        ? values.auth_code?.trim()
+        : values.rclone_conf?.trim();
+
+  async function refresh() {
+    try {
+      setStatus(await api.credentialStatus());
+    } catch (e) {
+      setStatus(undefined);
+      fail(String(e));
+    }
+  }
+  useEffect(() => {
+    if (!data.read_only) void refresh();
+  }, [data.read_only]);
+
+  useEffect(() => {
+    if (!busy && !bundle) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    const guardNavigation = (event: MouseEvent) => {
+      if (
+        !(event.target instanceof Element) ||
+        !event.target.closest('a[href^="#/"], .backups > .backup-tabs button')
+      )
+        return;
+      if (busy || !window.confirm('Leave this page and discard the one-time recovery download?')) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener('beforeunload', warn);
+    document.addEventListener('click', guardNavigation, true);
+    return () => {
+      window.removeEventListener('beforeunload', warn);
+      document.removeEventListener('click', guardNavigation, true);
+    };
+  }, [busy, bundle]);
+
+  function field(key: string, label: string, secret = false, placeholder = '') {
+    return (
+      <label key={key}>
+        {label}
+        <input
+          type={secret ? 'password' : 'text'}
+          autoComplete="off"
+          spellcheck={false}
+          value={values[key] || ''}
+          placeholder={placeholder}
+          onInput={(e) => edit({ ...values, [key]: e.currentTarget.value })}
+        />
+      </label>
+    );
+  }
+  async function signIn() {
+    fail('');
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) {
+      fail('Allow a new tab for Google sign-in.');
+      return;
+    }
+    tab.opener = null;
+    setBusy(true);
+    try {
+      const { url } = await api.googleSignIn(values.client_id || '');
+      if (new URL(url).origin !== 'https://accounts.google.com') throw new Error('Invalid sign-in URL');
+      tab.location.replace(url);
+      notify('Complete consent, then copy the code from the address bar within 10 minutes.');
+    } catch (e) {
+      tab.close();
+      fail(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function submit(test: boolean) {
+    if (
+      !test &&
+      status?.exists &&
+      !window.confirm(
+        'Replace the shared backup credentials? Existing backups require the original recovery bundle.',
+      )
+    )
+      return;
+    setBusy(true);
+    fail('');
+    notify('');
+    try {
+      if (test) {
+        await api.testRepository(reason);
+        notify('Repository test and initialization queued.');
+      } else {
+        const payload = { ...values };
+        if (mode === 'google_drive') {
+          const code = payload.auth_code.trim();
+          payload.auth_code = code.startsWith('http://')
+            ? new URL(code).searchParams.get('code') || ''
+            : decodeURIComponent(code);
+          if (!payload.auth_code) throw new Error('Enter the authorization code from Google.');
+        }
+        const result = await api.connectRemote({
+          mode,
+          ...payload,
+          reason,
+          init_repo: true,
+          replace_checksum: status?.checksum,
+        });
+        setBundle(result.recovery_bundle);
+        edit({});
+        notify(result.warning || 'Credentials saved. Repository test and initialization queued.');
+      }
+      setReason('');
+      await Promise.all([refresh(), refreshBackups()]);
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function download() {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([bundle], { type: 'text/plain;charset=utf-8' }));
+    link.download = 'backup-recovery.txt';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    setBundle('');
+  }
+  return (
+    <section className="panel connect-cloud">
+      <header className="panel-header">
+        <h2 className="panel-title">Connect Cloud Storage</h2>
+        <div className="backup-actions">
+          <span className={'status-chip ' + (configured ? 'ok' : 'neutral')}>
+            {data.read_only
+              ? 'Read-only'
+              : !status
+                ? error
+                  ? 'Unavailable'
+                  : 'Checking…'
+                : configured
+                  ? 'Configured'
+                  : status.exists
+                    ? 'Incomplete'
+                    : 'Not configured'}
+          </span>
+          {status?.exists && (
+            <code>
+              {status.remote_type && status.remote_type !== 'unknown' ? modes[status.remote_type] : 'Unknown'}{' '}
+              · {status.checksum}
+            </code>
+          )}
+        </div>
+      </header>
+      <div className="cloud-body">
+        <div className="backup-actions">
+          <strong>{active?.label}</strong>
+          <span>Repository test · {active?.last_test_status || 'Untested'}</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={busy || data.read_only}
+            onClick={() => {
+              fail('');
+              void refresh();
+              void refreshBackups();
+            }}
+          >
+            Refresh status
+          </button>
+        </div>
+        {error && (
+          <p role="alert" className="backup-error">
+            {error}
+          </p>
+        )}
+        {message && (
+          <p role="status" className="backup-notice">
+            {message}
+          </p>
+        )}
+        {bundle ? (
+          <div className="bundle-download">
+            <strong>Save your recovery bundle now</strong>
+            <p>
+              This one-time file contains credentials and encryption keys. Save it in a password manager and
+              remove the local copy.
+            </p>
+            <div className="backup-actions">
+              <button type="button" className="btn primary" onClick={download}>
+                Download Recovery Bundle (backup-recovery.txt)
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  if (window.confirm('Discard the only download?')) setBundle('');
+                }}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        ) : (
+          !data.read_only && (
+            <>
+              <fieldset disabled={disabled}>
+                <div className="backup-fields">
+                  <label>
+                    Audit Reason
+                    <input
+                      autoComplete="off"
+                      placeholder="At least 4 characters, no secrets"
+                      value={reason}
+                      onInput={(e) => setReason(e.currentTarget.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={!configured || !validReason}
+                    onClick={() => void submit(true)}
+                  >
+                    Test Connection &amp; Init Repo
+                  </button>
+                </div>
+                <div className="backup-tabs backup-actions">
+                  {(Object.keys(modes) as CredentialMode[]).map((key) => (
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-pressed={mode === key}
+                      onClick={() => {
+                        if (mode !== key) {
+                          setMode(key);
+                          edit({});
+                          fail('');
+                          notify('');
+                        }
+                      }}
+                    >
+                      {modes[key]}
+                    </button>
+                  ))}
+                </div>
+                {status?.exists && (
+                  <p>
+                    Connecting replaces the shared credentials. Use the original configuration and passphrase
+                    to reconnect an existing repository.
+                  </p>
+                )}
+                {mode === 'google_drive' && (
+                  <>
+                    <details>
+                      <summary>Optional Google desktop client</summary>
+                      <div className="backup-fields">
+                        {field('client_id', 'Client ID')}
+                        {field('client_secret', 'Client Secret', true)}
+                      </div>
+                    </details>
+                    <div className="backup-actions">
+                      <strong>1</strong>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={!!values.client_id !== !!values.client_secret}
+                        onClick={() => void signIn()}
+                      >
+                        Open Google Sign-In
+                      </button>
+                    </div>
+                    <p>
+                      <strong>2</strong> After consent, the loopback page may fail to load. Paste its full
+                      address or the code below.
+                    </p>
+                    <div className="backup-fields">
+                      {field('auth_code', 'Authorization Code', true)}
+                      {field('folder_name', 'Folder Name', false, 'backops-restic')}
+                    </div>
+                  </>
+                )}
+                {mode === 's3' && (
+                  <div className="backup-fields">
+                    {field('endpoint', 'HTTPS Endpoint', false, 'https://…')}
+                    {field('bucket', 'Bucket')}
+                    {field('region', 'Region')}
+                    {field('folder_prefix', 'Folder Prefix', false, 'backops-restic')}
+                    {field('access_key_id', 'Access Key ID', true)}
+                    {field('secret_access_key', 'Secret Access Key', true)}
+                  </div>
+                )}
+                {mode === 'custom_rclone' && (
+                  <div className="backup-fields">
+                    <label className="cloud-config">
+                      Complete rclone.conf
+                      <textarea
+                        rows={6}
+                        autoComplete="off"
+                        spellcheck={false}
+                        value={values.rclone_conf || ''}
+                        onInput={(e) => edit({ ...values, rclone_conf: e.currentTarget.value })}
+                      />
+                    </label>
+                    {field('rclone_remote', 'Remote and path', false, 'primary-crypt:')}
+                  </div>
+                )}
+                <div className="backup-fields">
+                  {field('restic_password', 'Repository Passphrase', true, 'Generated if blank')}
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={!validReason || !complete}
+                    onClick={() => void submit(false)}
+                  >
+                    {busy ? 'Working…' : 'Connect & Initialize Repository'}
+                  </button>
+                </div>
+              </fieldset>
+            </>
+          )
+        )}
+      </div>
+    </section>
+  );
+}
+
 function Policy(props: Actions) {
   const { data, locked, change } = props;
   const { id, updated_at, ...settings } = data.settings;
@@ -274,7 +637,7 @@ function Policy(props: Actions) {
           <span className="section-count">Credentials managed in Kubernetes</span>
         </header>
         {data.remotes.map((m) => (
-          <Remote key={m.name} remote={m} {...props} />
+          <Remote key={m.name + m.rclone_remote} remote={m} {...props} />
         ))}
         <details className="backup-detail">
           <summary>Add remote</summary>
@@ -349,7 +712,9 @@ function Operations({ data, locked, change }: Actions) {
   const [copy, setCopy] = useState('');
   const zone = data.settings.timezone;
   const date = (s?: string | null) =>
-    s ? new Date(s).toLocaleString(undefined, { timeZone: zone, dateStyle: 'medium', timeStyle: 'short' }) : '—';
+    s
+      ? new Date(s).toLocaleString(undefined, { timeZone: zone, dateStyle: 'medium', timeStyle: 'short' })
+      : '—';
   const last = data.runs[0];
   const remote = data.remotes.find((m) => m.name === data.settings.active_remote)!;
   const snapshots = data.snapshots.filter((s) => !filter || s.target_id === filter);
@@ -360,7 +725,12 @@ function Operations({ data, locked, change }: Actions) {
   async function restore(id: string) {
     if (!/^[a-f0-9]{64}$/.test(id) || !/^[A-Za-z0-9_:/-]+$/.test(remote.rclone_remote)) return;
     const command =
-      "restic -r 'rclone:" + remote.rclone_remote + "' restore " + id + ' --target ./restore-' + id.slice(0, 8);
+      "restic -r 'rclone:" +
+      remote.rclone_remote +
+      "' restore " +
+      id +
+      ' --target ./restore-' +
+      id.slice(0, 8);
     try {
       await navigator.clipboard.writeText(command);
       setCopy('Copied restore command for ' + id.slice(0, 8));
@@ -443,7 +813,11 @@ function Operations({ data, locked, change }: Actions) {
       <section className="panel">
         <header className="panel-header">
           <h2 className="panel-title">Snapshot Browser · {remote.label}</h2>
-          <select aria-label="Filter snapshots" value={filter} onChange={(e) => setFilter(e.currentTarget.value)}>
+          <select
+            aria-label="Filter snapshots"
+            value={filter}
+            onChange={(e) => setFilter(e.currentTarget.value)}
+          >
             <option value="">All targets</option>
             {data.targets.map((t) => (
               <option value={t.id}>{t.name}</option>
@@ -474,7 +848,11 @@ function Operations({ data, locked, change }: Actions) {
                     <td>{size(s.raw_bytes)}</td>
                     <td>{size(s.added_bytes)}</td>
                     <td>
-                      <button type="button" className="btn btn-sm" onClick={() => void restore(s.snapshot_id)}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void restore(s.snapshot_id)}
+                      >
                         Copy restore command
                       </button>
                     </td>
@@ -551,7 +929,10 @@ export function Backups() {
       ) : tab === 1 ? (
         <Targets {...actions} />
       ) : (
-        <Policy key={data.settings.updated_at} {...actions} />
+        <>
+          <ConnectRemote {...actions} />
+          <Policy key={data.settings.updated_at} {...actions} />
+        </>
       )}
     </div>
   );

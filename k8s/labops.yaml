@@ -54,7 +54,7 @@ spec:
               containerPort: 8080
           env:
             - name: LABOPS_MUTATIONS
-              value: "0"
+              value: "1"
             - name: PORT
               value: "8080"
             - name: PROMETHEUS_URL

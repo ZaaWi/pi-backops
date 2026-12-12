@@ -1,128 +1,99 @@
 # Backup operations
 
-## Architecture and schema
+## Deployment checks
 
-Open **Backups** at `#/backups`. LabOps embeds and runs
-[`schema.sql`](../labops/database/backup-schema.yaml) in `appdb` at startup.
-The migration serializes concurrent starts and seeds targets only when the table
-is empty. The existing `audit_log` receives changes in the same transaction as
-the policy update or queue insertion.
+1. Deploy the LabOps image containing the wizard and worker. Verify HTTPS,
+   operator authentication and `LABOPS_MUTATIONS=1`. This flag enables all
+   authorized LabOps mutations and the backup controller.
+2. Install the [gateway schema](../labops/database/gateway-config-schema.yaml).
+   LabOps migrates the [backup tables](../labops/database/backup-schema.yaml)
+   in `appdb` at startup. Verify schema creation, audit insertion and cluster
+   dump permissions. Protect SQL dumps as sensitive data.
+3. Review [platform permissions](../k8s/platform-rbac/) and
+   [backup RBAC](../k8s/backup-rbac.yaml). The application requires permission
+   to synchronize PersistentVolumes and the key reader Role and RoleBinding
+   in `kube-system`. Verify Argo CD project scope before sync.
+4. Match [storage bindings](../k8s/backup-storage.yaml) to existing node
+   directories and target pins. Confirm each claim is **Bound**. The retained
+   volumes expose the K3s server, host configuration, Grafana and OpenCode
+   directories read-only to workers. Signal uses its existing claim.
+5. Enable the internal Prometheus admin API. Restrict access to trusted
+   clients and verify the TSDB `snapshots` directory exists and is writable
+   by Prometheus. The worker removes snapshots after collection.
+6. Verify DNS, Kubernetes API, database, monitoring and public HTTPS access
+   under the [worker network policy](../k8s/backup-networkpolicy.yaml).
 
-| Relation | Purpose |
+After every sealing key rotation, update the key reader's `resourceNames`
+with the exact names returned by this read-only query.
+
+```sh
+kubectl -n kube-system get secrets \
+  -l sealedsecrets.bitnami.com/sealed-secrets-key=active \
+  -o custom-columns=NAME:.metadata.name --no-headers
+```
+
+## Connect storage
+
+Open **Backups → Remotes & Policy → Connect Cloud Storage**. Check the
+active remote. Enter an audit reason of at least four characters without
+credentials. Choose a dedicated destination for a new repository.
+
+| Mode | Required action |
 | --- | --- |
-| `backup_settings` | Singleton schedule, time zone, window, bandwidth, disk margin, delta, verification, retention and Job limits |
-| `backup_remotes` | Named rclone destinations, probe results and repository size |
-| `backup_sources` | Administrator-approved collector and mount combinations |
-| `backup_targets` | Enabled state, tier, schedule mode, pin, source and latest result |
-| `backup_runs`, `backup_tasks` | Run totals, ordered Job queue, terminal states and per-target delta history |
-| `backup_snapshots` | Retained snapshot IDs, run and target identity, tags, sizes and verification |
+| Google Drive | Optionally enter a desktop client ID and secret. Select **Open Google Sign-In** and grant consent. Paste the loopback address or its authorization code within ten minutes, even if the redirect page fails to load. |
+| S3 / R2 / Backblaze | Enter an HTTPS endpoint, existing bucket, region and scoped access keys. Use the provider's S3-compatible API. |
+| Custom rclone.conf | Paste a self-contained configuration and remote path. Supported backends include Drive, S3, B2, OneDrive, Dropbox and crypt. Local paths, external helpers and unsupported options are rejected. |
 
-LabOps serializes runs and probes in PostgreSQL. A scheduled minute has a
-stable run ID. Each queued task has a stable Job name so a controller restart
-can resume observation. Workers run the deployed LabOps image in `backops`.
-Only the key reader receives a service account token. A worker must match the
-pending task and acquire the worker lock.
+Drive and S3 generate fresh crypt keys under `backops-restic` by default.
+Leave **Repository Passphrase** blank to generate a new one. For an existing
+repository, import the original configuration and passphrase. Replacing the
+shared Secret affects every remote. Retain the previous recovery bundle.
 
-## Deployment
+1. Select **Connect & Initialize Repository**. LabOps writes only
+   `backops/backup-credentials` and queues a worker probe. Keep the Secret
+   outside Git, SealedSecrets and Argo CD management.
+2. Immediately download **backup-recovery.txt**. Store it in a password
+   manager and remove the local plaintext copy. Downloading, dismissing or
+   leaving the panel clears the one-time recovery data.
+3. Check the masked checksum and wait for the repository test to succeed.
+   **Configured** indicates key presence only. **Test Connection & Init Repo**
+   retries the probe. Initialization requires Restic's missing-repository
+   result. For access failures, verify the provider, path and original keys.
+4. Review schedules, upload window, retention, disk margin and verification
+   frequency. Run a full backup and restore a sample before relying on it.
 
-1. Install the [gateway schema](../labops/database/gateway-config-schema.yaml).
-   Check that the database account in `labops-db-credentials` can create the
-   backup tables, append audit entries and perform a cluster dump including
-   role hashes. Protect the local SQL dump volume as credential-bearing data.
-2. Prepare a dedicated rclone crypt remote and an independent Restic
-   passphrase outside Git. Keep both in offline recovery custody. Seal the
-   [two files](../k8s/backup-credentials.example.yaml) into the strict-scope
-   `backops/backup-credentials` SealedSecret in the vault. The rclone file must
-   contain all referenced sections. Initialize an **empty** repository once
-   from a protected workstation using the file environment below and
-   `restic init`. Never initialize over an inaccessible repository.
-3. Provision the source claims below. Enable the Prometheus admin API on the
-   internal service and restrict access to trusted clients. Check the API
-   Service and endpoint selectors in the worker NetworkPolicy.
-4. Set `resourceNames` in the Secret rule of
-   [platform RBAC](../k8s/platform-rbac/backup.yaml) to every active key name.
-   Refresh this list on each key rotation. The placeholder grants no access to
-   existing keys. Obtain the names with
-   `kubectl -n kube-system get secrets -l sealedsecrets.bitnami.com/sealed-secrets-key=active -o custom-columns=NAME:.metadata.name --no-headers`.
-   Deploy platform permissions separately from the namespaced application.
-5. Deploy the new image and the vault resource before setting
-   `LABOPS_MUTATIONS=1`. Review **Remotes & Policy**, test the active remote,
-   run a full backup and restore a sample. The enabled switch controls
-   automatic runs. Manual operations remain available in operator mode.
+## Routine operations
 
-### Source bindings
+Use **Backup Targets** to select approved sources, node pins, tiers and
+schedules. Only one run or probe can proceed at a time. Check **Run History**
+for failures, deferred windows and delta pauses. Investigate unexpected
+growth before starting a manual run. **Verify Repository** checks retained
+data without pruning or refreshing backup age. Use **Snapshot Browser** to
+select a restore point by target and time.
 
-Use the existing Signal claim. For each other local source, prebind an alias
-in `backops` using [the static volume template](../k8s/backup-source.example.yaml).
-Set `CLAIM` and `NODE_PIN` from the target row and `SOURCE_PATH` to the verified
-existing directory on that node. Render with
-`envsubst < k8s/backup-source.example.yaml` for platform review. The local
-volume retains the original directory. The binding size is nominal and
-does not reserve disk space.
+Credential requests require authenticated HTTPS and operator mode. Supply
+`X-Audit-Reason` for GET requests and `reason` in POST JSON. Send Google
+client secrets only in the connect body.
 
-| Claim | Source root | Worker access |
-| --- | --- | --- |
-| `backup-k3s` | K3s server directory containing the SQLite database, token and encryption configuration | Read only |
-| `signal-cli-data` | Existing Signal state PVC | Read only |
-| `backup-grafana` | Grafana data volume directory | Read only |
-| `backup-opencode` | OpenCode data volume directory | Read only |
-| `backup-host` | Configuration tree containing `rancher/k3s` and `ssl` | Read only |
-| `backup-tsdb` | Only the TSDB `snapshots` directory, created in advance and writable by Prometheus | Read and remove snapshots |
-
-## Collector contract
-
-The controller supplies `BACKUP_JOB` and invokes
-`labops backup-worker --run-id ID --target ID`, then
-`labops backup-worker --run-id ID --finalize`. A probe uses `--probe NAME`.
-Workers mount the credential Secret read-only and copy the refreshable rclone
-configuration to memory. Command output containing source data stays out of
-run errors and audit entries.
-
-* PostgreSQL stages `pg_dumpall` output. K3s and SQLite bundles use the SQLite
-  online backup API and exclude journals. Host bundles stage selected regular
-  files. File ownership and modes must be re-established during recovery.
-* The key collector exports allowlisted active TLS Secrets as a Kubernetes
-  List in memory. Prometheus creates an admin snapshot and the worker removes
-  its directory after the archive attempt.
-* Scheduled attempts check the local window before collection and upload.
-  Overnight windows are supported. A scheduled Restic dry run compares new
-  bytes with recent successful target deltas on the same remote. A spike
-  pauses the run before upload. Investigate before overriding with a manual run.
-* Finalization groups retention by target, prunes, checks metadata, samples
-  data at the configured interval and reconciles the snapshot catalog.
-  Verification alone skips retention. Footprint uses Restic raw-data statistics.
-  The ratio divides retained logical bytes by stored blob bytes.
-* Watchdog reports failed or delta-paused runs as critical. When scheduling
-  is enabled, an overdue successful backup on the active remote is major.
-  Verification alone does not refresh backup age. Signal `/backups` reads status.
-
-## HTTP API
-
-Traefik supplies the authenticated operator identity on the ingress listener.
-The internal listener strips that identity. Signal uses an audience-bound
-service token for overview reads. Mutations require JSON and operator mode.
-A conflict response indicates work is already queued.
-
-| Method and path | Body or result |
+| Endpoint | Operation |
 | --- | --- |
-| `GET /api/backups/overview` | Policy, remotes, approved sources, targets, recent runs, active snapshots, next run, footprint and last deep check |
-| `PUT /api/backups/settings` | All policy fields except `id` and `updated_at`. Use a five-field cron expression, IANA time zone and 24-hour times |
-| `PUT /api/backups/remotes/{name}` | `label`, `rclone_remote`, `enabled`. Use a distinct remote name for a new repository |
-| `POST /api/backups/remotes/{name}/test` | `{}` queues an rclone directory listing |
-| `PUT /api/backups/targets/{id}` | `name`, `tier`, `schedule_mode`, `enabled`, `node_pin` and an approved `collector_type` plus `config_json` |
-| `POST /api/backups/run` | `mode` is `full`, `critical_only` or `verify_only`. Optional `target_ids` selects enabled targets in scope |
+| `GET /api/backups/credentials/status` | Read key presence, masked digests and provider label |
+| `GET /api/backups/oauth/google/url` | Start Google consent with optional `client_id` and a browser-bound verifier |
+| `POST /api/backups/credentials/connect` | Save `google_drive`, `s3` or `custom_rclone` credentials. Set `init_repo` for a probe and supply the current `replace_checksum` for replacement |
+| `POST /api/backups/credentials/test` | Queue an initialization probe with existing credentials |
 
-## Disaster recovery
+## Recovery
 
-On an isolated recovery machine, mount the two recovery files at
-`$RECOVERY_DIR` with private permissions. Set `REMOTE` to the repository's
-rclone destination, including the colon. Select a snapshot by target and time.
+On an isolated machine, place the configuration below the bundle marker
+in `rclone.conf` and only the passphrase value in `RESTIC_PASSWORD`. Use
+private files in a memory-backed recovery directory. Set `RESTIC_REPOSITORY`
+to the value in the bundle. Never source the bundle as a shell script.
 
 ```sh
 umask 077
 export RCLONE_CONFIG="$RECOVERY_DIR/rclone.conf"
 export RESTIC_PASSWORD_FILE="$RECOVERY_DIR/RESTIC_PASSWORD"
-export RESTIC_REPOSITORY="rclone:$REMOTE"
+export RESTIC_REPOSITORY
 restic snapshots
 restic check
 restic ls "$SNAPSHOT_ID"
@@ -130,19 +101,10 @@ RESTORE_DIR="$(mktemp -d)"
 restic restore "$SNAPSHOT_ID" --target "$RESTORE_DIR" --verify
 ```
 
-Inspect the restored tree before importing. For PostgreSQL, use a clean
-isolated destination with a distinct bootstrap administrator and review the
-role definitions before loading. For SQLite, check each database before
-replacing stopped service state.
-
-```sh
-psql -X -v ON_ERROR_STOP=1 -d "$RECOVERY_DATABASE" -f "$RESTORE_DIR/tmp/backup-stage/cluster.sql"
-sqlite3 -readonly "$RESTORED_DATABASE" 'PRAGMA integrity_check;'
-```
-
-Restore the K3s database, original token and encryption configuration as a
-matched set while the server is stopped. Restore the protected
-`private/keys/keys.json` Secrets to the recovery cluster before starting its
-sealing controller. Restore TSDB blocks to an empty data directory with
-Prometheus stopped. Verify service health and remove temporary plaintext
-after recovery.
+Inspect restored files and re-establish ownership and modes. Review role
+definitions before importing a PostgreSQL dump into a clean destination.
+Check SQLite integrity before replacing stopped service state. Restore the
+K3s database, token and encryption configuration together while stopped.
+Restore the protected sealing keys before starting the sealing controller.
+Restore TSDB blocks into an empty data directory with Prometheus stopped.
+Verify services and remove temporary plaintext.

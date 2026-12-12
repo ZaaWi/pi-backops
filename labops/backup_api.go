@@ -18,6 +18,9 @@ import (
 )
 
 func backupRoutes(m *http.ServeMux, s *server) {
+	for _, route := range []string{"GET /api/backups/credentials/status", "GET /api/backups/oauth/google/url", "POST /api/backups/credentials/connect", "POST /api/backups/credentials/test"} {
+		m.HandleFunc(route, s.credentialHandler)
+	}
 	for _, route := range []string{"GET /api/backups/overview", "PUT /api/backups/settings", "PUT /api/backups/remotes/{name}", "POST /api/backups/remotes/{name}/test", "PUT /api/backups/targets/{id}", "POST /api/backups/run"} {
 		m.HandleFunc(route, s.backupHandler)
 	}

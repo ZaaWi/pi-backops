@@ -377,3 +377,12 @@ code { padding: 3px 6px; border-radius: 5px; background: #f2f4f7; color: #475467
 .backups .backup-error { color: var(--bad); }
 .backups .backup-detail { padding: 0 18px 16px; }
 .backups .backup-detail summary { cursor: pointer; padding-top: 14px; font-weight: 650; }
+
+.cloud-body { padding: 16px 18px; font-size: 13px; color: var(--muted); }
+.cloud-body fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.cloud-body .backup-fields { padding: 14px 0; }
+.cloud-body summary { cursor: pointer; margin-bottom: 14px; }
+.cloud-body .cloud-config { grid-column: 1 / -1; }
+.cloud-config textarea { width: 100%; border: 1px solid var(--line-strong); border-radius: 7px; padding: 10px; resize: vertical; font: 13px monospace; }
+.cloud-body .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; height: auto; }
+.bundle-download { border: 1px solid var(--accent); border-radius: 8px; padding: 16px; color: var(--ink); }

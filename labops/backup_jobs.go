@@ -13,6 +13,7 @@ import (
 )
 
 type backupTask struct {
+	InitRepo                       bool
 	Job, Run, Probe, Trigger, Mode string
 	Target                         backupTarget
 	Remote                         backupRemote
@@ -21,10 +22,10 @@ type backupTask struct {
 
 func nextTask(ctx context.Context, c backupDB) (backupTask, error) {
 	var t backupTask
-	err := c.QueryRow(ctx, `SELECT q.job_name,coalesce(q.run_id,''),coalesce(q.probe,''),coalesce(r.trigger,''),coalesce(r.mode,''),coalesce(to_jsonb(b),'{}'),to_jsonb(m),to_jsonb(s)
+	err := c.QueryRow(ctx, `SELECT q.init_repo,q.job_name,coalesce(q.run_id,''),coalesce(q.probe,''),coalesce(r.trigger,''),coalesce(r.mode,''),coalesce(to_jsonb(b),'{}'),to_jsonb(m),to_jsonb(s)
  FROM backup_tasks q CROSS JOIN backup_settings s LEFT JOIN backup_runs r USING(run_id)
  LEFT JOIN backup_targets b ON b.id=q.target_id JOIN backup_remotes m ON m.name=coalesce(q.probe,r.remote_name)
- WHERE q.status='pending' ORDER BY q.seq LIMIT 1`).Scan(&t.Job, &t.Run, &t.Probe, &t.Trigger, &t.Mode, &t.Target, &t.Remote, &t.Policy)
+ WHERE q.status='pending' ORDER BY q.seq LIMIT 1`).Scan(&t.InitRepo, &t.Job, &t.Run, &t.Probe, &t.Trigger, &t.Mode, &t.Target, &t.Remote, &t.Policy)
 	return t, err
 }
 
@@ -90,6 +91,19 @@ func (s *server) backupTick(ctx context.Context) error {
 	if len(list.Items) == 0 {
 		if !t.Policy.allowed(t.Trigger, time.Now()) {
 			if err = t.finish(ctx, tx, backupResult{Status: "deferred_window"}); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}
+		// A Job waiting for a missing Secret would hold the queue lock
+		// against first-time onboarding until its deadline. Fail it promptly.
+		credentials, err := k.backupCredentials(ctx)
+		if err != nil {
+			return err
+		}
+		status := statusOf(credentials)
+		if !status.HasConfig || !status.HasPassword {
+			if err = t.finish(ctx, tx, backupResult{Status: "failed", Message: "backup credentials missing"}); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)

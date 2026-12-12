@@ -89,7 +89,7 @@ func (t backupTask) execute(ctx context.Context, c backupDB) backupResult {
 	}
 	defer os.Remove(repo.config)
 	if t.Probe != "" {
-		if repo.command(ctx, "rclone", "lsd", repo.path).Run() == nil {
+		if repo.probe(ctx, t.InitRepo) {
 			return backupResult{Status: "succeeded"}
 		}
 		return r
@@ -109,6 +109,23 @@ func (t backupTask) execute(ctx context.Context, c backupDB) backupResult {
 		r.Status = "failed"
 	}
 	return r
+}
+
+// Only restic exit 10 denotes a missing repository. Authentication,
+// connectivity and wrong-password errors must never cause initialization.
+func (repo repository) probe(ctx context.Context, initRepo bool) bool {
+	if initRepo {
+		err := repo.command(ctx, "restic", "cat", "config").Run()
+		if err != nil {
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 10 ||
+				repo.command(ctx, "restic", "init").Run() != nil ||
+				repo.command(ctx, "restic", "cat", "config").Run() != nil {
+				return false
+			}
+		}
+	}
+	return repo.command(ctx, "rclone", "lsd", repo.path).Run() == nil
 }
 
 func deltaSpike(added int64, average *float64, ratio float64) bool {

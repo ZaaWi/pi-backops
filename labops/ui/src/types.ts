@@ -324,3 +324,21 @@ export type BackupOverview = {
     raw_bytes: number; added_bytes: number; verified: boolean;
   }[];
 };
+
+export type CredentialMode = 'google_drive' | 's3' | 'custom_rclone';
+export type CredentialStatus = {
+  exists: boolean;
+  has_rclone_conf: boolean;
+  has_restic_password: boolean;
+  rclone_conf_checksum: string;
+  restic_password_checksum: string;
+  checksum: string;
+  remote_type: CredentialMode | 'unknown' | '';
+};
+export type CredentialResult = {
+  connected: boolean;
+  checksum: string;
+  recovery_bundle: string;
+  queued?: boolean;
+  warning?: string;
+};

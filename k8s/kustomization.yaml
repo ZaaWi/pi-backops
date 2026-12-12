@@ -1,10 +1,10 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: backops
 resources:
   - ../deploy/integrations/code
   - labops.yaml
   - backup-rbac.yaml
+  - backup-storage.yaml
   - backup-networkpolicy.yaml
   - labops-ingress.yaml
   - integrations-receiver.yaml
@@ -13,6 +13,7 @@ resources:
   - networkpolicies.yaml
 configMapGenerator:
   - name: integrations-receiver-config
+    namespace: backops
     literals:
       # Set the public HTTPS origin after the cutover route and TLS are ready.
       # An empty origin disables webhook delivery and registration.

@@ -255,7 +255,7 @@ func TestWatchdogDeploymentEnvironment(t *testing.T) {
 	}
 	for name, expected := range map[string]map[string]string{
 		"labops": {
-			"LABOPS_MUTATIONS":       "0",
+			"LABOPS_MUTATIONS":       "1",
 			"INTEGRATIONS_NAMESPACE": "backops",
 			"GATEWAY_NAMESPACE":      "llm-router",
 		},

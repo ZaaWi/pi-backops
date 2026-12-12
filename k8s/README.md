@@ -2,16 +2,17 @@
 
 Argo CD renders this directory for the `backops` application. The platform
 provisions the namespace, Pod Security labels, quota, limits, and default-deny
-network policy. A platform administrator manages the cluster-wide and
-cross-namespace read permissions from `platform-rbac/` as a separate
-Kustomization. LabOps runs with mutations disabled in the application profile.
+network policy. A platform administrator manages observability and token review permissions
+from `platform-rbac/` separately. The application also renders retained PVs
+and a key reader Role and binding in `kube-system`. Verify project scope before
+sync. LabOps runs in operator mode.
 
-Provision these seven Secrets through the vault in namespace `backops`. The
-linked files document the key contracts and are outside both Kustomizations.
+Use [Connect Cloud Storage](../docs/BACKUP.md) to provision the runtime
+[backup credentials](backup-credentials.example.yaml). Provision the six
+Secrets below through the vault in namespace `backops`.
 
 | Secret | Consumer |
 | --- | --- |
-| [`backup-credentials`](backup-credentials.example.yaml) | [Backup workers](../docs/BACKUP.md) |
 | [`labops-auth-secret`](labops-auth-secret.example.yaml) | Traefik BasicAuth |
 | [`labops-tls`](labops-tls.example.yaml) | LabOps HTTPS Ingress |
 | [`labops-db-credentials`](labops-db-credentials.example.yaml) | LabOps PostgreSQL and Redis client |

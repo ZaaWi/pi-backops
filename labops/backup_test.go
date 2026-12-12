@@ -247,6 +247,7 @@ func TestBackupPostgres(t *testing.T) {
 		}
 	}
 	t.Setenv("LABOPS_MUTATIONS", "1")
+	checkCredentialOnboarding(t, database, c)
 	send("PUT", "settings", p, 200)
 	send("PUT", "targets/"+target.ID, target, 200)
 	send("PUT", "remotes/another", backupRemote{Label: "Another", Path: "scratch:", Enabled: true}, 200)
@@ -290,6 +291,10 @@ func TestBackupPostgres(t *testing.T) {
 		switch {
 		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/jobs"):
 			fmt.Fprint(w, `{"items":[]}`)
+		case r.Method == "GET" && r.URL.Path == backupSecretPath:
+			writeJSON(w, 200, secretDoc{Metadata: metadata{ResourceVersion: "1"}, Data: map[string][]byte{
+				"rclone.conf": []byte(rand.Text()), "RESTIC_PASSWORD": []byte(rand.Text()),
+			}})
 		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/deployments/labops"):
 			fmt.Fprint(w, `{"spec":{"template":{"spec":{"containers":[{"name":"labops","image":"fixture"}]}}}}`)
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/jobs"):
@@ -310,7 +315,7 @@ func TestBackupPostgres(t *testing.T) {
 		t.Fatal("no worker job")
 	}
 	var count int
-	must(c.QueryRow(ctx, "SELECT count(*) FROM audit_log").Scan(&count))
+	must(c.QueryRow(ctx, "SELECT count(*) FROM audit_log WHERE actor='tester'").Scan(&count))
 	if count != 4 {
 		t.Fatal(count)
 	}
@@ -331,8 +336,14 @@ func TestBackupPostgres(t *testing.T) {
 	repo := repository{p, "scratch:", dir + "/rclone.conf", dir + "/pass"}
 	must(os.WriteFile(repo.config, []byte("[scratch]\ntype = alias\nremote = "+filepath.Join(dir, "repo")+"\n"), 0600))
 	must(os.WriteFile(repo.password, []byte(rand.Text()), 0600))
-	if out, err := repo.command(ctx, "restic", "init").CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
+	if !repo.probe(ctx, true) || !repo.probe(ctx, true) {
+		t.Fatal("repository initialization must be idempotent")
+	}
+	wrong := repo
+	wrong.password = dir + "/wrong"
+	must(os.WriteFile(wrong.password, []byte(rand.Text()), 0600))
+	if wrong.probe(ctx, true) {
+		t.Fatal("accepted incorrect repository passphrase")
 	}
 	sample := dir + "/data"
 	must(os.WriteFile(sample, []byte("small"), 0600))

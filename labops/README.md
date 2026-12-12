@@ -7,8 +7,10 @@ metadata. Traefik provides authentication for the HTTPS route. See the
 
 ## Runtime controls
 
-The deployment starts in read-only mode with `LABOPS_MUTATIONS=0`. Operator
-writes require an enabled mutation profile, applicable permissions, and an
+The deployment enables operator mode with `LABOPS_MUTATIONS=1`. Set it to
+`0` to disable changes and backup reconciliation. [Backup operations](../docs/BACKUP.md)
+
+Operator writes require the applicable permissions and an
 audit reason of at least four characters. Open **Audit log** to
 review recent changes. [Runtime control policy](../docs/GOVERNANCE-POLICY-2026-09-16.md)
 
