@@ -21,43 +21,37 @@ type credentialTransport func(*http.Request) (*http.Response, error)
 func (f credentialTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestDriveExchange(t *testing.T) {
-	for _, custom := range []bool{false, true} {
-		req := credentialRequest{Mode: "google_drive", Code: rand.Text()}
-		id := driveID
-		if custom {
-			id = rand.Text() + ".apps.googleusercontent.com"
-			req.ClientID, req.ClientSecret = id, rand.Text()
+	id := rand.Text() + ".apps.googleusercontent.com"
+	req := credentialRequest{Mode: "google_drive", Code: rand.Text(), ClientID: id, ClientSecret: rand.Text()}
+	verifier := rand.Text() + rand.Text()
+	u, err := url.Parse(driveURL(req.ClientID, verifier))
+	if err != nil || u.Scheme != "https" || u.Host != "accounts.google.com" || u.Path != "/o/oauth2/v2/auth" {
+		t.Fatal("unexpected authorization URL")
+	}
+	q := u.Query()
+	if q.Get("scope") != "https://www.googleapis.com/auth/drive.file" || q.Get("client_id") != id || q.Get("prompt") != "consent" || q.Get("access_type") != "offline" || q.Get("redirect_uri") != driveRedirect || q.Has("client_secret") || q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" {
+		t.Fatal("bad OAuth parameters")
+	}
+	access, refresh := rand.Text(), rand.Text()
+	client := &http.Client{Transport: credentialTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != "POST" || r.URL.String() != "https://oauth2.googleapis.com/token" || r.ParseForm() != nil ||
+			r.Form.Get("client_id") != id || r.Form.Get("client_secret") == "" || r.Form.Get("client_secret") != req.ClientSecret ||
+			r.Form.Get("code_verifier") != verifier || r.Form.Get("code") != req.Code || r.Form.Get("redirect_uri") != driveRedirect {
+			t.Fatal("incorrect token exchange")
 		}
-		verifier := rand.Text() + rand.Text()
-		u, err := url.Parse(driveURL(req.ClientID, verifier))
-		if err != nil || u.Scheme != "https" || u.Host != "accounts.google.com" || u.Path != "/o/oauth2/v2/auth" {
-			t.Fatal("unexpected authorization URL")
-		}
-		q := u.Query()
-		if q.Get("scope") != "https://www.googleapis.com/auth/drive.file" || q.Get("client_id") != id || q.Get("prompt") != "consent" || q.Get("access_type") != "offline" || q.Get("redirect_uri") != driveRedirect || q.Has("client_secret") || q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" {
-			t.Fatal("bad OAuth parameters")
-		}
-		access, refresh := rand.Text(), rand.Text()
-		client := &http.Client{Transport: credentialTransport(func(r *http.Request) (*http.Response, error) {
-			if r.Method != "POST" || r.URL.String() != "https://oauth2.googleapis.com/token" || r.ParseForm() != nil ||
-				r.Form.Get("client_id") != id || r.Form.Get("client_secret") == "" || custom && r.Form.Get("client_secret") != req.ClientSecret ||
-				r.Form.Get("code_verifier") != verifier || r.Form.Get("code") != req.Code || r.Form.Get("redirect_uri") != driveRedirect {
-				t.Fatal("incorrect token exchange")
-			}
-			body, _ := json.Marshal(map[string]any{"access_token": access, "refresh_token": refresh, "expires_in": 3600})
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
-		})}
-		data, remote, err := req.build(t.Context(), client, verifier)
-		conf := string(data["rclone.conf"])
-		if err != nil || !validCustom(conf, remote) || !strings.Contains(conf, access) || !strings.Contains(conf, refresh) || !strings.Contains(conf, `"expiry":`) || strings.Contains(conf, req.Code) || strings.Contains(conf, "client_secret = ") != custom || !strings.Contains(conf, "remote = primary-base:backops-restic") {
-			t.Fatal("bad Drive configuration")
-		}
-		client.Transport = credentialTransport(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(refresh))}, nil
-		})
-		if _, _, err = req.build(t.Context(), client, verifier); !errors.Is(err, errGoogle) || strings.Contains(err.Error(), refresh) {
-			t.Fatal("unsafe exchange error")
-		}
+		body, _ := json.Marshal(map[string]any{"access_token": access, "refresh_token": refresh, "expires_in": 3600})
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})}
+	data, remote, err := req.build(t.Context(), client, verifier)
+	conf := string(data["rclone.conf"])
+	if err != nil || !validCustom(conf, remote) || !strings.Contains(conf, access) || !strings.Contains(conf, refresh) || !strings.Contains(conf, `"expiry":`) || strings.Contains(conf, req.Code) || !strings.Contains(conf, "client_secret = "+req.ClientSecret) || !strings.Contains(conf, "remote = primary-base:backops-restic") {
+		t.Fatal("bad Drive configuration")
+	}
+	client.Transport = credentialTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(refresh))}, nil
+	})
+	if _, _, err = req.build(t.Context(), client, verifier); !errors.Is(err, errGoogle) || strings.Contains(err.Error(), refresh) {
+		t.Fatal("unsafe exchange error")
 	}
 }
 
@@ -263,5 +257,34 @@ func checkCredentialOnboarding(t *testing.T, db *store, c *pgx.Conn) {
 	var audit string
 	if err = c.QueryRow(ctx, "SELECT json_agg(a)::text FROM audit_log a WHERE actor='operator'").Scan(&audit); err != nil || !strings.Contains(audit, req.Reason) || strings.Contains(audit, req.SecretKey) || strings.Contains(audit, req.AccessKey) || strings.Contains(audit, "rclone.conf") {
 		t.Fatal("audit disclosure or missing reason")
+	}
+}
+
+func TestDriveClientRequired(t *testing.T) {
+	t.Setenv("LABOPS_MUTATIONS", "1")
+	h := (&server{mutations: true}).handler()
+	id, secret := rand.Text()+".apps.googleusercontent.com", rand.Text()
+	for _, pair := range [][2]string{{}, {id, ""}, {"", secret}, {id, "   "}, {"invalid", secret}, {id, secret}} {
+		for _, method := range []string{"GET", "POST"} {
+			req := credentialRequest{Mode: "google_drive", Reason: "Start Google Drive sign-in", ClientID: pair[0], ClientSecret: pair[1]}
+			raw, _ := json.Marshal(req)
+			r := httptest.NewRequest(method, "https://labops.invalid/api/backups/credentials/connect", bytes.NewReader(raw))
+			if method == "GET" {
+				r = httptest.NewRequest(method, "https://labops.invalid/api/backups/oauth/google/url?client_id="+url.QueryEscape(req.ClientID), nil)
+				r.Header.Set("X-OAuth-Client-Secret", req.ClientSecret)
+				r.Header.Set("X-Audit-Reason", req.Reason)
+			}
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("X-LabOps-User", "operator")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			want := 400
+			if pair[0] == id && pair[1] == secret {
+				want = 503
+			} // Valid credentials reach the unconfigured service.
+			if w.Code != want || strings.Contains(w.Body.String(), secret) || want == 400 && !strings.Contains(w.Body.String(), "Client Secret") {
+				t.Fatalf("%s: unexpected Drive validation response (status %d)", method, w.Code)
+			}
+		}
 	}
 }

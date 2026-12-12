@@ -24,11 +24,8 @@ import (
 const (
 	remoteTypeLabel = "backops.io/remote-type"
 	primaryRemote   = "primary-crypt:"
-	driveID         = "202264815644.apps.googleusercontent.com"
-	// Public installed-app credential from rclone/backend/drive/drive.go.
-	driveObscured  = "eX8GpZTVx3vxMWVkuuBdDWmAUE6rGhTwVrvG9GhllYccSdj2-mvHVg"
-	driveRedirect  = "http://127.0.0.1:53682/"
-	verifierCookie = "__Host-labops-drive"
+	driveRedirect   = "http://127.0.0.1:53682/"
+	verifierCookie  = "__Host-labops-drive"
 )
 
 var (
@@ -60,7 +57,7 @@ type credentialRequest struct {
 
 // Accept either an explicit mode or a single unambiguous provider payload.
 func (req *credentialRequest) selectMode() bool {
-	drive := req.Code != "" || req.ClientID != "" || req.ClientSecret != "" || req.Folder != ""
+	drive := req.Mode == "google_drive" || req.Code != "" || req.ClientID != "" || req.ClientSecret != "" || req.Folder != ""
 	s3 := req.Endpoint != "" || req.Bucket != "" || req.Region != "" || req.AccessKey != "" || req.SecretKey != "" || req.Prefix != ""
 	custom := req.Config != "" || req.Remote != ""
 	var mode string
@@ -135,9 +132,6 @@ func cryptPassword() string {
 }
 
 func driveURL(clientID, verifier string) string {
-	if clientID == "" {
-		clientID = driveID
-	}
 	hash := sha256.Sum256([]byte(verifier))
 	q := url.Values{
 		"client_id": {clientID}, "redirect_uri": {driveRedirect}, "response_type": {"code"},
@@ -147,21 +141,16 @@ func driveURL(clientID, verifier string) string {
 	return "https://accounts.google.com/o/oauth2/v2/auth?" + q.Encode()
 }
 
+func (req credentialRequest) validDriveClient() bool {
+	return clientIDPattern.MatchString(req.ClientID) && strings.TrimSpace(req.ClientSecret) != ""
+}
+
 func (req credentialRequest) driveConfig(ctx context.Context, client *http.Client, verifier string) (string, error) {
-	if client == nil || req.Code == "" || len(verifier) < 43 || (req.ClientID == "") != (req.ClientSecret == "") ||
-		req.ClientID != "" && !clientIDPattern.MatchString(req.ClientID) {
+	if client == nil || req.Code == "" || len(verifier) < 43 || !req.validDriveClient() {
 		return "", errInvalidBackup
 	}
 	id, secret := req.ClientID, req.ClientSecret
-	base := "type = drive\nscope = drive.file\n"
-	if id == "" {
-		id = driveID
-		buf, _ := base64.RawURLEncoding.DecodeString(driveObscured)
-		rcloneCTR(buf[:aes.BlockSize], buf[aes.BlockSize:])
-		secret = string(buf[aes.BlockSize:])
-	} else {
-		base += "client_id = " + id + "\nclient_secret = " + secret + "\n"
-	}
+	base := "type = drive\nscope = drive.file\nclient_id = " + id + "\nclient_secret = " + secret + "\n"
 	values := url.Values{"grant_type": {"authorization_code"}, "code": {req.Code}, "client_id": {id},
 		"client_secret": {secret}, "redirect_uri": {driveRedirect}, "code_verifier": {verifier}}
 	post, err := http.NewRequestWithContext(ctx, "POST", "https://oauth2.googleapis.com/token", strings.NewReader(values.Encode()))
@@ -362,7 +351,9 @@ func (s *server) credentialHandler(w http.ResponseWriter, r *http.Request) {
 		req.Reason = r.Header.Get("X-Audit-Reason")
 		if r.URL.Path == "/api/backups/oauth/google/url" {
 			req.ClientID = r.URL.Query().Get("client_id")
-			if req.ClientID != "" && !clientIDPattern.MatchString(req.ClientID) || r.URL.Query().Has("client_secret") {
+			req.Mode = "google_drive"
+			req.ClientSecret = r.Header.Get("X-OAuth-Client-Secret")
+			if r.URL.Query().Has("client_secret") {
 				writeJSONError(w, 400, "invalid client parameters")
 				return
 			}
@@ -374,6 +365,10 @@ func (s *server) credentialHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		writeJSONError(w, 400, "expected JSON")
+		return
+	}
+	if req.Mode == "google_drive" && !req.validDriveClient() {
+		writeJSONError(w, 400, "Enter a valid Google Desktop Client ID and Client Secret from your own Google Cloud project.")
 		return
 	}
 	req.Reason = strings.TrimSpace(req.Reason)
@@ -476,9 +471,9 @@ func (req credentialRequest) save(ctx context.Context, c *pgx.Conn, k *kubeClien
 			return nil, err
 		}
 		// Do not redirect an existing snapshot catalog to a different remote.
-		tag, err := tx.Exec(ctx, `UPDATE backup_remotes SET rclone_remote=$2,last_tested_at=NULL,last_test_status=NULL
+		tag, err := tx.Exec(ctx, `UPDATE backup_remotes SET rclone_remote=$2,oauth_client_id=$3,last_tested_at=NULL,last_test_status=NULL
  WHERE name=$1 AND enabled AND (rclone_remote=$2 OR NOT EXISTS(SELECT FROM backup_runs WHERE remote_name=$1 AND status IN ('partial','succeeded','paused_delta')))
- AND NOT EXISTS(SELECT FROM backup_remotes WHERE name<>$1 AND rclone_remote=$2)`, policy.Remote, remote)
+ AND NOT EXISTS(SELECT FROM backup_remotes WHERE name<>$1 AND rclone_remote=$2)`, policy.Remote, remote, req.ClientID)
 		if err != nil {
 			return nil, err
 		}

@@ -28,7 +28,8 @@ func migrateBackups(ctx context.Context, c *pgx.Conn) error {
 	if sql == "" {
 		return errors.New("missing backup migration")
 	}
-	_, err := c.Exec(ctx, sql)
+	_, err := c.Exec(ctx, sql+`
+ALTER TABLE backup_remotes ADD COLUMN IF NOT EXISTS oauth_client_id TEXT NOT NULL DEFAULT '';`)
 	return err
 }
 

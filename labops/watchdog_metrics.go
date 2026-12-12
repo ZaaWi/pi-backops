@@ -31,7 +31,7 @@ type metricSample struct {
 	Entity, EntityKey                    string
 	Value                                *float64
 	Display, Source, Cause, Trend, Error string
-	Fault                                bool
+	Fault, Unconfigured                  bool
 	CA                                   bool
 	Online                               bool
 	PaceEligible                         bool
@@ -472,6 +472,11 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 		}
 		return []metricSample{metricValue(entity, float64(count), display, cause, "Kubernetes API")}
 	case "cloud_backup_health", "cloud_backup_freshness":
+		if in.BackupUnconfigured {
+			sample := unavailable(entity, "Cloud storage credentials not configured")
+			sample.Unconfigured = true
+			return []metricSample{sample}
+		}
 		display := in.BackupStatus
 		fault := display == "failed" || display == "paused_delta"
 		if r.ID == "cloud_backup_freshness" {

@@ -108,25 +108,26 @@ type watchdog struct {
 }
 type reconnectDelta struct{ ts, count int64 }
 type watchdogInput struct {
-	BackupStatus string
-	BackupStale  bool
-	State        map[string]any
-	Usage        map[string]any
-	Plan         map[string]any
-	ActiveCycle  *CudyCycle
-	Events       []map[string]any
-	EventSummary map[string]any
-	Latest       map[string]int64
-	SensorValues map[string]float64
-	SensorErrors map[string]string
-	NodeMetrics  map[string]nodeMetric
-	RecentUsage  map[string]any
-	RollupLag    *int64
-	DirtySeries  int
-	Nodes        nodeList
-	Workloads    map[string]deploymentList
-	Jobs         backupJobList
-	Errors       map[string]string
+	BackupUnconfigured bool
+	BackupStatus       string
+	BackupStale        bool
+	State              map[string]any
+	Usage              map[string]any
+	Plan               map[string]any
+	ActiveCycle        *CudyCycle
+	Events             []map[string]any
+	EventSummary       map[string]any
+	Latest             map[string]int64
+	SensorValues       map[string]float64
+	SensorErrors       map[string]string
+	NodeMetrics        map[string]nodeMetric
+	RecentUsage        map[string]any
+	RollupLag          *int64
+	DirtySeries        int
+	Nodes              nodeList
+	Workloads          map[string]deploymentList
+	Jobs               backupJobList
+	Errors             map[string]string
 }
 type backupJobList struct {
 	Items []struct {
@@ -420,18 +421,7 @@ func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput 
 		}
 	}
 	if w.backups != nil && (enabled("cloud_backup_health") || enabled("cloud_backup_freshness")) {
-		c, err := w.backups.connect(ctx)
-		if err == nil {
-			err = c.QueryRow(ctx, `SELECT coalesce((SELECT status FROM backup_runs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1),'no completed runs'),
- s.enabled AND NOT EXISTS(SELECT FROM backup_runs WHERE status='succeeded' AND mode<>'verify_only' AND remote_name=s.active_remote AND finished_at>=now()-make_interval(hours=>s.freshness_hours))
- FROM backup_settings s`).Scan(&in.BackupStatus, &in.BackupStale)
-			c.Close(ctx)
-		}
-		if err != nil {
-			for _, id := range []string{"cloud_backup_health", "cloud_backup_freshness"} {
-				in.Errors[id] = "Backup state unavailable"
-			}
-		}
+		w.collectCloudBackup(ctx, &in)
 	}
 	database := databaseNamespace()
 	if enabled("postgres_backup_health") && !ignored[database] {
@@ -493,4 +483,26 @@ func watchdogCycleBounds(now time.Time, day int) (int64, int64) {
 	}
 	next := time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, cudyLocation)
 	return start.Unix(), boundary(next.Year(), next.Month()).Unix()
+}
+
+func (w *watchdog) collectCloudBackup(ctx context.Context, in *watchdogInput) {
+	if k, ok := w.api.(*kubeClient); ok {
+		doc, err := k.backupCredentials(ctx)
+		if err == nil && doc == nil {
+			in.BackupUnconfigured = true
+			return
+		}
+	}
+	c, err := w.backups.connect(ctx)
+	if err == nil {
+		err = c.QueryRow(ctx, `SELECT coalesce((SELECT status FROM backup_runs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1),'no completed runs'),
+ s.enabled AND NOT EXISTS(SELECT FROM backup_runs WHERE status='succeeded' AND mode<>'verify_only' AND remote_name=s.active_remote AND finished_at>=now()-make_interval(hours=>s.freshness_hours))
+ FROM backup_settings s`).Scan(&in.BackupStatus, &in.BackupStale)
+		c.Close(ctx)
+	}
+	if err != nil {
+		for _, id := range []string{"cloud_backup_health", "cloud_backup_freshness"} {
+			in.Errors[id] = "Backup state unavailable"
+		}
+	}
 }

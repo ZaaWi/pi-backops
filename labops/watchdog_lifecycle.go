@@ -262,20 +262,25 @@ func (w *watchdog) evaluate(ctx context.Context, now int64, p WatchdogPolicy, in
 							delete(st.Holds, cid)
 						}
 					}
-					if st.GapSince == 0 {
-						st.GapSince = now
-						st.Changed = now
-					}
-					if st.GapTicks == 0 || now-st.GapLastTick >= 30 {
-						st.GapTicks++
-						st.GapLastTick = now
-					}
-					if st.GapTicks >= 3 && now-st.GapSince >= 90 && !st.GapNotified {
-						d := reading.alarmDiagnostic
-						d.DurationSec = now - st.GapSince
-						w.event(ctx, now, r, key+":telemetry", "minor", "Telemetry unavailable for "+s.Entity+": "+reading.ProbableCause, d)
-						st.GapNotified = true
-						transition = true
+					if s.Unconfigured {
+						// Waiting for initial setup is not a telemetry outage.
+						st.GapSince, st.GapTicks, st.GapLastTick = 0, 0, 0
+					} else {
+						if st.GapSince == 0 {
+							st.GapSince = now
+							st.Changed = now
+						}
+						if st.GapTicks == 0 || now-st.GapLastTick >= 30 {
+							st.GapTicks++
+							st.GapLastTick = now
+						}
+						if st.GapTicks >= 3 && now-st.GapSince >= 90 && !st.GapNotified {
+							d := reading.alarmDiagnostic
+							d.DurationSec = now - st.GapSince
+							w.event(ctx, now, r, key+":telemetry", "minor", "Telemetry unavailable for "+s.Entity+": "+reading.ProbableCause, d)
+							st.GapNotified = true
+							transition = true
+						}
 					}
 				} else {
 					if st.GapNotified {

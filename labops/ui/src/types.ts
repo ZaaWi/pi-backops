@@ -307,7 +307,7 @@ export type BackupTarget = BackupSource & {
 
 export type BackupRemote = {
   name: string; label: string; rclone_remote: string; enabled: boolean;
-  last_tested_at?: string; last_test_status?: string;
+  oauth_client_id?: string; last_tested_at?: string; last_test_status?: string;
 };
 
 export type BackupOverview = {

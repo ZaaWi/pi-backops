@@ -880,3 +880,20 @@ func TestWatchdogCooldownSurvivesRecoveryAndRedisError(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudBackupUnconfigured(t *testing.T) {
+	for _, id := range []string{"cloud_backup_health", "cloud_backup_freshness"} {
+		w := isolatedWatchdog(id)
+		w.api = fakeCredentialAPI(t)
+		w.backups = &store{}
+		in := w.collect(t.Context(), w.policySnapshot())
+		in.BackupStale, in.BackupStatus = true, "failed"
+		for now := int64(1800000000); now <= 1800000180; now += 30 {
+			evalWatchdog(w, now, in)
+			c := w.checks[id]
+			if c.Status != "unavailable" || len(c.Readings) != 1 || c.Readings[0].ProbableCause != "Cloud storage credentials not configured" || len(w.alerts) != 0 {
+				t.Fatalf("%s: unexpected check %+v, alerts %d", id, c, len(w.alerts))
+			}
+		}
+	}
+}

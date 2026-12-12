@@ -285,6 +285,8 @@ const modes = {
   custom_rclone: 'Custom rclone.conf',
 };
 
+const driveRedirect = 'http://127.0.0.1:53682/';
+
 function ConnectRemote({ data, locked }: Actions) {
   const [status, setStatus] = useState<CredentialStatus>();
   const [mode, setMode] = useState<CredentialMode>('google_drive');
@@ -295,6 +297,8 @@ function ConnectRemote({ data, locked }: Actions) {
   const [error, fail] = useState('');
   const [bundle, setBundle] = useState('');
   const active = data.remotes.find((m) => m.name === data.settings.active_remote);
+  const clientID = values.client_id ?? active?.oauth_client_id ?? '';
+  const driveReady = clientID.trim() && values.client_secret?.trim();
   const configured = status?.has_rclone_conf && status.has_restic_password;
   const disabled = locked || busy || !status || active?.last_test_status === 'queued';
   const validReason = auditReasonLength(reason) >= 4;
@@ -302,7 +306,7 @@ function ConnectRemote({ data, locked }: Actions) {
     mode === 's3'
       ? ['endpoint', 'bucket', 'region', 'access_key_id', 'secret_access_key'].every((k) => values[k]?.trim())
       : mode === 'google_drive'
-        ? values.auth_code?.trim()
+        ? driveReady && values.auth_code?.trim()
         : values.rclone_conf?.trim();
 
   async function refresh() {
@@ -347,7 +351,7 @@ function ConnectRemote({ data, locked }: Actions) {
           type={secret ? 'password' : 'text'}
           autoComplete="off"
           spellcheck={false}
-          value={values[key] || ''}
+          value={key === 'client_id' ? clientID : values[key] || ''}
           placeholder={placeholder}
           onInput={(e) => edit({ ...values, [key]: e.currentTarget.value })}
         />
@@ -364,7 +368,7 @@ function ConnectRemote({ data, locked }: Actions) {
     tab.opener = null;
     setBusy(true);
     try {
-      const { url } = await api.googleSignIn(values.client_id || '');
+      const { url } = await api.googleSignIn(clientID.trim(), values.client_secret.trim());
       if (new URL(url).origin !== 'https://accounts.google.com') throw new Error('Invalid sign-in URL');
       tab.location.replace(url);
       notify('Complete consent, then copy the code from the address bar within 10 minutes.');
@@ -394,6 +398,8 @@ function ConnectRemote({ data, locked }: Actions) {
       } else {
         const payload = { ...values };
         if (mode === 'google_drive') {
+          payload.client_id = clientID.trim();
+          payload.client_secret = payload.client_secret.trim();
           const code = payload.auth_code.trim();
           payload.auth_code = code.startsWith('http://')
             ? new URL(code).searchParams.get('code') || ''
@@ -552,30 +558,46 @@ function ConnectRemote({ data, locked }: Actions) {
                 )}
                 {mode === 'google_drive' && (
                   <>
-                    <details>
-                      <summary>Optional Google desktop client</summary>
-                      <div className="backup-fields">
-                        {field('client_id', 'Client ID')}
-                        {field('client_secret', 'Client Secret', true)}
-                      </div>
-                    </details>
+                    <ol>
+                      <li>In <a href="https://console.cloud.google.com/" target="_blank" rel="noreferrer">Google Cloud Console</a>,
+                        enable <strong>Google Drive API</strong>. Set the OAuth consent screen to <strong>External</strong> (Testing)
+                        and add your Google account under <strong>Test users</strong>.</li>
+                      <li>Create an <strong>OAuth client ID</strong> for a <strong>Desktop app</strong>.
+                        Desktop clients allow this loopback redirect automatically. If prompted, register it exactly as shown.</li>
+                      <li>Enter your Client ID and Client Secret, then click <strong>Open Google Sign-In</strong>.
+                        Paste the code or redirect URL and click <strong>Connect &amp; Initialize Repository</strong>.</li>
+                    </ol>
                     <div className="backup-actions">
-                      <strong>1</strong>
+                      <label>Redirect URI<input readOnly value={driveRedirect} /></label>
+                      <button type="button" className="btn" onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(driveRedirect);
+                          notify('Redirect URI copied.');
+                        } catch {
+                          fail('Select the redirect URI and copy it manually.');
+                        }
+                      }}>Copy Redirect URI</button>
+                    </div>
+                    <div className="backup-fields">
+                      {field('client_id', 'Client ID')}
+                      {field('client_secret', 'Client Secret', true)}
+                    </div>
+                    <div className="backup-actions">
                       <button
                         type="button"
                         className="btn"
-                        disabled={!!values.client_id !== !!values.client_secret}
+                        disabled={!driveReady}
                         onClick={() => void signIn()}
                       >
                         Open Google Sign-In
                       </button>
                     </div>
                     <p>
-                      <strong>2</strong> After consent, the loopback page may fail to load. Paste its full
+                      After consent, the loopback page may fail to load. Paste its full
                       address or the code below.
                     </p>
                     <div className="backup-fields">
-                      {field('auth_code', 'Authorization Code', true)}
+                      {field('auth_code', 'Authorization Code or Redirect URL', true)}
                       {field('folder_name', 'Folder Name', false, 'backops-restic')}
                     </div>
                   </>

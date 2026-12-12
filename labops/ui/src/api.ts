@@ -25,8 +25,8 @@ class ApiError extends Error {
   }
 }
 
-async function getJSON<T>(url: string, reason?: string): Promise<T> {
-  const response = await fetch(url, { cache: 'no-store', headers: reason ? { 'X-Audit-Reason': reason } : {} });
+async function getJSON<T>(url: string, reason?: string, headers: Record<string, string> = {}): Promise<T> {
+  const response = await fetch(url, { cache: 'no-store', redirect: 'error', headers: reason ? { ...headers, 'X-Audit-Reason': reason } : headers });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new ApiError(response.status, (body && body.error) || `HTTP ${response.status}`);
@@ -52,8 +52,9 @@ async function mutateJSON<T>(method: 'POST' | 'PUT' | 'DELETE', url: string, bod
 export const api = {
   credentialStatus: () =>
     getJSON<CredentialStatus>('/api/backups/credentials/status', 'Inspect backup credential status'),
-  googleSignIn: (id: string) =>
-    getJSON<{ url: string }>('/api/backups/oauth/google/url' + (id ? '?client_id=' + encodeURIComponent(id) : ''), 'Start Google Drive sign-in'),
+  googleSignIn: (id: string, secret: string) =>
+    getJSON<{ url: string }>('/api/backups/oauth/google/url?client_id=' + encodeURIComponent(id),
+      'Start Google Drive sign-in', { 'X-OAuth-Client-Secret': secret }),
   connectRemote: (body: Record<string, unknown>) =>
     mutateJSON<CredentialResult>('POST', '/api/backups/credentials/connect', body),
   testRepository: (reason: string) =>
