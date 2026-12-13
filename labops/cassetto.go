@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -30,26 +32,30 @@ func (p cassettoPolicy) valid() bool {
 
 // Explicit allowlist. Never relay remote responses or diagnostic strings verbatim.
 type cassettoStatus struct {
-	Reachable   bool           `json:"reachable"`
-	Connected   bool           `json:"cloud_connected"`
-	Policy      cassettoPolicy `json:"policy"`
-	Staged      int64          `json:"staged"`
-	Errors      int64          `json:"errors"`
-	Syncing     int64          `json:"syncing"`
-	Queued      int64          `json:"queued"`
-	StagedBytes int64          `json:"staged_bytes"`
-	HotBytes    int64          `json:"hot_bytes"`
-	Total       int64          `json:"pvc_total_bytes"`
-	Free        *int64         `json:"pvc_free_bytes"`
-	Usage       *float64       `json:"pvc_used_pct"`
-	Oldest      *time.Time     `json:"oldest_staged_at"`
-	Started     *time.Time     `json:"last_sync_started_at"`
-	Finished    *time.Time     `json:"last_sync_finished_at"`
-	Result      string         `json:"last_sync_status"`
-	Error       string         `json:"last_sync_error"`
+	HasSavedRemote  bool           `json:"has_saved_remote"`
+	BackupAvailable bool           `json:"backup_remote_available"`
+	BackupType      string         `json:"backup_remote_type"`
+	Reachable       bool           `json:"reachable"`
+	Connected       bool           `json:"cloud_connected"`
+	Policy          cassettoPolicy `json:"policy"`
+	Staged          int64          `json:"staged"`
+	Errors          int64          `json:"errors"`
+	Syncing         int64          `json:"syncing"`
+	Queued          int64          `json:"queued"`
+	StagedBytes     int64          `json:"staged_bytes"`
+	HotBytes        int64          `json:"hot_bytes"`
+	Total           int64          `json:"pvc_total_bytes"`
+	Free            *int64         `json:"pvc_free_bytes"`
+	Usage           *float64       `json:"pvc_used_pct"`
+	Oldest          *time.Time     `json:"oldest_staged_at"`
+	Started         *time.Time     `json:"last_sync_started_at"`
+	Finished        *time.Time     `json:"last_sync_finished_at"`
+	Result          string         `json:"last_sync_status"`
+	Error           string         `json:"last_sync_error"`
 }
 
 type cassettoConfig struct {
+	HasSavedRemote bool `json:"has_saved_remote"`
 	cassettoPolicy
 	Connected bool `json:"cloud_connected"`
 }
@@ -101,6 +107,8 @@ func (c *cassettoClient) status(ctx context.Context) cassettoStatus {
 		return cassettoStatus{}
 	}
 	st.Reachable = true
+	st.HasSavedRemote = st.HasSavedRemote && cfg.HasSavedRemote
+	st.BackupAvailable, st.BackupType = false, ""
 	st.Connected = st.Connected && cfg.Connected
 	st.Policy = cfg.cassettoPolicy
 	st.Queued = st.Staged + st.Errors
@@ -119,12 +127,77 @@ func (c *cassettoClient) status(ctx context.Context) cassettoStatus {
 	return st
 }
 
+const vaultFolder = "dimora-cassetto"
+
+type sharedRemote struct {
+	base                     map[string]string
+	kind, backupPath, bucket string
+}
+
+func (s *server) sharedRemote(ctx context.Context) sharedRemote {
+	k, ok := s.api.(*kubeClient)
+	if !ok {
+		return sharedRemote{}
+	}
+	doc, err := k.backupCredentials(ctx)
+	if err != nil || doc == nil {
+		return sharedRemote{}
+	}
+	return backupBase(string(doc.Data["rclone.conf"]))
+}
+
+func backupBase(config string) sharedRemote {
+	sections := cloudSections(config)
+	name, path := "primary-base", ""
+	if crypt := sections["primary-crypt"]; crypt != nil {
+		if crypt["type"] != "crypt" {
+			return sharedRemote{}
+		}
+		name, path, _ = strings.Cut(crypt["remote"], ":")
+	}
+	base := sections[name]
+	r := sharedRemote{base: base, kind: base["type"], backupPath: strings.Trim(path, "/")}
+	switch r.kind {
+	case "crypt", "":
+		return sharedRemote{}
+	case "drive":
+		if base["token"] == "" {
+			return sharedRemote{}
+		}
+		r.kind = "google_drive"
+	case "s3", "b2":
+		bucket, prefix, ok := strings.Cut(r.backupPath, "/")
+		if !ok || bucket == "" || prefix == "" {
+			return sharedRemote{}
+		}
+		r.bucket, r.backupPath = bucket+"/", prefix
+	}
+	return r
+}
+
+func (r sharedRemote) vaultConfig(folder string) (string, error) {
+	if folder == "" {
+		folder = vaultFolder
+	}
+	// Keep the vault outside the backup tree, including on case-insensitive providers.
+	path, backup := strings.ToLower(folder)+"/", strings.ToLower(r.backupPath)+"/"
+	if r.base == nil || len(folder) > 255 || !folderPattern.MatchString(folder) || strings.TrimSpace(folder) != folder ||
+		strings.Contains(folder, " /") || strings.HasPrefix(path, backup) || strings.HasPrefix(backup, path) {
+		return "", errInvalidBackup
+	}
+	var b strings.Builder
+	b.WriteString("[primary-base]\n")
+	for _, key := range slices.Sorted(maps.Keys(r.base)) {
+		fmt.Fprintf(&b, "%s = %s\n", key, r.base[key])
+	}
+	return b.String() + cryptSection("cassetto-crypt", "primary-base:"+r.bucket+folder), nil
+}
+
 func (req credentialRequest) vaultConfig(ctx context.Context, client *http.Client, verifier string) (string, error) {
-	const folder = "dimora-cassetto"
 	if !req.selectMode() || req.Password != "" || req.Init || req.Replace != "" || req.Reason != "" {
 		return "", errInvalidBackup
 	}
-	config, remote, err := req.rcloneConfig(ctx, client, verifier, folder, "cassetto-crypt")
+	config, remote, err := req.rcloneConfig(ctx, client, verifier, vaultFolder, "cassetto-crypt")
 	if err != nil {
 		return "", err
 	}
@@ -133,7 +206,7 @@ func (req credentialRequest) vaultConfig(ctx context.Context, client *http.Clien
 			return "", errInvalidBackup
 		}
 		if strings.HasSuffix(remote, ":") {
-			remote += folder
+			remote += vaultFolder
 		}
 		config += cryptSection("cassetto-crypt", remote)
 		if !validCustom(config, "cassetto-crypt:") {
@@ -160,7 +233,10 @@ func (s *server) cassettoHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if r.Method == "GET" || r.Method == "HEAD" {
-		writeJSON(w, 200, s.cassetto.status(ctx))
+		st := s.cassetto.status(ctx)
+		remote := s.sharedRemote(ctx)
+		st.BackupAvailable, st.BackupType = remote.base != nil, remote.kind
+		writeJSON(w, 200, st)
 		return
 	}
 	if !s.mutations || os.Getenv("LABOPS_MUTATIONS") != "1" {
@@ -229,6 +305,10 @@ func (s *server) cassettoHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if credentials == (credentialRequest{Mode: "resume"}) {
+			if !cfg.HasSavedRemote {
+				writeJSONError(w, 409, "no saved cloud connection")
+				return
+			}
 			entry.Field = "resume"
 			body = map[string]bool{"cloud_connected": true}
 		}
@@ -240,15 +320,32 @@ func (s *server) cassettoHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	var config string
 	if field == "connect" && body == nil {
-		var verifier string
-		if cookie, err := r.Cookie(verifierCookie); err == nil {
-			verifier = cookie.Value
-		}
 		var err error
-		config, err = credentials.vaultConfig(ctx, s.http, verifier)
-		if err != nil {
-			writeJSONError(w, 400, "check provider settings or restart Google sign-in")
-			return
+		if credentials.Mode == "inherit_backup" {
+			if credentials != (credentialRequest{Mode: "inherit_backup", Folder: credentials.Folder}) {
+				writeJSONError(w, 400, "unexpected shared remote settings")
+				return
+			}
+			remote := s.sharedRemote(ctx)
+			if remote.base == nil {
+				writeJSONError(w, 409, "shared backup remote unavailable")
+				return
+			}
+			config, err = remote.vaultConfig(credentials.Folder)
+			if err != nil {
+				writeJSONError(w, 400, "choose a valid folder outside the backup path")
+				return
+			}
+		} else {
+			var verifier string
+			if cookie, err := r.Cookie(verifierCookie); err == nil {
+				verifier = cookie.Value
+			}
+			config, err = credentials.vaultConfig(ctx, s.http, verifier)
+			if err != nil {
+				writeJSONError(w, 400, "check provider settings or restart Google sign-in")
+				return
+			}
 		}
 		if credentials.Mode == "google_drive" {
 			http.SetCookie(w, &http.Cookie{Name: verifierCookie, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})

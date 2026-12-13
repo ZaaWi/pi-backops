@@ -25,10 +25,14 @@ come from [the vault contract](../k8s/labops-db-credentials.example.yaml).
 
 ## Cassetto
 
-Open **Backups → Cassetto** to configure the family phone vault. The
-operator can reuse the backup Google Desktop OAuth client, supply an S3/R2
-bucket, or import a supported rclone cloud remote and path. Choose a fresh
-folder on a provider with checksum support. Save the one-time
+Open **Operations → Cassetto** (`#/cassetto`). Choose **Use Shared Backup
+Remote (Google Drive)** to reuse the authorization in `backops/backup-credentials`.
+LabOps copies the base remote into Dimora with fresh encryption keys. Use a new
+folder outside the backup tree (default `dimora-cassetto`). Later changes to
+the backup Secret do not update Dimora's copy.
+
+**Use Separate Account** offers Google Drive sign-in, S3/R2 and custom rclone
+configuration. Choose a provider with checksum support. Save the one-time
 `cassetto-recovery.txt` in a password manager. Keep the Dimora database and
 volume backups for metadata and pending originals.
 

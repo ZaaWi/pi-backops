@@ -354,6 +354,9 @@ export interface CassettoPolicy {
 }
 
 export interface CassettoStatus {
+  has_saved_remote: boolean;
+  backup_remote_available: boolean;
+  backup_remote_type: string;
   reachable: boolean;
   cloud_connected: boolean;
   policy: CassettoPolicy;

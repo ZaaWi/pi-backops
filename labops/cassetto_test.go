@@ -70,18 +70,18 @@ func TestCassettoAPI(t *testing.T) {
 	t.Setenv("DIMORA_OPS_URL", "")
 	audit := &watchdogMemoryStore{}
 	c := newCassettoClient()
-	connected := false
+	connected, saved := false, false
 	var writes []map[string]any
 	c.http.Transport = credentialTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("Authorization") != "Bearer "+token || r.Host != "home-keep.dimora.svc.cluster.local:8080" {
 			t.Fatal("wrong ops auth or host")
 		}
 		code := 200
-		var response any = map[string]any{"cloud_connected": connected, "sync_enabled": true, "timezone": "Africa/Tripoli", "window_start": "02:15", "window_end": "07:00", "bwlimit_kbps": 1500, "hot_cache_cap_gb": 28, "rclone_conf": private}
+		var response any = map[string]any{"has_saved_remote": saved, "cloud_connected": connected, "sync_enabled": true, "timezone": "Africa/Tripoli", "window_start": "02:15", "window_end": "07:00", "bwlimit_kbps": 1500, "hot_cache_cap_gb": 28, "rclone_conf": private}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/internal/cassetto/config":
 		case "GET /api/internal/cassetto/status":
-			response = map[string]any{"cloud_connected": connected, "staged": 2, "errors": 1, "pvc_total_bytes": 100, "pvc_free_bytes": 15, "last_sync_status": "error", "last_sync_error": private, "filename": private}
+			response = map[string]any{"has_saved_remote": saved, "cloud_connected": connected, "staged": 2, "errors": 1, "pvc_total_bytes": 100, "pvc_free_bytes": 15, "last_sync_status": "error", "last_sync_error": private, "filename": private}
 		case "PUT /api/internal/cassetto/config", "POST /api/internal/cassetto/actions":
 			var body map[string]any
 			if json.NewDecoder(r.Body).Decode(&body) != nil {
@@ -96,7 +96,8 @@ func TestCassettoAPI(t *testing.T) {
 		}
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(string(mustRaw(response))))}, nil
 	})
-	handler := (&server{st: audit, mutations: true, cassetto: c}).handler()
+	k := fakeCredentialAPI(t)
+	handler := (&server{api: k, st: audit, mutations: true, cassetto: c}).handler()
 	call := func(method, path, body string, want int) string {
 		t.Helper()
 		r := httptest.NewRequest(method, "https://labops.pi/api/cassetto/"+path, strings.NewReader(body))
@@ -135,9 +136,35 @@ func TestCassettoAPI(t *testing.T) {
 	if len(writes) != 4 || writes[1]["window_end"] != "09:00" || writes[1]["cloud_connected"] != nil || writes[2]["action"] != "sync_now" || writes[3]["cloud_connected"] != false || len(audit.rows) != 4 || strings.Contains(string(mustRaw(audit.rows)), private) {
 		t.Fatal("incorrect forwarding or audit")
 	}
+	connected = false
+	call("POST", "connect", `{"mode":"resume"}`, 409)
+	call("POST", "connect", `{"mode":"inherit_backup"}`, 409)
+	conf := "[primary-base]\ntype = drive\nscope = drive.file\ntoken = " + private + "\n[primary-crypt]\ntype = crypt\nremote = primary-base:pi-backup\npassword = original-key"
+	if err := k.CreateOrUpdateSecret(t.Context(), "google_drive", "", []byte(conf), []byte("restic-secret")); err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal([]byte(call("GET", "status", "", 200)), &st) != nil || !st.BackupAvailable || st.BackupType != "google_drive" || st.HasSavedRemote || st.Connected {
+		t.Fatal("invalid disconnected status")
+	}
+	call("POST", "connect", `{"mode":"inherit_backup","auth_code":"unexpected"}`, 400)
+	call("POST", "connect", `{"mode":"inherit_backup","folder_name":"pi-backup"}`, 400)
+	bundle = call("POST", "connect", `{"mode":"inherit_backup"}`, 200)
+	config := writes[4]["rclone_conf"].(string)
+	if json.Unmarshal([]byte(bundle), &data) != nil || data["recovery_bundle"] != recoveryInstructions+config || !strings.Contains(config, private) || !strings.Contains(config, "scope = drive.file") || !strings.Contains(config, "remote = primary-base:dimora-cassetto") || strings.Contains(bundle, "original-key") || strings.Contains(bundle, "restic-secret") || strings.Contains(string(mustRaw(audit.rows)), private) {
+		t.Fatal("incorrect inheritance or credential disclosure")
+	}
+	saved = true
+	if json.Unmarshal([]byte(call("GET", "status", "", 200)), &st) != nil || !st.HasSavedRemote {
+		t.Fatal("saved remote missing")
+	}
+	call("POST", "connect", `{"mode":"resume"}`, 200)
+	if writes[5]["cloud_connected"] != true || len(writes[5]) != 1 {
+		t.Fatal("resume changed config")
+	}
+	connected = true
 	audit.fail = true
 	call("POST", "actions", `{"action":"evict_cache"}`, 503)
-	if len(writes) != 4 {
+	if len(writes) != 6 {
 		t.Fatal("unaudited action")
 	}
 	c.token = ""
@@ -205,6 +232,26 @@ func TestCassettoWatchdog(t *testing.T) {
 			if w.checks[syncID].Status != "unavailable" || w.checks[syncID].Severity != "" || len(w.alerts) != 1 || w.statusSummary(now+21600).Cassetto != nil {
 				t.Fatal("stale alarm after disconnect")
 			}
+		}
+	}
+}
+
+func TestSharedRemote(t *testing.T) {
+	raw := "[another]\ntype=drive\ntoken=unused\n[cloud]\ntype=drive\ntoken=sample\n[primary-crypt]\ntype=crypt\nremote=cloud:pi-backup\npassword=previous-backup-key"
+	remote := backupBase(raw)
+	a, err := remote.vaultConfig("phone photos")
+	b, err2 := remote.vaultConfig("phone photos")
+	if err != nil || err2 != nil || a == b || !validCustom(a, "cassetto-crypt:") || !strings.Contains(a, "remote = primary-base:phone photos\n") || strings.Contains(a, "unused") || strings.Contains(a, "previous-backup-key") || len(cloudSections(a)) != 2 {
+		t.Fatal("bad vault isolation")
+	}
+	for _, path := range []string{"../backup", "/absolute", "x/../y", "x//y", "x\n[evil]", " folder", "x:drive", "PI-backup/photos", "x /y"} {
+		if _, err := remote.vaultConfig(path); err == nil {
+			t.Fatal("accepted unsafe path", path)
+		}
+	}
+	for _, config := range []string{"", "[primary-base]\ntype=local", "[primary-base]\ntype=drive", raw + "\ncommand=unsafe", raw + "\n[cloud]\ntype=drive"} {
+		if backupBase(config).base != nil {
+			t.Fatal("unsafe remote available")
 		}
 	}
 }

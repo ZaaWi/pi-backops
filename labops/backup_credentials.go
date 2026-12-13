@@ -257,8 +257,13 @@ func (req credentialRequest) build(ctx context.Context, client *http.Client, ver
 // mounted sources, so local paths, executable helpers and arbitrary backend
 // overrides must never be selectable from the UI.
 func validCustom(config, remote string) bool {
-	if !remotePath.MatchString(remote) || strings.ContainsRune(config, 0) {
-		return false
+	name, _, _ := strings.Cut(remote, ":")
+	return remotePath.MatchString(remote) && cloudSections(config)[name] != nil
+}
+
+func cloudSections(config string) map[string]map[string]string {
+	if strings.ContainsRune(config, 0) {
+		return nil
 	}
 	sections := map[string]map[string]string{}
 	var current map[string]string
@@ -270,7 +275,7 @@ func validCustom(config, remote string) bool {
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			name := line[1 : len(line)-1]
 			if !remotePath.MatchString(name+":") || sections[name] != nil {
-				return false
+				return nil
 			}
 			current = map[string]string{}
 			sections[name] = current
@@ -279,10 +284,10 @@ func validCustom(config, remote string) bool {
 		k, v, ok := strings.Cut(line, "=")
 		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
 		if !ok || current == nil || strings.ContainsRune(v, '\r') {
-			return false
+			return nil
 		}
 		if _, dup := current[k]; dup {
-			return false
+			return nil
 		}
 		switch k {
 		case "type", "remote", "password", "password2", "filename_encryption", "directory_name_encryption", "filename_encoding", "suffix",
@@ -290,34 +295,30 @@ func validCustom(config, remote string) bool {
 			"client_id", "client_secret", "scope", "token", "root_folder_id", "team_drive", "drive_id", "drive_type", "account", "key", "hard_delete", "chunk_size":
 		case "endpoint":
 			if !validEndpoint(v) {
-				return false
+				return nil
 			}
 		case "env_auth":
 			if v != "false" {
-				return false
+				return nil
 			}
 		default:
-			return false
+			return nil
 		}
 		current[k] = v
-	}
-	name, _, _ := strings.Cut(remote, ":")
-	if sections[name] == nil {
-		return false
 	}
 	for _, section := range sections {
 		switch section["type"] {
 		case "crypt":
 			target, _, ok := strings.Cut(section["remote"], ":")
 			if !ok || sections[target] == nil || sections[target]["type"] == "crypt" || section["password"] == "" {
-				return false
+				return nil
 			}
 		case "b2", "s3", "drive", "onedrive", "dropbox":
 		default:
-			return false
+			return nil
 		}
 	}
-	return true
+	return sections
 }
 
 // Reasons are public audit text. Reject credentials pasted into that field.

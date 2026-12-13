@@ -368,10 +368,10 @@ code { padding: 3px 6px; border-radius: 5px; background: #f2f4f7; color: #475467
 .backup-tabs .btn[aria-pressed=true] { background: var(--surface); color: var(--accent); box-shadow: var(--shadow); }
 .backup-fields { padding: 16px 18px; display: grid; gap: 14px; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); align-items: end; }
 .backup-fields label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); font-weight: 650; }
-.backups :is(input:not([type=checkbox]),select) { width: 100%; min-width: 126px; border: 1px solid var(--line-strong); border-radius: 7px; padding: 8px; color: var(--ink); background: var(--surface); font-size: 13px; }
-.backups input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
-.backups .backup-fields .toggle-row { display: flex; align-items: center; min-height: 34px; }
-.backups .panel-header { flex-wrap: wrap; }
+:is(.backups, .cassetto) :is(input:not([type=checkbox]),select) { width: 100%; min-width: 126px; border: 1px solid var(--line-strong); border-radius: 7px; padding: 8px; color: var(--ink); background: var(--surface); font-size: 13px; }
+:is(.backups, .cassetto) input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
+:is(.backups, .cassetto) .backup-fields .toggle-row { display: flex; align-items: center; min-height: 34px; }
+:is(.backups, .cassetto) .panel-header { flex-wrap: wrap; }
 .backups .panel-header select { width: auto; }
 .backups .backup-notice { margin: 12px 0; font-size: 13px; color: var(--accent); }
 .backups .backup-error { color: var(--bad); }
@@ -390,3 +390,21 @@ code { padding: 3px 6px; border-radius: 5px; background: #f2f4f7; color: #475467
 .cassetto-dialog { width: min(760px, 95vw); padding: 0; border: 0; border-radius: 12px; color: var(--ink); background: var(--surface); }
 .cassetto-dialog::backdrop { background: rgb(12 22 45 / 55%); }
 .cassetto-dialog .panel { margin: 0; }
+
+.cassetto .stats { grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); }
+.cassetto .stat-value { font-size: 20px; line-height: 1.2; }
+.cassetto .panel-body { padding: 18px; }
+.cassetto .backup-fields { grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); }
+.cassetto fieldset { border: 0; min-width: 0; margin: 0; padding: 0; }
+.cassetto .cloud-hint { margin: 0 0 16px; }
+.cassetto .cloud-setup { align-items: end; }
+.cassetto .cloud-setup label { display: grid; gap: 6px; font-size: 12px; font-weight: 650; flex: 1 1 180px; max-width: 320px; }
+.cassetto .backup-error, .cassetto .backup-notice { margin: 14px 0 0; padding: 12px; border-radius: 8px; background: var(--canvas); color: var(--accent); }
+.cassetto .backup-error { background: var(--bad-soft); color: var(--bad); border-left: 3px solid currentColor; }
+.cassetto form.panel { container-type: inline-size; }
+@container (min-width: 635px) {
+  .cassetto form .backup-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (min-width: 1190px) {
+  .cassetto form .backup-fields { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
