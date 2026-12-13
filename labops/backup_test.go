@@ -159,11 +159,13 @@ func TestWatchdogV3ToV4Backups(t *testing.T) {
 	p := defaultWatchdogPolicy()
 	p.SchemaVersion = 3
 	p.MutedUntil = 123
+	delete(p.Rules, "cassetto_sync_health")
+	delete(p.Rules, "cassetto_storage_budget")
 	delete(p.Rules, "cloud_backup_health")
 	delete(p.Rules, "cloud_backup_freshness")
 	raw, _ := json.Marshal(p)
 	p, changed, err := migrateWatchdogPolicy(raw)
-	if err != nil || !changed || p.SchemaVersion != 4 || p.MutedUntil != 123 {
+	if err != nil || !changed || p.SchemaVersion != watchdogPolicySchema || p.MutedUntil != 123 {
 		t.Fatal(err, p.SchemaVersion)
 	}
 	raw, _ = json.Marshal(p)

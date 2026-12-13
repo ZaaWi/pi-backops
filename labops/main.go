@@ -264,6 +264,8 @@ type overview struct {
 }
 
 type server struct {
+	cassetto          *cassettoClient
+	cassettoMu        sync.Mutex
 	backups           *store
 	api               kubeReader
 	writer            kubeWriter
@@ -300,6 +302,8 @@ func initControl(api kubeReader) (*server, error) {
 		server.mutations = envBool("LABOPS_MUTATIONS")
 	}
 	server.watchdog = newWatchdog(api, runtime.rdb, env("IOT_API_URL", "http://api-server:8080"))
+	server.cassetto = newCassettoClient()
+	server.watchdog.cassetto = server.cassetto
 	server.watchdog.backups = runtime
 	server.watchdog.initializing = true
 	return server, nil
@@ -449,6 +453,9 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	backupRoutes(mux, s)
+	for _, route := range []string{"GET /api/cassetto/status", "POST /api/cassetto/connect", "PUT /api/cassetto/policy", "POST /api/cassetto/actions"} {
+		mux.HandleFunc(route, s.cassettoHandler)
+	}
 	mux.HandleFunc("/healthz", s.healthz)
 	mux.HandleFunc("/readyz", s.healthz)
 	mux.HandleFunc("/api/overview", s.overview)

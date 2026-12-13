@@ -318,11 +318,14 @@ func TestWatchdogCatalogAndRealShapes(t *testing.T) {
 	w := newWatchdog(nil, nil, "")
 	now := int64(1800000000)
 	evalWatchdog(w, now, watchdogFixture(now))
-	if len(w.checks) != 21 {
+	if len(w.checks) != 23 {
 		t.Fatal(len(w.checks))
 	}
 	for id, c := range w.checks {
 		want := "healthy"
+		if strings.HasPrefix(id, "cassetto_") {
+			want = "unavailable"
+		}
 		if id == "ambient_light" || id == "cudy_wired_wan" {
 			want = "disabled"
 		}

@@ -67,6 +67,14 @@ spec:
               value: http://opencode.llm-router.svc.cluster.local:4096
             - name: SIGNAL_API_URL
               value: http://signal-api.backops.svc.cluster.local:8080
+            - name: DIMORA_OPS_URL
+              value: http://home-keep.dimora.svc.cluster.local:8080
+            - name: CASSETTO_OPS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: labops-db-credentials
+                  key: CASSETTO_OPS_TOKEN
+                  optional: true
             - name: IOT_API_URL
               value: http://api-server.pi-mix.svc.cluster.local:8080
             - name: DATABASE_NAMESPACE

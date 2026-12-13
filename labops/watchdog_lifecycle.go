@@ -251,7 +251,10 @@ func (w *watchdog) evaluate(ctx context.Context, now int64, p WatchdogPolicy, in
 					reading.Value = nil
 					reading.Status = "unavailable"
 					reading.DisplayValue = "Unavailable"
-					reading.Severity = st.Severity
+					// Keep the latch for recovery without advertising a stale vault alarm.
+					if r.Category != "cassetto" {
+						reading.Severity = st.Severity
+					}
 					reading.ProbableCause = s.Error
 					if reading.ProbableCause == "" {
 						reading.ProbableCause = "Missing or invalid metric sample"

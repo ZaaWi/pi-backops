@@ -2396,6 +2396,10 @@ def format_lab_status(snapshot: dict) -> str:
     else:
         trusted = sum(bool(client.get("trusted")) for client in clients)
         lines.append(f"Devices: {len(clients)} connected ({trusted} trusted, {len(clients) - trusted} unknown)")
+    vault = status_section(snapshot, "cassetto")
+    if vault.get("cloud_connected") is True:
+        schedule = "enabled" if (vault.get("policy") or {}).get("sync_enabled") else "disabled"
+        lines.append(f"Cassetto: {status_value(vault.get('queued'), digits=0)} queued · sync {schedule} · last {vault.get('last_sync_status', 'unknown')}")
     watchdog = status_section(snapshot, "watchdog")
     counts = watchdog.get("counts")
     if not isinstance(counts, dict):

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -80,11 +82,27 @@ func TestLabOpsAndIntegrationsPolicyPeers(t *testing.T) {
 		Metadata struct{ Name, Namespace string }
 		Spec     struct{ Ingress, Egress []rule }
 	}
-	policies := readManifest[policy](t, "../k8s/networkpolicies.yaml")
+	manifest := "../k8s/networkpolicies.yaml"
+	// Container builds copy only the source policies. Exercise the complete
+	// Kustomize output when the CLI and repository are available.
+	if kubectl, err := exec.LookPath("kubectl"); err == nil {
+		if _, err := os.Stat("../k8s/kustomization.yaml"); err == nil {
+			rendered, err := exec.Command(kubectl, "kustomize", "../k8s").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest = filepath.Join(t.TempDir(), "rendered.yaml")
+			if err := os.WriteFile(manifest, rendered, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	policies := readManifest[policy](t, manifest)
 	for _, check := range []struct {
 		policy, direction, namespace, label, name string
 		port                                      int
 	}{
+		{"backops-platform-apis", "egress", "dimora", "app.kubernetes.io/name", "home-keep", 8080},
 		{"backops-platform-apis", "egress", "pi-mix", "app", "api-server", 8080},
 		{"labops", "ingress", "backops", "app.kubernetes.io/name", "signal-bot", 8080},
 		{"signal-bot", "egress", "backops", "app.kubernetes.io/name", "labops", 8080},

@@ -189,10 +189,14 @@ func validEndpoint(value string) bool {
 		(u.Port() == "" || u.Port() == "443") && (u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.Fragment == ""
 }
 
-func (req credentialRequest) build(ctx context.Context, client *http.Client, verifier string) (map[string][]byte, string, error) {
+func cryptSection(name, target string) string {
+	return fmt.Sprintf("\n[%s]\ntype = crypt\nremote = %s\npassword = %s\npassword2 = %s\n", name, target, cryptPassword(), cryptPassword())
+}
+
+func (req credentialRequest) rcloneConfig(ctx context.Context, client *http.Client, verifier, defaultFolder, cryptName string) (string, string, error) {
 	for _, v := range []string{req.Password, req.ClientSecret, req.AccessKey, req.SecretKey, req.Region, req.Endpoint, req.Code} {
 		if strings.TrimSpace(v) != v || strings.ContainsAny(v, "\x00\r\n") {
-			return nil, "", errInvalidBackup
+			return "", "", errInvalidBackup
 		}
 	}
 	folder := req.Folder
@@ -200,10 +204,10 @@ func (req credentialRequest) build(ctx context.Context, client *http.Client, ver
 		folder = req.Prefix
 	}
 	if folder == "" {
-		folder = "backops-restic"
+		folder = defaultFolder
 	}
 	if !folderPattern.MatchString(folder) || strings.TrimSpace(folder) != folder {
-		return nil, "", errInvalidBackup
+		return "", "", errInvalidBackup
 	}
 	var base, config string
 	remote := primaryRemote
@@ -212,11 +216,11 @@ func (req credentialRequest) build(ctx context.Context, client *http.Client, ver
 		var err error
 		base, err = req.driveConfig(ctx, client, verifier)
 		if err != nil {
-			return nil, "", err
+			return "", "", err
 		}
 	case "s3":
 		if !bucketPattern.MatchString(req.Bucket) || strings.Contains(req.Bucket, "..") || req.Region == "" || req.AccessKey == "" || req.SecretKey == "" || !validEndpoint(req.Endpoint) {
-			return nil, "", errInvalidBackup
+			return "", "", errInvalidBackup
 		}
 		base = fmt.Sprintf("type = s3\nprovider = Other\nenv_auth = false\nendpoint = %s\nregion = %s\naccess_key_id = %s\nsecret_access_key = %s\nno_check_bucket = true\n", req.Endpoint, req.Region, req.AccessKey, req.SecretKey)
 		folder = req.Bucket + "/" + folder
@@ -226,13 +230,22 @@ func (req credentialRequest) build(ctx context.Context, client *http.Client, ver
 		}
 		config = req.Config
 		if !validCustom(config, remote) {
-			return nil, "", errInvalidBackup
+			return "", "", errInvalidBackup
 		}
 	default:
-		return nil, "", errInvalidBackup
+		return "", "", errInvalidBackup
 	}
 	if base != "" {
-		config = fmt.Sprintf("[primary-base]\n%s\n[primary-crypt]\ntype = crypt\nremote = primary-base:%s\npassword = %s\npassword2 = %s\n", base, folder, cryptPassword(), cryptPassword())
+		config = "[primary-base]\n" + base + cryptSection(cryptName, "primary-base:"+folder)
+		remote = cryptName + ":"
+	}
+	return config, remote, nil
+}
+
+func (req credentialRequest) build(ctx context.Context, client *http.Client, verifier string) (map[string][]byte, string, error) {
+	config, remote, err := req.rcloneConfig(ctx, client, verifier, "backops-restic", "primary-crypt")
+	if err != nil {
+		return nil, "", err
 	}
 	if req.Password == "" {
 		req.Password = rand.Text() + rand.Text()

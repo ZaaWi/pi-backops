@@ -110,6 +110,15 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
+              kubernetes.io/metadata.name: dimora
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: home-keep
+      ports:
+        - {protocol: TCP, port: 8080}
+    - to:
+        - namespaceSelector:
+            matchLabels:
               kubernetes.io/metadata.name: pi-mix
           podSelector:
             matchLabels:

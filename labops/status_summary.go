@@ -58,18 +58,19 @@ type watchdogStatus struct {
 	ActiveAlarms []activeAlarm  `json:"active_alarms"`
 }
 type statusSummary struct {
-	SampledAt int64          `json:"sampled_at"`
-	AgeSec    int64          `json:"age_sec"`
-	Cudy      cudyStatus     `json:"cudy"`
-	Sensors   sensorsStatus  `json:"sensors"`
-	Nodes     []nodeStatus   `json:"nodes"`
-	Watchdog  watchdogStatus `json:"watchdog"`
+	Cassetto  *cassettoStatus `json:"cassetto,omitempty"`
+	SampledAt int64           `json:"sampled_at"`
+	AgeSec    int64           `json:"age_sec"`
+	Cudy      cudyStatus      `json:"cudy"`
+	Sensors   sensorsStatus   `json:"sensors"`
+	Nodes     []nodeStatus    `json:"nodes"`
+	Watchdog  watchdogStatus  `json:"watchdog"`
 }
 
 func (w *watchdog) collectWithSummary(ctx context.Context, p WatchdogPolicy) watchdogInput {
 	sources := p.clone()
 	sources.Enabled = true
-	required := csvSet("cudy_cellular_wan,cudy_quota,cudy_bandwidth_hog,sensor_streams_health,node_disk_usage,node_memory_usage,node_ready")
+	required := csvSet("cassetto_sync_health,cudy_cellular_wan,cudy_quota,cudy_bandwidth_hog,sensor_streams_health,node_disk_usage,node_memory_usage,node_ready")
 	for id, r := range sources.Rules {
 		r.Enabled = required[id] || p.Enabled && r.Enabled
 		sources.Rules[id] = r
@@ -129,6 +130,9 @@ func (w *watchdog) statusSummary(now int64) statusSummary {
 	in := w.lastInput
 	age := max(int64(0), now-w.lastSample)
 	out := statusSummary{SampledAt: w.lastSample, AgeSec: age, Cudy: cudyStatus{Signal: map[string]*float64{}, Clients: []DeviceClient{}}, Sensors: sensorsStatus{AgeSec: map[string]*int64{}, Errors: map[string]string{}, LightClassification: "unavailable"}, Nodes: []nodeStatus{}, Watchdog: watchdogStatus{Counts: map[string]int{"critical": 0, "major": 0, "minor": 0, "info": 0, "unavailable": 0}, ActiveAlarms: []activeAlarm{}}}
+	if age <= 90 && in.Cassetto.Reachable && in.Cassetto.Connected {
+		out.Cassetto = &in.Cassetto
+	}
 	cell := object(in.State["cellular"])
 	ts, err := requireNumber(cell, "ts")
 	if err != nil || ts <= 0 || now-int64(ts) > 300 || ts > float64(now+60) || age > 90 {

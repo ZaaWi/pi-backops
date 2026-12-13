@@ -78,6 +78,7 @@ type watchdogRedis interface {
 	SetNX(context.Context, string, interface{}, time.Duration) *redis.BoolCmd
 }
 type watchdog struct {
+	cassetto        *cassettoClient
 	backups         *store
 	initializing    bool
 	mu              sync.Mutex
@@ -108,6 +109,7 @@ type watchdog struct {
 }
 type reconnectDelta struct{ ts, count int64 }
 type watchdogInput struct {
+	Cassetto           cassettoStatus
 	BackupUnconfigured bool
 	BackupStatus       string
 	BackupDiagnostic   string
@@ -420,6 +422,9 @@ func (w *watchdog) collect(ctx context.Context, p WatchdogPolicy) watchdogInput 
 				}
 			}
 		}
+	}
+	if enabled("cassetto_sync_health") || enabled("cassetto_storage_budget") {
+		in.Cassetto = w.cassetto.status(ctx)
 	}
 	if w.backups != nil && (enabled("cloud_backup_health") || enabled("cloud_backup_freshness")) {
 		w.collectCloudBackup(ctx, &in)

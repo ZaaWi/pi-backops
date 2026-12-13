@@ -6,7 +6,7 @@ import type { AlarmSeverity, RuleCondition, Severity, WatchdogPolicy, WatchdogRu
 
 const tiers: Severity[] = ['info', 'minor', 'major', 'critical', 'cleared'];
 const alarmTiers: AlarmSeverity[] = ['info', 'minor', 'major', 'critical'];
-const groups = [{ id: 'cudy', label: 'Cudy Router' }, { id: 'sensors', label: 'Environmental Sensors' }, { id: 'pipeline', label: 'Data Pipeline' }, { id: 'cluster', label: 'Nodes & Cluster' }];
+const groups = [{ id: 'cudy', label: 'Cudy Router' }, { id: 'sensors', label: 'Environmental Sensors' }, { id: 'pipeline', label: 'Data Pipeline' }, { id: 'cluster', label: 'Nodes & Cluster' }, { id: 'cassetto', label: 'Cassetto' }];
 const clone = (p: WatchdogPolicy): WatchdogPolicy => ({ ...p, known_devices: Object.fromEntries(Object.entries(p.known_devices).map(([mac, device]) => [mac, { ...device }])), notify_severities: { ...p.notify_severities }, rules: Object.fromEntries(Object.entries(p.rules).map(([id, r]) => [id, { ...r, conditions: r.conditions.map(c => ({ ...c })) }])) });
 function duration(seconds: number) {
   const sec = Math.max(0, Math.floor(seconds));
@@ -64,7 +64,7 @@ function RuleCard({ rule, check, disabled, update }: { rule: WatchdogRuleConfig;
           ['cooldown_sec', 'Cooldown', rule.cooldown_sec],
         ] as const).map(([field, label, seconds]) => <label className="setting-field" key={field}>
           <span>{label} (s) <small>({duration(seconds)})</small></span>
-          <input type="number" min={field === 'recovery_sec' ? 1 : 0} step="1" value={seconds} disabled={disabled} onInput={e => patch(field, Number(e.currentTarget.value))} />
+          <input type="number" min={field === 'cooldown_sec' && rule.category === 'cassetto' ? 21600 : field === 'recovery_sec' ? 1 : 0} step="1" value={seconds} disabled={disabled} onInput={e => patch(field, Number(e.currentTarget.value))} />
         </label>)}
       </div>
       <div className="wd-diagnostics"><div><strong>Probable cause</strong><p>{check?.probable_cause || 'No current diagnostic evidence.'}</p></div>{check?.trend && <div><strong>Trend</strong><p>{check.trend}</p></div>}<label className="setting-field"><span>Suggested action</span><textarea rows={2} value={rule.suggested_action} disabled={disabled} onInput={e => patch('suggested_action', e.currentTarget.value)} /></label></div>

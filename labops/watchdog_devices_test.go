@@ -47,6 +47,8 @@ func v2PolicyFixture(t *testing.T) []byte {
 	d["schema_version"] = 2
 	delete(d, "known_devices")
 	rules := d["rules"].(map[string]any)
+	delete(rules, "cassetto_sync_health")
+	delete(rules, "cassetto_storage_budget")
 	delete(rules, "cloud_backup_health")
 	delete(rules, "cloud_backup_freshness")
 	delete(rules, "unknown_device_joined")
@@ -59,7 +61,7 @@ func TestWatchdogV3MigrationPreservesV2AndSeedsOnce(t *testing.T) {
 	var before WatchdogPolicy
 	_ = json.Unmarshal(raw, &before)
 	p, changed, err := migrateWatchdogPolicy(raw)
-	if err != nil || !changed || p.SchemaVersion != watchdogPolicySchema || len(p.Rules) != 21 || p.Recipients != before.Recipients || p.MutedUntil != before.MutedUntil || p.IgnoredNamespaces != before.IgnoredNamespaces || !reflect.DeepEqual(p.NotifySeverities, before.NotifySeverities) {
+	if err != nil || !changed || p.SchemaVersion != watchdogPolicySchema || len(p.Rules) != 23 || p.Recipients != before.Recipients || p.MutedUntil != before.MutedUntil || p.IgnoredNamespaces != before.IgnoredNamespaces || !reflect.DeepEqual(p.NotifySeverities, before.NotifySeverities) {
 		t.Fatalf("migration lost settings: %v %+v", err, p)
 	}
 	for id, r := range before.Rules {

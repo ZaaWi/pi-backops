@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, auditReasonLength } from './api';
 import { backups, backupError, refreshBackups } from './store';
 import type {
@@ -8,10 +8,12 @@ import type {
   BackupTarget,
   CredentialStatus,
   CredentialMode,
+  CassettoPolicy,
+  CassettoStatus,
 } from './types';
 
 const schedules = { every_run: 'Every Run', weekly_sunday: 'Weekly Sunday', manual: 'Manual' };
-const tabs = ['Operations', 'Backup Targets', 'Remotes & Policy'];
+const tabs = ['Operations', 'Backup Targets', 'Remotes & Policy', 'Cassetto'];
 const fields: [keyof BackupPolicy, string][] = [
   ['enabled', 'Scheduled backups'],
   ['schedule_cron', 'Cron expression'],
@@ -287,7 +289,13 @@ const modes = {
 
 const driveRedirect = 'http://127.0.0.1:53682/';
 
-function ConnectRemote({ data, locked }: Actions) {
+function ConnectRemote({
+  data,
+  locked,
+  vault,
+}: Actions & { vault?: { close: () => void; refresh: () => void } }) {
+  const filename = vault ? 'cassetto-recovery.txt' : 'backup-recovery.txt';
+  const folder = vault ? 'dimora-cassetto' : 'backops-restic';
   const [status, setStatus] = useState<CredentialStatus>();
   const [mode, setMode] = useState<CredentialMode>('google_drive');
   const [values, edit] = useState<Record<string, string>>({});
@@ -300,14 +308,14 @@ function ConnectRemote({ data, locked }: Actions) {
   const clientID = values.client_id ?? active?.oauth_client_id ?? '';
   const driveReady = clientID.trim() && values.client_secret?.trim();
   const configured = status?.has_rclone_conf && status.has_restic_password;
-  const disabled = locked || busy || !status || active?.last_test_status === 'queued';
-  const validReason = auditReasonLength(reason) >= 4;
+  const disabled = locked || busy || (!vault && (!status || active?.last_test_status === 'queued'));
+  const validReason = !!vault || auditReasonLength(reason) >= 4;
   const complete =
     mode === 's3'
       ? ['endpoint', 'bucket', 'region', 'access_key_id', 'secret_access_key'].every((k) => values[k]?.trim())
       : mode === 'google_drive'
         ? driveReady && values.auth_code?.trim()
-        : values.rclone_conf?.trim();
+        : values.rclone_conf?.trim() && (!vault || values.rclone_remote?.trim());
 
   async function refresh() {
     try {
@@ -318,7 +326,7 @@ function ConnectRemote({ data, locked }: Actions) {
     }
   }
   useEffect(() => {
-    if (!data.read_only) void refresh();
+    if (!vault && !data.read_only) void refresh();
   }, [data.read_only]);
 
   useEffect(() => {
@@ -381,6 +389,13 @@ function ConnectRemote({ data, locked }: Actions) {
   }
   async function submit(test: boolean) {
     if (
+      vault &&
+      !window.confirm(
+        'Create a new encrypted vault? New keys cannot read existing cloud files. To reuse saved keys, cancel and choose Resume.',
+      )
+    )
+      return;
+    if (
       !test &&
       status?.exists &&
       !window.confirm(
@@ -406,6 +421,14 @@ function ConnectRemote({ data, locked }: Actions) {
             : decodeURIComponent(code);
           if (!payload.auth_code) throw new Error('Enter the authorization code from Google.');
         }
+        if (vault) {
+          const result = await api.connectCassetto({ mode, ...payload });
+          setBundle(result.recovery_bundle);
+          edit({});
+          notify('Cassetto connected. Download your recovery key before closing.');
+          vault.refresh();
+          return;
+        }
         const result = await api.connectRemote({
           mode,
           ...payload,
@@ -428,54 +451,70 @@ function ConnectRemote({ data, locked }: Actions) {
   function download() {
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([bundle], { type: 'text/plain;charset=utf-8' }));
-    link.download = 'backup-recovery.txt';
+    link.download = filename;
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     setBundle('');
+    vault?.close();
   }
   return (
     <section className="panel connect-cloud">
       <header className="panel-header">
         <h2 className="panel-title">Connect Cloud Storage</h2>
-        <div className="backup-actions">
-          <span className={'status-chip ' + (configured ? 'ok' : 'neutral')}>
-            {data.read_only
-              ? 'Read-only'
-              : !status
-                ? error
-                  ? 'Unavailable'
-                  : 'Checking…'
-                : configured
-                  ? 'Configured'
-                  : status.exists
-                    ? 'Incomplete'
-                    : 'Not configured'}
-          </span>
-          {status?.exists && (
-            <code>
-              {status.remote_type && status.remote_type !== 'unknown' ? modes[status.remote_type] : 'Unknown'}{' '}
-              · {status.checksum}
-            </code>
-          )}
-        </div>
+        {vault ? (
+          <button type="button" className="btn" disabled={busy || !!bundle} onClick={vault.close}>
+            Close
+          </button>
+        ) : (
+          <div className="backup-actions">
+            <span className={'status-chip ' + (configured ? 'ok' : 'neutral')}>
+              {data.read_only
+                ? 'Read-only'
+                : !status
+                  ? error
+                    ? 'Unavailable'
+                    : 'Checking…'
+                  : configured
+                    ? 'Configured'
+                    : status.exists
+                      ? 'Incomplete'
+                      : 'Not configured'}
+            </span>
+            {status?.exists && (
+              <code>
+                {status.remote_type && status.remote_type !== 'unknown'
+                  ? modes[status.remote_type]
+                  : 'Unknown'}{' '}
+                · {status.checksum}
+              </code>
+            )}
+          </div>
+        )}
       </header>
       <div className="cloud-body">
-        <div className="backup-actions">
-          <strong>{active?.label}</strong>
-          <span>Repository test · {active?.last_test_status || 'Untested'}</span>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={busy || data.read_only}
-            onClick={() => {
-              fail('');
-              void refresh();
-              void refreshBackups();
-            }}
-          >
-            Refresh status
-          </button>
-        </div>
+        {vault ? (
+          <p>
+            Use a new folder on a provider with checksum support. LabOps wraps it in rclone crypt and offers
+            the keys once. You can reuse your Google Desktop client.
+          </p>
+        ) : (
+          <div className="backup-actions">
+            <strong>{active?.label}</strong>
+            <span>Repository test · {active?.last_test_status || 'Untested'}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy || data.read_only}
+              onClick={() => {
+                fail('');
+                void refresh();
+                void refreshBackups();
+              }}
+            >
+              Refresh status
+            </button>
+          </div>
+        )}
         {error && (
           <p role="alert" className="backup-error">
             {error}
@@ -495,13 +534,16 @@ function ConnectRemote({ data, locked }: Actions) {
             </p>
             <div className="backup-actions">
               <button type="button" className="btn primary" onClick={download}>
-                Download Recovery Bundle (backup-recovery.txt)
+                Download Recovery Bundle ({filename})
               </button>
               <button
                 type="button"
                 className="btn"
                 onClick={() => {
-                  if (window.confirm('Discard the only download?')) setBundle('');
+                  if (window.confirm('Discard the only download?')) {
+                    setBundle('');
+                    vault?.close();
+                  }
                 }}
               >
                 Dismiss
@@ -512,25 +554,27 @@ function ConnectRemote({ data, locked }: Actions) {
           !data.read_only && (
             <>
               <fieldset disabled={disabled}>
-                <div className="backup-fields">
-                  <label>
-                    Audit Reason
-                    <input
-                      autoComplete="off"
-                      placeholder="At least 4 characters, no secrets"
-                      value={reason}
-                      onInput={(e) => setReason(e.currentTarget.value)}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={!configured || !validReason}
-                    onClick={() => void submit(true)}
-                  >
-                    Test Connection &amp; Init Repo
-                  </button>
-                </div>
+                {!vault && (
+                  <div className="backup-fields">
+                    <label>
+                      Audit Reason
+                      <input
+                        autoComplete="off"
+                        placeholder="At least 4 characters, no secrets"
+                        value={reason}
+                        onInput={(e) => setReason(e.currentTarget.value)}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={!configured || !validReason}
+                      onClick={() => void submit(true)}
+                    >
+                      Test Connection &amp; Init Repo
+                    </button>
+                  </div>
+                )}
                 <div className="backup-tabs backup-actions">
                   {(Object.keys(modes) as CredentialMode[]).map((key) => (
                     <button
@@ -559,24 +603,49 @@ function ConnectRemote({ data, locked }: Actions) {
                 {mode === 'google_drive' && (
                   <>
                     <ol>
-                      <li>In <a href="https://console.cloud.google.com/" target="_blank" rel="noreferrer">Google Cloud Console</a>,
-                        enable <strong>Google Drive API</strong>. Set the OAuth consent screen to <strong>External</strong> (Testing)
-                        and add your Google account under <strong>Test users</strong>.</li>
-                      <li>Create an <strong>OAuth client ID</strong> for a <strong>Desktop app</strong>.
-                        Desktop clients allow this loopback redirect automatically. If prompted, register it exactly as shown.</li>
-                      <li>Enter your Client ID and Client Secret, then click <strong>Open Google Sign-In</strong>.
-                        Paste the code or redirect URL and click <strong>Connect &amp; Initialize Repository</strong>.</li>
+                      {!vault && (
+                        <>
+                          <li>
+                            In{' '}
+                            <a href="https://console.cloud.google.com/" target="_blank" rel="noreferrer">
+                              Google Cloud Console
+                            </a>
+                            , enable <strong>Google Drive API</strong>. Set the OAuth consent screen to{' '}
+                            <strong>External</strong> (Testing) and add your Google account under{' '}
+                            <strong>Test users</strong>.
+                          </li>
+                          <li>
+                            Create an <strong>OAuth client ID</strong> for a <strong>Desktop app</strong>.
+                            Desktop clients allow this loopback redirect automatically. If prompted, register
+                            it exactly as shown.
+                          </li>
+                        </>
+                      )}
+                      <li>
+                        Enter your Client ID and Client Secret, then click{' '}
+                        <strong>Open Google Sign-In</strong>. Paste the code or redirect URL and click{' '}
+                        <strong>{vault ? 'Connect Cassetto' : 'Connect & Initialize Repository'}</strong>.
+                      </li>
                     </ol>
                     <div className="backup-actions">
-                      <label>Redirect URI<input readOnly value={driveRedirect} /></label>
-                      <button type="button" className="btn" onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(driveRedirect);
-                          notify('Redirect URI copied.');
-                        } catch {
-                          fail('Select the redirect URI and copy it manually.');
-                        }
-                      }}>Copy Redirect URI</button>
+                      <label>
+                        Redirect URI
+                        <input readOnly value={driveRedirect} />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(driveRedirect);
+                            notify('Redirect URI copied.');
+                          } catch {
+                            fail('Select the redirect URI and copy it manually.');
+                          }
+                        }}
+                      >
+                        Copy Redirect URI
+                      </button>
                     </div>
                     <div className="backup-fields">
                       {field('client_id', 'Client ID')}
@@ -593,12 +662,12 @@ function ConnectRemote({ data, locked }: Actions) {
                       </button>
                     </div>
                     <p>
-                      After consent, the loopback page may fail to load. Paste its full
-                      address or the code below.
+                      After consent, the loopback page may fail to load. Paste its full address or the code
+                      below.
                     </p>
                     <div className="backup-fields">
                       {field('auth_code', 'Authorization Code or Redirect URL', true)}
-                      {field('folder_name', 'Folder Name', false, 'backops-restic')}
+                      {field('folder_name', 'Folder Name', false, folder)}
                     </div>
                   </>
                 )}
@@ -607,7 +676,7 @@ function ConnectRemote({ data, locked }: Actions) {
                     {field('endpoint', 'HTTPS Endpoint', false, 'https://…')}
                     {field('bucket', 'Bucket')}
                     {field('region', 'Region')}
-                    {field('folder_prefix', 'Folder Prefix', false, 'backops-restic')}
+                    {field('folder_prefix', 'Folder Prefix', false, folder)}
                     {field('access_key_id', 'Access Key ID', true)}
                     {field('secret_access_key', 'Secret Access Key', true)}
                   </div>
@@ -624,18 +693,23 @@ function ConnectRemote({ data, locked }: Actions) {
                         onInput={(e) => edit({ ...values, rclone_conf: e.currentTarget.value })}
                       />
                     </label>
-                    {field('rclone_remote', 'Remote and path', false, 'primary-crypt:')}
+                    {field(
+                      'rclone_remote',
+                      'Remote and path',
+                      false,
+                      vault ? 'drive:dimora-cassetto' : 'primary-crypt:',
+                    )}
                   </div>
                 )}
                 <div className="backup-fields">
-                  {field('restic_password', 'Repository Passphrase', true, 'Generated if blank')}
+                  {!vault && field('restic_password', 'Repository Passphrase', true, 'Generated if blank')}
                   <button
                     type="button"
                     className="btn primary"
                     disabled={!validReason || !complete}
                     onClick={() => void submit(false)}
                   >
-                    {busy ? 'Working…' : 'Connect & Initialize Repository'}
+                    {busy ? 'Working…' : vault ? 'Connect Cassetto' : 'Connect & Initialize Repository'}
                   </button>
                 </div>
               </fieldset>
@@ -957,6 +1031,8 @@ export function Backups() {
         <Operations {...actions} />
       ) : tab === 1 ? (
         <Targets {...actions} />
+      ) : tab === 3 ? (
+        <Cassetto {...actions} locked={data.read_only || !!backupError.value} />
       ) : (
         <>
           <ConnectRemote {...actions} />
@@ -964,5 +1040,222 @@ export function Backups() {
         </>
       )}
     </div>
+  );
+}
+
+const vaultActions = [
+  ['test_remote', 'Test Remote', ''],
+  ['sync_now', 'Sync Now (Override Window)', 'Start sync outside the night window? This may use LTE data.'],
+  [
+    'evict_cache',
+    'Run Hot-Cache Eviction',
+    'Remove local copies of verified originals above the cache cap? Opening them again requires cloud access.',
+  ],
+  [
+    'disconnect',
+    'Disconnect Cloud',
+    'Disconnect Cassetto? Cloud-only originals will be unavailable until you resume the saved connection.',
+  ],
+] as const;
+
+function Cassetto(props: Actions) {
+  const [status, setStatus] = useState<CassettoStatus>();
+  const [draft, setDraft] = useState<CassettoPolicy>();
+  const [busy, setBusy] = useState(false);
+  const [notice, notify] = useState('');
+  const [connecting, setConnecting] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const request = useRef(0);
+  async function refresh() {
+    const id = ++request.current;
+    try {
+      const result = await api.cassetto();
+      if (request.current === id) setStatus(result);
+    } catch {
+      if (request.current === id) setStatus(undefined);
+    }
+  }
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(refresh, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    if (connecting) dialog.current?.showModal();
+  }, [connecting]);
+
+  const live = status?.reachable ? status : undefined;
+  const connected = live?.cloud_connected === true;
+  const disabled = props.locked || busy || !live;
+  const policy = draft ?? live?.policy;
+  const timestamp =
+    live?.last_sync_status === 'running' ? live.last_sync_started_at : live?.last_sync_finished_at;
+  async function change(path: 'policy' | 'actions' | 'connect', body: Record<string, unknown>, confirm = '') {
+    if (disabled || (confirm && !window.confirm(confirm))) return;
+    setBusy(true);
+    notify('');
+    try {
+      const result = await api.changeCassetto(path, body);
+      notify(
+        result.queued
+          ? 'Operation queued.'
+          : body.action === 'test_remote'
+            ? 'Remote test passed.'
+            : 'Changes saved.',
+      );
+      if (path === 'policy') setDraft(undefined);
+    } catch (error) {
+      notify(String(error));
+    } finally {
+      await refresh();
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="panel">
+      <header className="panel-header">
+        <h2 className="panel-title">Cassetto (Family Phone Vault)</h2>
+        <span className={'status-chip ' + (connected ? 'ok' : 'neutral')}>
+          {!live ? 'Dimora unavailable' : connected ? 'Cloud Connected' : 'Cloud disconnected'}
+        </span>
+      </header>
+      <div className="cloud-body">
+        {live && (
+          <div className="stats">
+            {[
+              [
+                'Night Window',
+                live.policy.window_start + ' – ' + live.policy.window_end,
+                live.policy.timezone + (live.policy.sync_enabled ? '' : ' · disabled'),
+              ],
+              ['Staged Queue', live.queued + ' items', (live.staged_bytes / 2 ** 20).toFixed(1) + ' MiB'],
+              [
+                'Local Hot-Cache',
+                (live.hot_bytes / 2 ** 30).toFixed(1) + ' / ' + live.policy.hot_cache_cap_gb + ' GiB',
+                'Verified originals eligible for eviction',
+              ],
+              [
+                'PVC Usage',
+                live.pvc_used_pct == null ? '—' : live.pvc_used_pct.toFixed(1) + '%',
+                'Uploads stop at 85%',
+              ],
+              ['Last Sync', live.last_sync_status, timestamp ? new Date(timestamp).toLocaleString() : '—'],
+            ].map(([label, value, note]) => (
+              <article className="stat-card" key={label}>
+                <div className="stat-label">{label}</div>
+                <div className="stat-value">{value}</div>
+                <div className="stat-note">{note}</div>
+              </article>
+            ))}
+          </div>
+        )}
+        {live?.last_sync_error && <p className="backup-error">{live.last_sync_error}</p>}
+        {!live && <p>Waiting for Dimora. Status refreshes every 15 seconds.</p>}
+        <div className="backup-actions">
+          {!connected && (
+            <>
+              <button className="btn primary" disabled={disabled} onClick={() => setConnecting(true)}>
+                Connect Cloud Storage
+              </button>
+              <button
+                className="btn"
+                disabled={disabled}
+                onClick={() =>
+                  change(
+                    'connect',
+                    { mode: 'resume' },
+                    'Resume the previously saved remote and its sync policy?',
+                  )
+                }
+              >
+                Resume Saved Connection
+              </button>
+            </>
+          )}
+          {vaultActions.map(([action, label, prompt]) => (
+            <button
+              key={action}
+              className="btn"
+              disabled={disabled || !connected}
+              onClick={() => change('actions', { action }, prompt)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p role="status" className="backup-notice">
+          {notice}
+        </p>
+        {policy && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void change(
+                'policy',
+                { ...policy },
+                'Save this policy? Dimora will interrupt any active scheduled transfer.',
+              );
+            }}
+          >
+            <fieldset disabled={disabled}>
+              <legend>Sync and storage policy</legend>
+              <div className="backup-fields">
+                <label className="toggle-row">
+                  <input
+                    type="checkbox"
+                    checked={policy.sync_enabled}
+                    onChange={(e) => setDraft({ ...policy, sync_enabled: e.currentTarget.checked })}
+                  />
+                  Sync Enabled
+                </label>
+                {(
+                  [
+                    ['window_start', 'Window start', 'time'],
+                    ['window_end', 'Window end', 'time'],
+                    ['timezone', 'Timezone', 'text'],
+                    ['bwlimit_kbps', 'Bandwidth limit (KiB/s)', 'number'],
+                    ['hot_cache_cap_gb', 'Hot-cache cap (GiB)', 'number'],
+                  ] as const
+                ).map(([key, label, type]) => (
+                  <label key={key}>
+                    {label}
+                    <input
+                      required
+                      type={type}
+                      value={policy[key]}
+                      min={key === 'bwlimit_kbps' ? 1 : key === 'hot_cache_cap_gb' ? 0 : undefined}
+                      max={key === 'bwlimit_kbps' ? 1000000 : key === 'hot_cache_cap_gb' ? 40 : undefined}
+                      onInput={(e) =>
+                        setDraft({
+                          ...policy,
+                          [key]: type === 'number' ? e.currentTarget.valueAsNumber : e.currentTarget.value,
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+                <button className="btn primary" disabled={!draft}>
+                  Save Policy
+                </button>
+              </div>
+            </fieldset>
+          </form>
+        )}
+      </div>
+      {connecting && (
+        <dialog
+          className="cassetto-dialog"
+          aria-label="Connect Cassetto cloud storage"
+          ref={dialog}
+          onCancel={(e) => e.preventDefault()}
+        >
+          <ConnectRemote
+            {...props}
+            locked={disabled || connected}
+            vault={{ close: () => setConnecting(false), refresh }}
+          />
+        </dialog>
+      )}
+    </section>
   );
 }

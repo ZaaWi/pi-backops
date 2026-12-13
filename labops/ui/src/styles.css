@@ -386,3 +386,7 @@ code { padding: 3px 6px; border-radius: 5px; background: #f2f4f7; color: #475467
 .cloud-config textarea { width: 100%; border: 1px solid var(--line-strong); border-radius: 7px; padding: 10px; resize: vertical; font: 13px monospace; }
 .cloud-body .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; height: auto; }
 .bundle-download { border: 1px solid var(--accent); border-radius: 8px; padding: 16px; color: var(--ink); }
+
+.cassetto-dialog { width: min(760px, 95vw); padding: 0; border: 0; border-radius: 12px; color: var(--ink); background: var(--surface); }
+.cassetto-dialog::backdrop { background: rgb(12 22 45 / 55%); }
+.cassetto-dialog .panel { margin: 0; }

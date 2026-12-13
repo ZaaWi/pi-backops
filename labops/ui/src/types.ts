@@ -228,7 +228,7 @@ export interface RuleCondition {
   op: '>' | '<' | 'stalled' | 'pace_low' | 'bool'; threshold: number; label: string; duration_sec?: number;
 }
 export interface WatchdogRuleConfig {
-  id: string; category: 'cudy' | 'sensors' | 'pipeline' | 'cluster'; name: string; description: string;
+  id: string; category: 'cudy' | 'sensors' | 'pipeline' | 'cluster' | 'cassetto'; name: string; description: string;
   unit: string; kind: 'numeric' | 'boolean'; enabled: boolean; hysteresis: number;
   duration_sec: number; recovery_sec?: number; cooldown_sec: number; suggested_action: string; conditions: RuleCondition[];
 }
@@ -343,3 +343,26 @@ export type CredentialResult = {
   queued?: boolean;
   warning?: string;
 };
+
+export interface CassettoPolicy {
+  sync_enabled: boolean;
+  timezone: string;
+  window_start: string;
+  window_end: string;
+  bwlimit_kbps: number;
+  hot_cache_cap_gb: number;
+}
+
+export interface CassettoStatus {
+  reachable: boolean;
+  cloud_connected: boolean;
+  policy: CassettoPolicy;
+  queued: number;
+  staged_bytes: number;
+  hot_bytes: number;
+  pvc_used_pct: number | null;
+  last_sync_status: string;
+  last_sync_error: string;
+  last_sync_started_at: string | null;
+  last_sync_finished_at: string | null;
+}

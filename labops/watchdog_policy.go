@@ -11,8 +11,8 @@ import (
 	"strings"
 )
 
-// Schema 4 adds repository health and backup freshness.
-const watchdogPolicySchema = 4
+// Schema 5 adds Cassetto sync and storage monitoring.
+const watchdogPolicySchema = 5
 
 type RuleCondition struct {
 	ID        string  `json:"id"`
@@ -59,7 +59,7 @@ type WatchdogPolicy struct {
 }
 
 var alarmSeverities = []string{"info", "minor", "major", "critical", "cleared"}
-var watchdogRuleOrder = []string{"cudy_cellular_wan", "cudy_quota", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_reconnects", "cudy_collector_freshness", "cudy_wired_wan", "room_temperature", "room_humidity", "ambient_light", "sensor_streams_health", "ingestor_rollup_lag", "node_disk_usage", "node_memory_usage", "node_ready", "cluster_workload_health", "postgres_backup_health", "cloud_backup_health", "cloud_backup_freshness", "unknown_device_joined", "known_device_presence"}
+var watchdogRuleOrder = []string{"cudy_cellular_wan", "cudy_quota", "cudy_band_ca", "cudy_bandwidth_hog", "cudy_reconnects", "cudy_collector_freshness", "cudy_wired_wan", "room_temperature", "room_humidity", "ambient_light", "sensor_streams_health", "ingestor_rollup_lag", "node_disk_usage", "node_memory_usage", "node_ready", "cluster_workload_health", "postgres_backup_health", "cloud_backup_health", "cloud_backup_freshness", "cassetto_sync_health", "cassetto_storage_budget", "unknown_device_joined", "known_device_presence"}
 
 func condition(id, severity, op string, threshold float64, label string) RuleCondition {
 	return RuleCondition{ID: id, Enabled: true, Severity: severity, Op: op, Threshold: threshold, Label: label}
@@ -84,6 +84,8 @@ func defaultWatchdogPolicy() WatchdogPolicy {
 		{ID: "node_memory_usage", Category: "cluster", Name: "Node RAM", Description: "Host RAM utilization from MemTotal minus MemAvailable on each node.", Unit: "%", Kind: "numeric", Enabled: true, Hysteresis: 2, DurationSec: 180, CooldownSec: 1800, SuggestedAction: "Inspect memory-heavy workloads and limits before restarting or rescheduling anything.", Conditions: []RuleCondition{condition("minor", "minor", ">", 82, "RAM high"), condition("major", "major", ">", 90, "RAM very high"), condition("critical", "critical", ">", 95, "RAM critical")}},
 		{ID: "node_ready", Category: "cluster", Name: "Node Ready", Description: "Kubernetes node Ready condition on each node.", Kind: "boolean", Enabled: true, DurationSec: 60, CooldownSec: 1800, SuggestedAction: "Inspect node conditions, kubelet, network connectivity and power before recovery actions.", Conditions: []RuleCondition{condition("not_ready", "critical", "bool", 0, "Node NotReady")}},
 		{ID: "cluster_workload_health", Category: "cluster", Name: "Workload availability", Description: "Unavailable Deployment/StatefulSet replicas in monitored namespaces, with failing workload names.", Unit: "count", Kind: "numeric", Enabled: true, DurationSec: 120, CooldownSec: 1800, SuggestedAction: "Inspect the named workloads' events, readiness probes and resource requests.", Conditions: []RuleCondition{condition("major", "major", ">", 0, "1+ unavailable replica"), condition("critical", "critical", ">", 1, "2+ unavailable replicas")}},
+		{ID: "cassetto_sync_health", Category: "cassetto", Name: "Cassetto sync health", Description: "Last transfer result and age of the oldest staged original while scheduled sync is enabled.", Kind: "boolean", Enabled: true, CooldownSec: 21600, SuggestedAction: "Test the remote and check the night window in Backups.", Conditions: []RuleCondition{condition("failed", "major", "bool", 0, "Sync error or staged over 48 hours")}},
+		{ID: "cassetto_storage_budget", Category: "cassetto", Name: "Cassetto storage budget", Description: "Used share of the vault volume. Uploads stop at 85%.", Kind: "numeric", Unit: "%", Enabled: true, CooldownSec: 21600, SuggestedAction: "Check the sync queue before evicting verified cache entries.", Conditions: []RuleCondition{condition("minor", "minor", ">", 75, "Volume filling"), condition("major", "major", ">", 85, "Upload limit exceeded"), condition("critical", "critical", ">", 93, "Volume nearly full")}},
 		{ID: "cloud_backup_health", Category: "cluster", Name: "Cloud backup health", Description: "Result of the latest completed cloud run.", CooldownSec: 21600, Kind: "boolean", Enabled: true, SuggestedAction: "Inspect run history and resolve repository or delta errors.", Conditions: []RuleCondition{condition("failed", "critical", "bool", 0, "Backup failed or paused"), condition("partial", "major", "bool", 0, "Some backup targets failed")}},
 		{ID: "cloud_backup_freshness", Category: "cluster", Name: "Cloud backup freshness", Description: "Successful backup age against the backup policy.", CooldownSec: 21600, Kind: "boolean", Enabled: true, SuggestedAction: "Check the upload window and run a full backup.", Conditions: []RuleCondition{condition("stale", "major", "bool", 0, "No recent backup")}},
 		{ID: "postgres_backup_health", Category: "cluster", Name: "PostgreSQL backup", Description: "Terminal result of the latest postgres-backup CronJob execution.", Kind: "boolean", Enabled: true, CooldownSec: 21600, SuggestedAction: "Inspect the latest backup Job logs and destination capacity, then verify a usable backup.", Conditions: []RuleCondition{condition("failed", "critical", "bool", 0, "Latest backup failed")}},
@@ -208,6 +210,9 @@ func validateWatchdogPolicy(p WatchdogPolicy) error {
 		}
 		if strings.TrimSpace(r.Name) == "" || len(r.Name) > 120 || len(r.Description) > 1000 || len(r.SuggestedAction) > 2000 {
 			return fmt.Errorf("invalid rule text: %s", id)
+		}
+		if r.Category == "cassetto" && r.CooldownSec < 21600 {
+			return fmt.Errorf("Cassetto cooldown must be at least six hours")
 		}
 		if !finite(r.Hysteresis) || r.Hysteresis < 0 || r.Hysteresis > 1e6 || r.DurationSec < 0 || r.DurationSec > 86400 || r.RecoverySec < 0 || r.RecoverySec > 86400 || r.CooldownSec < 0 || r.CooldownSec > 31*86400 {
 			return fmt.Errorf("invalid timing/hysteresis: %s", id)
@@ -359,25 +364,27 @@ func migrateWatchdogPolicy(raw []byte) (WatchdogPolicy, bool, error) {
 		if err != nil || version < 0 || version > watchdogPolicySchema || version != math.Trunc(version) {
 			return p, false, fmt.Errorf("unsupported stored watchdog schema")
 		}
-		if version == 3 {
-			rules := object(d["rules"])
-			if len(rules) != len(watchdogRuleOrder)-2 {
-				return p, false, fmt.Errorf("incomplete v3 catalog")
+		if version >= 3 {
+			if version < watchdogPolicySchema {
+				rules := object(d["rules"])
+				added := []string{"cassetto_sync_health", "cassetto_storage_budget"}
+				if version == 3 {
+					added = append(added, "cloud_backup_health", "cloud_backup_freshness")
+				}
+				if len(rules) != len(p.Rules)-len(added) {
+					return p, false, fmt.Errorf("incomplete stored catalog")
+				}
+				for _, id := range added {
+					rules[id] = p.Rules[id]
+				}
+				d["schema_version"] = watchdogPolicySchema
+				raw, _ = json.Marshal(d)
 			}
-			for _, id := range []string{"cloud_backup_health", "cloud_backup_freshness"} {
-				rules[id] = p.Rules[id]
-			}
-			d["schema_version"] = watchdogPolicySchema
-			upgraded, _ := json.Marshal(d)
-			next, err := decodeWatchdogPolicy(upgraded)
-			return next, true, err
-		}
-		if version == watchdogPolicySchema {
 			next, err := decodeWatchdogPolicy(raw)
 			if err != nil {
 				return next, false, err
 			}
-			changed := false
+			changed := version < watchdogPolicySchema
 			for _, id := range []string{"cloud_backup_health", "cloud_backup_freshness"} {
 				rule := next.Rules[id]
 				if rule.CooldownSec == 0 {
@@ -402,14 +409,14 @@ func migrateWatchdogPolicy(raw []byte) (WatchdogPolicy, bool, error) {
 			return p, false, fmt.Errorf("v2 policy must contain its complete 17-rule catalog")
 		}
 		for _, id := range watchdogRuleOrder {
-			if strings.HasPrefix(id, "cloud_backup_") || id == "unknown_device_joined" || id == "known_device_presence" {
+			if strings.HasPrefix(id, "cassetto_") || strings.HasPrefix(id, "cloud_backup_") || id == "unknown_device_joined" || id == "known_device_presence" {
 				continue
 			}
 			if _, exists := oldRules[id]; !exists {
 				return p, false, fmt.Errorf("missing v2 rule %s", id)
 			}
 		}
-		for _, id := range []string{"unknown_device_joined", "known_device_presence", "cloud_backup_health", "cloud_backup_freshness"} {
+		for _, id := range []string{"cassetto_sync_health", "cassetto_storage_budget", "unknown_device_joined", "known_device_presence", "cloud_backup_health", "cloud_backup_freshness"} {
 			oldRules[id] = policyDoc(defaultWatchdogPolicy())["rules"].(map[string]any)[id]
 		}
 		d["rules"] = oldRules

@@ -45,6 +45,14 @@ class StatusSummaryTests(unittest.TestCase):
                     self.assertIn(text, reply)
         self.configured._get_backend.assert_not_called()
 
+    def test_cassetto_summary_only_when_connected(self):
+        snapshot = summary()
+        vault = {"cloud_connected": False, "queued": 4, "policy": {"sync_enabled": True}, "last_sync_status": "ok"}
+        snapshot["cassetto"] = vault
+        self.assertNotIn("Cassetto", bot.format_lab_status(snapshot))
+        vault["cloud_connected"] = True
+        self.assertIn("Cassetto: 4 queued · sync enabled · last ok", bot.format_lab_status(snapshot))
+
     def test_missing_readings_are_unavailable_not_zero(self):
         data = {"cudy": {"connected": None, "clients_error": "stale"}, "sensors": {"temp_c": None}, "nodes": [{"name": "the-bear", "cpu_pct": None, "ram": {}, "disk": {}}]}
         for formatter in (bot.format_lab_status, bot.format_sensor_status, bot.format_node_status, bot.format_device_status):

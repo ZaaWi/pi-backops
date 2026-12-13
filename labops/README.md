@@ -23,6 +23,30 @@ LabOps uses Redis for hot configuration and Watchdog state, and PostgreSQL for
 durable settings and audit entries. Database and Redis connection settings
 come from [the vault contract](../k8s/labops-db-credentials.example.yaml).
 
+## Cassetto
+
+Open **Backups → Cassetto** to configure the family phone vault. The
+operator can reuse the backup Google Desktop OAuth client, supply an S3/R2
+bucket, or import a supported rclone cloud remote and path. Choose a fresh
+folder on a provider with checksum support. Save the one-time
+`cassetto-recovery.txt` in a password manager. Keep the Dimora database and
+volume backups for metadata and pending originals.
+
+Disconnect leaves the encrypted configuration in Dimora. Use **Resume Saved
+Connection** to reconnect with those keys. Creating another vault generates
+new keys and can make cloud-only originals inaccessible.
+
+LabOps uses `CASSETTO_OPS_TOKEN` from `labops-db-credentials`. Its
+`DIMORA_OPS_URL` defaults to the internal home-keep Service over HTTP.
+The bearer token and write-only rclone configuration require a protected
+network path. Use encrypted pod networking or a protected transport before
+provisioning credentials. LabOps audits requests before forwarding them.
+Dimora stores the configuration encrypted at rest.
+
+Watchdog requires Dimora's aggregate `oldest_staged_at` for the 48-hour
+check. Disconnected or unreachable vaults produce no telemetry alerts.
+Signal reads the cached LabOps summary without access to vault credentials.
+
 ## Watchdog
 
 Open **Watchdog** to inspect Cudy router, sensor, data pipeline, and cluster

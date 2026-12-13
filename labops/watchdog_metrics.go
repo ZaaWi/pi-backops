@@ -472,6 +472,33 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 			cause = "Unavailable workloads: " + strings.Join(names, ", ")
 		}
 		return []metricSample{metricValue(entity, float64(count), display, cause, "Kubernetes API")}
+	case "cassetto_sync_health", "cassetto_storage_budget":
+		st := in.Cassetto
+		if !st.Reachable || !st.Connected || (r.ID == "cassetto_storage_budget" && st.Usage == nil) {
+			reason := "Dimora telemetry unavailable"
+			if st.Reachable && !st.Connected {
+				reason = "Cloud storage disconnected"
+			}
+			sample := unavailable("Cassetto", reason)
+			sample.Unconfigured = true // Suppress gap notifications throughout rollout and disconnection.
+			return []metricSample{sample}
+		}
+		if r.ID == "cassetto_storage_budget" {
+			return []metricSample{metricValue("Cassetto", *st.Usage, fmt.Sprintf("%.1f%%", *st.Usage), "Vault PVC usage", "Dimora")}
+		}
+		display := fmt.Sprintf("%s · %d queued", st.Result, st.Queued)
+		fault := st.Result == "error"
+		if st.Policy.Enabled && st.Staged > 0 && st.Oldest != nil && time.Unix(now, 0).Sub(*st.Oldest) > 48*time.Hour {
+			fault = true
+			display += " · staged over 48 hours"
+		}
+		value := 0.0
+		if fault {
+			value = 1
+		}
+		sample := metricValue("Cassetto", value, display, display, "Dimora")
+		sample.Fault = fault
+		return []metricSample{sample}
 	case "cloud_backup_health", "cloud_backup_freshness":
 		if in.BackupUnconfigured {
 			sample := unavailable(entity, "Cloud storage credentials not configured")
