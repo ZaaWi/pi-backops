@@ -7,8 +7,13 @@
    authorized LabOps mutations and the backup controller.
 2. Install the [gateway schema](../labops/database/gateway-config-schema.yaml).
    LabOps migrates the [backup tables](../labops/database/backup-schema.yaml)
-   in `appdb` at startup. Verify schema creation, audit insertion and cluster
-   dump permissions. Protect SQL dumps as sensitive data.
+   in `appdb` at startup. Verify schema creation and audit insertion.
+   The PostgreSQL worker reads the newest complete daily dump from the
+   read-only `backup-postgres` claim on the-bear. Even manual runs use the
+   recovery point in the filename (UTC), produced at 03:15 UTC by
+   `database/postgres-backup`. The worker rejects corrupt, empty or stale
+   dumps using the freshness limit in hours. Protect these files as sensitive
+   data and decompress the restored `cluster-*.sql.gz` before import.
 3. Review [platform permissions](../k8s/platform-rbac/) and
    [backup RBAC](../k8s/backup-rbac.yaml). The application requires permission
    to synchronize PersistentVolumes and the key reader Role and RoleBinding

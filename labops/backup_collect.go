@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -55,14 +56,7 @@ func (t backupTask) collect(ctx context.Context, archive func(string) error) err
 	var err error
 	switch t.Target.Collector {
 	case "postgres":
-		out, e := os.OpenFile(stage+"/cluster.sql", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if e != nil {
-			return e
-		}
-		cmd := exec.CommandContext(ctx, "pg_dumpall", "--no-password")
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "PGHOST=" + os.Getenv("PG_HOST"), "PGPORT=" + os.Getenv("PG_PORT"), "PGUSER=" + os.Getenv("PG_USER"), "PGPASSWORD=" + os.Getenv("PG_PASSWORD")}
-		cmd.Stdout = out
-		err = errors.Join(cmd.Run(), out.Close())
+		err = stagePostgres(ctx, sourceDir, stage, time.Now(), t.Policy.Freshness)
 	case "sealed_secrets":
 		k, e := newKubeClient()
 		if e != nil {
@@ -83,6 +77,42 @@ func (t backupTask) collect(ctx context.Context, archive func(string) error) err
 		return err
 	}
 	return archive(stage)
+}
+
+var errPostgresDump = errors.New("no recent, valid PostgreSQL daily dump")
+
+func stagePostgres(ctx context.Context, source, stage string, now time.Time, hours int) error {
+	// postgres-backup atomically renames gzip-tested files. Ignore .partial files.
+	const layout = "cluster-20060102T150405Z.sql.gz"
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		return errPostgresDump
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		stamp, err := time.Parse(layout, entry.Name())
+		if err != nil || !entry.Type().IsRegular() || stamp.After(now) || now.Sub(stamp).Hours() > float64(hours) {
+			continue
+		}
+		if err = stageFiles(ctx, source, stage, []string{entry.Name()}); err != nil {
+			return err
+		}
+		f, err := os.Open(filepath.Join(stage, entry.Name()))
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		z, err := gzip.NewReader(f)
+		if err != nil {
+			return errPostgresDump
+		}
+		defer z.Close()
+		if n, err := io.Copy(io.Discard, z); err != nil || n == 0 {
+			return errPostgresDump
+		}
+		return nil
+	}
+	return errPostgresDump
 }
 
 func exportKeys(ctx context.Context, k kubeReader, stage string) error {

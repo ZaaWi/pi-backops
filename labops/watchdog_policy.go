@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -83,8 +84,8 @@ func defaultWatchdogPolicy() WatchdogPolicy {
 		{ID: "node_memory_usage", Category: "cluster", Name: "Node RAM", Description: "Host RAM utilization from MemTotal minus MemAvailable on each node.", Unit: "%", Kind: "numeric", Enabled: true, Hysteresis: 2, DurationSec: 180, CooldownSec: 1800, SuggestedAction: "Inspect memory-heavy workloads and limits before restarting or rescheduling anything.", Conditions: []RuleCondition{condition("minor", "minor", ">", 82, "RAM high"), condition("major", "major", ">", 90, "RAM very high"), condition("critical", "critical", ">", 95, "RAM critical")}},
 		{ID: "node_ready", Category: "cluster", Name: "Node Ready", Description: "Kubernetes node Ready condition on each node.", Kind: "boolean", Enabled: true, DurationSec: 60, CooldownSec: 1800, SuggestedAction: "Inspect node conditions, kubelet, network connectivity and power before recovery actions.", Conditions: []RuleCondition{condition("not_ready", "critical", "bool", 0, "Node NotReady")}},
 		{ID: "cluster_workload_health", Category: "cluster", Name: "Workload availability", Description: "Unavailable Deployment/StatefulSet replicas in monitored namespaces, with failing workload names.", Unit: "count", Kind: "numeric", Enabled: true, DurationSec: 120, CooldownSec: 1800, SuggestedAction: "Inspect the named workloads' events, readiness probes and resource requests.", Conditions: []RuleCondition{condition("major", "major", ">", 0, "1+ unavailable replica"), condition("critical", "critical", ">", 1, "2+ unavailable replicas")}},
-		{ID: "cloud_backup_health", Category: "cluster", Name: "Cloud backup health", Description: "Result of the latest completed cloud run.", Kind: "boolean", Enabled: true, SuggestedAction: "Inspect run history and resolve repository or delta errors.", Conditions: []RuleCondition{condition("failed", "critical", "bool", 0, "Backup failed or paused")}},
-		{ID: "cloud_backup_freshness", Category: "cluster", Name: "Cloud backup freshness", Description: "Successful backup age against the backup policy.", Kind: "boolean", Enabled: true, SuggestedAction: "Check the upload window and run a full backup.", Conditions: []RuleCondition{condition("stale", "major", "bool", 0, "No recent backup")}},
+		{ID: "cloud_backup_health", Category: "cluster", Name: "Cloud backup health", Description: "Result of the latest completed cloud run.", CooldownSec: 21600, Kind: "boolean", Enabled: true, SuggestedAction: "Inspect run history and resolve repository or delta errors.", Conditions: []RuleCondition{condition("failed", "critical", "bool", 0, "Backup failed or paused"), condition("partial", "major", "bool", 0, "Some backup targets failed")}},
+		{ID: "cloud_backup_freshness", Category: "cluster", Name: "Cloud backup freshness", Description: "Successful backup age against the backup policy.", CooldownSec: 21600, Kind: "boolean", Enabled: true, SuggestedAction: "Check the upload window and run a full backup.", Conditions: []RuleCondition{condition("stale", "major", "bool", 0, "No recent backup")}},
 		{ID: "postgres_backup_health", Category: "cluster", Name: "PostgreSQL backup", Description: "Terminal result of the latest postgres-backup CronJob execution.", Kind: "boolean", Enabled: true, CooldownSec: 21600, SuggestedAction: "Inspect the latest backup Job logs and destination capacity, then verify a usable backup.", Conditions: []RuleCondition{condition("failed", "critical", "bool", 0, "Latest backup failed")}},
 	}
 	p := WatchdogPolicy{AlarmDefaultsApplied: true, SchemaVersion: watchdogPolicySchema, KnownDevices: map[string]KnownDevice{}, Enabled: true, Recipients: "all", NotifySeverities: map[string]bool{"info": false, "minor": false, "major": true, "critical": true, "cleared": true}, IgnoredNamespaces: env("WATCHDOG_IGNORED_NAMESPACES", "mq-why,storage-system"), Rules: map[string]WatchdogRule{}}
@@ -372,8 +373,24 @@ func migrateWatchdogPolicy(raw []byte) (WatchdogPolicy, bool, error) {
 			return next, true, err
 		}
 		if version == watchdogPolicySchema {
-			p, err := decodeWatchdogPolicy(raw)
-			return p, false, err
+			next, err := decodeWatchdogPolicy(raw)
+			if err != nil {
+				return next, false, err
+			}
+			changed := false
+			for _, id := range []string{"cloud_backup_health", "cloud_backup_freshness"} {
+				rule := next.Rules[id]
+				if rule.CooldownSec == 0 {
+					rule.CooldownSec = p.Rules[id].CooldownSec
+					changed = true
+				}
+				if id == "cloud_backup_health" && !slices.ContainsFunc(rule.Conditions, func(c RuleCondition) bool { return c.ID == "partial" }) {
+					rule.Conditions = append(rule.Conditions, p.Rules[id].Conditions[1])
+					changed = true
+				}
+				next.Rules[id] = rule
+			}
+			return next, changed, nil
 		}
 	}
 	if _, ok := d["notify_severities"]; ok {

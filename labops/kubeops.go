@@ -234,10 +234,11 @@ type backupSecret struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Metadata   struct {
-		Name            string            `json:"name"`
-		Namespace       string            `json:"namespace"`
-		ResourceVersion string            `json:"resourceVersion,omitempty"`
-		Labels          map[string]string `json:"labels"`
+		CreationTimestamp *time.Time        `json:"creationTimestamp,omitempty"`
+		Name              string            `json:"name"`
+		Namespace         string            `json:"namespace"`
+		ResourceVersion   string            `json:"resourceVersion,omitempty"`
+		Labels            map[string]string `json:"labels"`
 	} `json:"metadata"`
 	Type string            `json:"type"`
 	Data map[string][]byte `json:"data"`

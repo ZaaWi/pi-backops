@@ -31,6 +31,7 @@ type metricSample struct {
 	Entity, EntityKey                    string
 	Value                                *float64
 	Display, Source, Cause, Trend, Error string
+	Partial                              bool
 	Fault, Unconfigured                  bool
 	CA                                   bool
 	Online                               bool
@@ -478,7 +479,11 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 			return []metricSample{sample}
 		}
 		display := in.BackupStatus
-		fault := display == "failed" || display == "paused_delta"
+		partial := r.ID == "cloud_backup_health" && display == "partial"
+		fault := partial || display == "failed" || display == "paused_delta"
+		if fault && in.BackupDiagnostic != "" {
+			display += " · " + in.BackupDiagnostic
+		}
 		if r.ID == "cloud_backup_freshness" {
 			fault = in.BackupStale
 			display = "Within policy"
@@ -491,6 +496,7 @@ func (w *watchdog) samples(now int64, p WatchdogPolicy, r WatchdogRule, in watch
 			value = 1
 		}
 		sample := metricValue(entity, value, display, display, "Backup history")
+		sample.Partial = partial
 		sample.Fault = fault
 		return []metricSample{sample}
 	case "postgres_backup_health":

@@ -103,7 +103,9 @@ func (t backupTask) execute(ctx context.Context, c backupDB) backupResult {
 		return nil
 	})
 	if err != nil {
-		if r.Message == "" {
+		if errors.Is(err, errPostgresDump) {
+			r.Message = t.Target.ID + " " + errPostgresDump.Error()
+		} else if r.Message == "" {
 			r.Message = t.Target.ID + " cleanup failed"
 		}
 		r.Status = "failed"

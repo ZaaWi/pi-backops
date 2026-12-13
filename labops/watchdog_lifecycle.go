@@ -96,23 +96,24 @@ func (w *watchdog) appendAlert(now int64, ruleID, key, category, severity, subje
 	}
 	return e
 }
-func (w *watchdog) event(ctx context.Context, now int64, r WatchdogRule, key, severity, summary string, d alarmDiagnostic) {
+func (w *watchdog) event(ctx context.Context, now int64, r WatchdogRule, key, severity, summary string, d alarmDiagnostic) bool {
 	cooldownKey := key + ":" + severity
 	if w.cooldowns[cooldownKey] > now {
-		return
+		return false
 	}
 	ttl := time.Duration(max(30, r.CooldownSec)) * time.Second
 	if w.rdb != nil {
 		digest := sha256.Sum256([]byte(cooldownKey))
 		claimed, err := w.rdb.SetNX(ctx, "backops:watchdog:cooldown:"+hex.EncodeToString(digest[:]), now, ttl).Result()
 		if err == nil && !claimed {
-			return
+			return false
 		}
 	}
 	// Mirror successful claims so a Redis outage cannot bypass their cooldowns.
 	w.cooldowns[cooldownKey] = now + int64(ttl/time.Second)
 	w.appendAlert(now, r.ID, key, r.Category, severity, r.Name, summary)
 	w.alerts[len(w.alerts)-1].alarmDiagnostic = d
+	return true
 }
 func conditionMatches(c RuleCondition, r WatchdogRule, s metricSample, latched bool) bool {
 	if s.Value == nil {
@@ -131,6 +132,9 @@ func conditionMatches(c RuleCondition, r WatchdogRule, s metricSample, latched b
 		}
 		return v < c.Threshold
 	case "bool":
+		if r.ID == "cloud_backup_health" {
+			return s.Fault && (c.ID == "partial") == s.Partial
+		}
 		if r.ID == "cudy_band_ca" {
 			return v != c.Threshold || !s.CA
 		}
@@ -359,8 +363,9 @@ func (w *watchdog) evaluate(ctx context.Context, now int64, p WatchdogPolicy, in
 						reading.DurationSec = max(int64(0), now-st.Started)
 						if previous == "" || severityRank(best) > severityRank(previous) || (r.ID != "known_device_presence" && now-st.LastEmit >= int64(r.CooldownSec)) {
 							d := reading.alarmDiagnostic
-							w.event(ctx, now, r, key, best, r.Name+" · "+s.Entity+": "+s.Display, d)
-							st.LastEmit = now
+							if w.event(ctx, now, r, key, best, r.Name+" · "+s.Entity+": "+s.Display, d) {
+								st.LastEmit = now
+							}
 						}
 					} else if previous != "" {
 						if st.RecoverySince == 0 {

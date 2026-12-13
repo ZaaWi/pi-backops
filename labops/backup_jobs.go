@@ -154,6 +154,11 @@ func (s *server) backupTick(ctx context.Context) error {
 type jobObject = map[string]any
 
 func (t backupTask) manifest(image string) jobObject {
+	// The database CronJob owns the privileged dump. Workers only read its published files.
+	if t.Target.Collector == "postgres" {
+		t.Target.Source.Claim = "backup-postgres"
+		t.Target.Node = "the-bear"
+	}
 	labels := jobObject{"app.kubernetes.io/name": "backup-worker", "app.kubernetes.io/part-of": "backops"}
 	args := []string{"backup-worker", "--run-id", t.Run}
 	switch {

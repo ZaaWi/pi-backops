@@ -110,6 +110,7 @@ type reconnectDelta struct{ ts, count int64 }
 type watchdogInput struct {
 	BackupUnconfigured bool
 	BackupStatus       string
+	BackupDiagnostic   string
 	BackupStale        bool
 	State              map[string]any
 	Usage              map[string]any
@@ -486,18 +487,38 @@ func watchdogCycleBounds(now time.Time, day int) (int64, int64) {
 }
 
 func (w *watchdog) collectCloudBackup(ctx context.Context, in *watchdogInput) {
+	var created *time.Time
 	if k, ok := w.api.(*kubeClient); ok {
 		doc, err := k.backupCredentials(ctx)
-		if err == nil && doc == nil {
+		if err != nil {
+			for _, id := range []string{"cloud_backup_health", "cloud_backup_freshness"} {
+				in.Errors[id] = "Kubernetes: " + safeError(err)
+			}
+			return
+		}
+		status := statusOf(doc)
+		if !status.HasConfig || !status.HasPassword {
 			in.BackupUnconfigured = true
 			return
 		}
+		created = doc.Metadata.CreationTimestamp
 	}
 	c, err := w.backups.connect(ctx)
 	if err == nil {
-		err = c.QueryRow(ctx, `SELECT coalesce((SELECT status FROM backup_runs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1),'no completed runs'),
- s.enabled AND NOT EXISTS(SELECT FROM backup_runs WHERE status='succeeded' AND mode<>'verify_only' AND remote_name=s.active_remote AND finished_at>=now()-make_interval(hours=>s.freshness_hours))
- FROM backup_settings s`).Scan(&in.BackupStatus, &in.BackupStale)
+		// A missing Secret can produce the same message once per failed task.
+		err = c.QueryRow(ctx, `SELECT coalesce(latest.status,'no completed runs'),
+ concat_ws(' · ', (SELECT string_agg(target_id, ', ' ORDER BY seq) FROM backup_tasks
+ WHERE run_id=latest.run_id AND status='failed' AND strpos(coalesce(latest.error_message,''),target_id)=0), nullif(latest.error_message,'')),
+ s.enabled AND coalesce((SELECT max(finished_at) FROM backup_runs
+ WHERE status='succeeded' AND mode<>'verify_only' AND remote_name=s.active_remote),
+ $1::timestamptz, '-infinity') < now()-make_interval(hours=>s.freshness_hours)
+ FROM backup_settings s LEFT JOIN LATERAL (
+ SELECT run_id,status,error_message FROM backup_runs
+ WHERE finished_at IS NOT NULL AND remote_name=s.active_remote AND mode<>'verify_only'
+ AND NOT (started_at < coalesce($1::timestamptz,'-infinity')
+ AND coalesce(error_message,'') ~ '^backup credentials missing(, backup credentials missing)*$')
+ ORDER BY finished_at DESC, started_at DESC LIMIT 1
+ ) latest ON true`, created).Scan(&in.BackupStatus, &in.BackupDiagnostic, &in.BackupStale)
 		c.Close(ctx)
 	}
 	if err != nil {

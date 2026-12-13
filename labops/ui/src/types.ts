@@ -311,6 +311,7 @@ export type BackupRemote = {
 };
 
 export type BackupOverview = {
+  credentials?: { configured: boolean };
   settings: BackupPolicy & { id: number; updated_at: string };
   read_only: boolean; next_scheduled_run: string | null; last_deep_verification: string | null;
   footprint_bytes: number | null; targets: BackupTarget[]; remotes: BackupRemote[]; sources: BackupSource[];

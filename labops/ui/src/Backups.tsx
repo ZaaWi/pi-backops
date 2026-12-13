@@ -738,6 +738,11 @@ function Operations({ data, locked, change }: Actions) {
       ? new Date(s).toLocaleString(undefined, { timeZone: zone, dateStyle: 'medium', timeStyle: 'short' })
       : '—';
   const last = data.runs[0];
+  const hint = !data.credentials
+    ? 'Cloud storage status unavailable. Check Remotes & Policy.'
+    : !data.credentials.configured
+      ? 'Configure cloud storage in Remotes & Policy to run backups or verify the repository.'
+      : undefined;
   const remote = data.remotes.find((m) => m.name === data.settings.active_remote)!;
   const snapshots = data.snapshots.filter((s) => !filter || s.target_id === filter);
   const total = data.snapshots.reduce((sum, s) => sum + s.raw_bytes, 0);
@@ -776,6 +781,7 @@ function Operations({ data, locked, change }: Actions) {
           </article>
         ))}
       </div>
+      {hint && <p className="backup-notice">{hint}</p>}
       <div className="backup-actions">
         {[
           ['full', 'Run Full Backup'],
@@ -785,7 +791,8 @@ function Operations({ data, locked, change }: Actions) {
           <button
             type="button"
             className={'btn ' + (mode === 'full' ? 'primary' : '')}
-            disabled={locked}
+            disabled={locked || !data.credentials?.configured}
+            title={hint}
             onClick={() => void change('run', { mode }, 'POST')}
           >
             {title}

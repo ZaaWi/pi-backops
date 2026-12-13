@@ -1,6 +1,43 @@
 apiVersion: v1
 kind: PersistentVolume
 metadata:
+  name: backops-backup-postgres
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: backops, name: backup-postgres}
+  hostPath:
+    path: /var/backups/postgresql/daily
+    type: Directory
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [the-bear]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backup-postgres
+  namespace: backops
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  storageClassName: ""
+  volumeName: backops-backup-postgres
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 1Gi}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
   name: backops-backup-k3s
   annotations:
     argocd.argoproj.io/sync-options: Prune=false,Delete=false

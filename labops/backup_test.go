@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -178,7 +179,7 @@ func TestWatchdogV3ToV4Backups(t *testing.T) {
 		for _, state := range []string{"failed", "paused_delta", "succeeded", "partial"} {
 			fault := state == "failed" || state == "paused_delta"
 			m := w.samples(0, p, rule, watchdogInput{BackupStatus: state, BackupStale: fault})
-			if len(m) != 1 || m[0].Fault != fault {
+			if len(m) != 1 || m[0].Fault != (fault || id == "cloud_backup_health" && state == "partial") {
 				t.Fatal(state)
 			}
 		}
@@ -409,7 +410,7 @@ func TestBackupPostgres(t *testing.T) {
 		}
 	}
 	state := wd.collect(ctx, policy)
-	if state.BackupStale || state.BackupStatus != "failed" {
+	if state.BackupStale || state.BackupStatus != "succeeded" {
 		t.Fatal("backup health", state.Errors)
 	}
 	_, err = c.Exec(ctx, `UPDATE backup_runs SET finished_at=now()-make_interval(hours=>s.freshness_hours+1) FROM backup_settings s WHERE status='succeeded'`)
@@ -448,5 +449,78 @@ func TestBackupKeyAllowlist(t *testing.T) {
 	raw, err := os.ReadFile(dir + "/keys.json")
 	if err != nil || bytes.Contains(raw, []byte("sealed-secrets-key-a")) || !bytes.Contains(raw, []byte("sealed-secrets-key-b")) {
 		t.Fatal("key selection", err)
+	}
+}
+
+func TestDailyPostgresDump(t *testing.T) {
+	src := t.TempDir()
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	task := backupTask{Target: backupTarget{Collector: "postgres"}}
+	raw, _ := json.Marshal(task.manifest("image"))
+	for _, want := range []string{`"claimName":"backup-postgres","readOnly":true`, `"kubernetes.io/hostname":"the-bear"`, "DAC_OVERRIDE"} {
+		if !bytes.Contains(raw, []byte(want)) {
+			t.Fatal(want)
+		}
+	}
+	name := "cluster-20261212T031501Z.sql.gz"
+	var buf bytes.Buffer
+	z := gzip.NewWriter(&buf)
+	z.Write([]byte("SELECT 1;"))
+	z.Close()
+	for _, file := range []string{name, "cluster-20261212T041501Z.sql.partial.gz"} {
+		if err := os.WriteFile(filepath.Join(src, file), buf.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dst := t.TempDir()
+	if err := stagePostgres(t.Context(), src, dst, now, 36); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dst)
+	if len(entries) != 1 || entries[0].Name() != name {
+		t.Fatal(entries)
+	}
+	if err := stagePostgres(t.Context(), src, t.TempDir(), now, 12); !errors.Is(err, errPostgresDump) {
+		t.Fatal("accepted stale dump", err)
+	}
+	if err := os.WriteFile(filepath.Join(src, name), buf.Bytes()[:buf.Len()-1], 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stagePostgres(t.Context(), src, t.TempDir(), now, 36); !errors.Is(err, errPostgresDump) {
+		t.Fatal("accepted truncated dump", err)
+	}
+}
+
+func TestBackupCooldownMigrationAndFlaps(t *testing.T) {
+	const id = "cloud_backup_health"
+	p := defaultWatchdogPolicy()
+	r := p.Rules[id]
+	r.CooldownSec = 0
+	r.Conditions = r.Conditions[:1]
+	p.Rules[id] = r
+	raw, _ := json.Marshal(p)
+	next, changed, err := migrateWatchdogPolicy(raw)
+	if err != nil || !changed || next.Rules[id].CooldownSec != 21600 || len(next.Rules[id].Conditions) != 2 || next.Rules["cloud_backup_freshness"].CooldownSec != 21600 {
+		t.Fatal(err, next.Rules[id])
+	}
+	w := isolatedWatchdog(id)
+	const start = 1800000000
+	step := func(dt int64, status string) {
+		evalWatchdog(w, start+dt, watchdogInput{BackupStatus: status, BackupDiagnostic: "postgres-cluster failed"})
+	}
+	step(0, "partial")
+	if len(w.alerts) != 1 || w.alerts[0].Severity != "major" || !strings.Contains(w.alerts[0].ProbableCause, "postgres-cluster") {
+		t.Fatal(w.alerts)
+	}
+	step(30, "succeeded")
+	step(90, "succeeded")
+	step(120, "partial")
+	if len(w.alerts) != 2 || w.states[w.alerts[0].Key].LastEmit != 0 {
+		t.Fatal(w.alerts)
+	}
+	step(21600, "partial")
+	step(21630, "paused_delta")
+	if len(w.alerts) != 4 || w.alerts[3].Severity != "critical" {
+		t.Fatal(w.alerts)
 	}
 }

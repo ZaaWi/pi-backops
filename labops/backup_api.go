@@ -62,6 +62,13 @@ func (s *server) backupHandler(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, 503, "backup overview unavailable")
 			return
 		}
+		if k, ok := s.api.(*kubeClient); ok && actor != "" {
+			doc, err := k.backupCredentials(ctx)
+			if err == nil {
+				status := statusOf(doc)
+				data["credentials"] = map[string]bool{"configured": status.HasConfig && status.HasPassword}
+			}
+		}
 		writeJSON(w, 200, data)
 		return
 	}
