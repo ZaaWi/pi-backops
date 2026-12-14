@@ -9,7 +9,9 @@ permissions:
 
 concurrency:
   group: backops-${{ github.ref }}
-  cancel-in-progress: false
+  # Supersede stale source builds, but let the job pushing the image bump finish.
+  cancel-in-progress: >-
+    ${{ github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'ci: bump images') }}
 
 jobs:
   test:
