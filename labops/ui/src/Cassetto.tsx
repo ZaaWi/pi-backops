@@ -144,6 +144,7 @@ export function Cassetto() {
       <section className="panel">
         <header className="panel-header">
           <h2 className="panel-title">Cloud Storage</h2>
+          <a className="jobs-link" href="#/jobs/cassetto">View in Jobs →</a>
         </header>
         <div className="panel-body cloud-body">
           {bundle ? (

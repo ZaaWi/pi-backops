@@ -86,3 +86,22 @@ AMD64 and ARM64 images. The deployed image is recorded in
 go vet ./...
 go test -count=1 ./...
 ```
+
+## Jobs
+
+Open **Operations → Jobs** (`#/jobs`) for the live queue and paginated history.
+Times use the backup policy timezone. The summary covers both sources and
+counts completions over the preceding 24 hours. Deferred and delta-limited
+backups appear as partial with their original reason. Cancelling a backup
+stops its Kubernetes worker and skips remaining tasks. Completed transfers
+and snapshots are retained.
+
+LabOps stores the last 200 completed Cassetto operations in appdb. It samples
+Dimora's latest sync every five seconds, including while the UI is closed.
+Only the latest sync can be recovered after an outage. Transfer estimates
+use changes in queue and cache totals, which concurrent uploads may affect.
+Dimora does not expose cancellation.
+
+For the PostgreSQL ledger integration test, set `JOBS_TEST_DSN` to a
+keyword/value connection string for a disposable database where the user
+can create schemas, then run `go test -race ./...`.

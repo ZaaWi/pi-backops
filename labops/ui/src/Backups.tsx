@@ -1,3 +1,4 @@
+import { jobDuration } from './Shared';
 import { useEffect, useState } from 'preact/hooks';
 import { api, auditReasonLength } from './api';
 import { backups, backupError, refreshBackups } from './store';
@@ -833,7 +834,7 @@ function Operations({ data, locked, change }: Actions) {
   const zone = data.settings.timezone;
   const date = (s?: string | null) =>
     s
-      ? new Date(s).toLocaleString(undefined, { timeZone: zone, dateStyle: 'medium', timeStyle: 'short' })
+      ? new Date(s).toLocaleString(undefined, { timeZone: zone, dateStyle: 'medium', timeStyle: 'medium' })
       : '—';
   const last = data.runs[0];
   const hint = !data.credentials
@@ -907,7 +908,7 @@ function Operations({ data, locked, change }: Actions) {
             <table>
               <thead>
                 <tr>
-                  {['Started', 'Mode', 'Remote', 'Status', 'Raw', 'Added', 'Verification'].map((h) => (
+                  {['Started', 'Ended', 'Duration', 'Mode', 'Remote', 'Status', 'Raw', 'Added', 'Verification'].map((h) => (
                     <th>{h}</th>
                   ))}
                 </tr>
@@ -919,6 +920,8 @@ function Operations({ data, locked, change }: Actions) {
                       {date(r.started_at)}
                       <small className="secondary-cell">{r.trigger}</small>
                     </td>
+                    <td>{r.ended_at ? date(r.ended_at) : 'In progress'}</td>
+                    <td>{jobDuration(r.duration_ms)}</td>
                     <td>{r.mode.replaceAll('_', ' ')}</td>
                     <td>{r.remote_name}</td>
                     <td>

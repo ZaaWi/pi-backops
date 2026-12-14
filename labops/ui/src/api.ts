@@ -1,5 +1,6 @@
 import type {
   AuditResponse,
+  JobsPage,
   CassettoStatus,
   BackupOverview,
   CredentialStatus,
@@ -51,6 +52,11 @@ async function mutateJSON<T>(method: 'POST' | 'PUT' | 'DELETE', url: string, bod
 }
 
 export const api = {
+  jobs: (filter: string, page: number) =>
+    getJSON<JobsPage>('/api/jobs?' + new URLSearchParams({
+      [filter === 'failed' ? 'status' : 'source']: filter, page: String(page),
+    })),
+  cancelJob: (id: string) => mutateJSON('POST', '/api/jobs/' + encodeURIComponent(id) + '/cancel', {}),
   cassetto: () => getJSON<CassettoStatus>('/api/cassetto/status'),
   connectCassetto: (body: Record<string, unknown>) =>
     mutateJSON<{ recovery_bundle: string }>('POST', '/api/cassetto/connect', body),

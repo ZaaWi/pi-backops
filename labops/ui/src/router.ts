@@ -3,14 +3,14 @@ import { signal } from '@preact/signals';
 export const CUDY_CYCLES_SCOPE = 'cudy-cycles';
 export const CUDY_CYCLES_TITLE = 'Plan & Billing Cycles';
 
-export type PageName = 'overview' | 'workloads' | 'services' | 'automation' | 'configuration' | 'signal' | 'control' | 'audit' | 'watchdog' | 'backups' | 'cassetto';
+export type PageName = 'overview' | 'workloads' | 'services' | 'automation' | 'configuration' | 'signal' | 'control' | 'audit' | 'watchdog' | 'backups' | 'cassetto' | 'jobs';
 
 export interface RouteState {
   page: PageName;
   scope?: string;
 }
 
-const PAGES: PageName[] = ['overview', 'workloads', 'services', 'automation', 'configuration', 'signal', 'control', 'audit', 'watchdog', 'backups', 'cassetto'];
+const PAGES: PageName[] = ['overview', 'workloads', 'services', 'automation', 'configuration', 'signal', 'control', 'audit', 'watchdog', 'backups', 'cassetto', 'jobs'];
 
 function splitHash(hash: string): string[] {
   return hash.replace(/^#\/?/, '').split('/').filter(Boolean);
@@ -23,6 +23,7 @@ function parseRoute(): RouteState {
   if (page === 'control' && second) {
     try { return { page, scope: decodeURIComponent(second) }; } catch { return { page }; }
   }
+  if (page === 'jobs' && ['backups', 'cassetto', 'failed'].includes(second)) return { page, scope: second };
   return { page };
 }
 

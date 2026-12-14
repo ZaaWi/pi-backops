@@ -317,7 +317,7 @@ export type BackupOverview = {
   footprint_bytes: number | null; targets: BackupTarget[]; remotes: BackupRemote[]; sources: BackupSource[];
   runs: {
     run_id: string; mode: string; trigger: string; status: string; remote_name: string;
-    started_at: string; finished_at: string | null; raw_bytes: number; added_bytes: number;
+    started_at: string; finished_at: string | null; ended_at: string | null; duration_ms: number; raw_bytes: number; added_bytes: number;
     verify_level: string; verified: boolean; error_message: string | null;
   }[];
   snapshots: {
@@ -368,4 +368,30 @@ export interface CassettoStatus {
   last_sync_error: string;
   last_sync_started_at: string | null;
   last_sync_finished_at: string | null;
+}
+
+export interface JobRecord {
+  id: string;
+  source: 'backups' | 'cassetto';
+  worker?: { name: string; started_at: string; ended_at: string | null; duration_ms: number };
+  operation: string;
+  trigger: 'manual' | 'scheduled';
+  status: 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled';
+  started_at: string;
+  ended_at: string | null;
+  duration_ms: number;
+  summary: string;
+  error: string;
+}
+
+export interface JobsPage {
+  active: JobRecord[];
+  history: JobRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  summary: { running: number; succeeded_24h: number; failed_24h: number };
+  timezone: string;
+  read_only: boolean;
 }

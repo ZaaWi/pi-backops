@@ -453,6 +453,8 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	backupRoutes(mux, s)
+	mux.HandleFunc("GET /api/jobs", s.jobsHandler)
+	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.cancelJobHandler)
 	for _, route := range []string{"GET /api/cassetto/status", "POST /api/cassetto/connect", "PUT /api/cassetto/policy", "POST /api/cassetto/actions"} {
 		mux.HandleFunc(route, s.cassettoHandler)
 	}
@@ -579,6 +581,7 @@ func main() {
 	}
 	c.Close(ctx)
 	go s.runBackups(ctx)
+	go s.trackCassetto(ctx)
 	ingress := &http.Server{Addr: ":8081", Handler: handler, ReadHeaderTimeout: httpServer.ReadHeaderTimeout, ReadTimeout: httpServer.ReadTimeout, WriteTimeout: httpServer.WriteTimeout, IdleTimeout: httpServer.IdleTimeout}
 	go func() {
 		if err := ingress.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

@@ -111,3 +111,7 @@ export function DataTable<T>({ columns, rows, emptyLabel, pageSize = 10 }: {
     </>
   );
 }
+
+export function jobDuration(ms: number) {
+  return Math.floor(ms / 60000) + 'm ' + Math.floor(ms / 1000 % 60) + 's';
+}

@@ -281,6 +281,9 @@ func (s *server) cassettoHandler(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, 400, "invalid action")
 			return
 		}
+		if a.Action == "evict_hot_cache" {
+			a.Action = "evict_cache"
+		}
 		switch a.Action {
 		case "disconnect":
 			body = map[string]bool{"cloud_connected": false}
@@ -352,7 +355,13 @@ func (s *server) cassettoHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		body = map[string]string{"rclone_conf": config}
 	}
-	switch code := s.cassetto.call(ctx, method, path, body, nil); code {
+	var code int
+	if method == "POST" && s.backups != nil {
+		code = s.runCassettoAction(ctx, entry.Field, body)
+	} else {
+		code = s.cassetto.call(ctx, method, path, body, nil)
+	}
+	switch code {
 	case 200, 202:
 		if config != "" {
 			writeJSON(w, 200, map[string]string{"recovery_bundle": recoveryInstructions + config})

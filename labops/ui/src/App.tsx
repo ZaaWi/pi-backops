@@ -1,3 +1,4 @@
+import { Jobs } from './Jobs';
 import { Cassetto } from './Cassetto';
 import { Backups } from './Backups';
 import { refreshBackups } from './store';
@@ -72,6 +73,7 @@ const PAGE_META: Record<PageName, { label: string; breadcrumb: string; caption: 
   automation: { label: 'Automation', breadcrumb: 'Automation', caption: 'Scheduled jobs and suspension state.' },
   configuration: { label: 'Configuration', breadcrumb: 'Configuration', caption: 'Approved runtime configuration metadata — values stay private.' },
   signal: { label: 'Signal Bot', breadcrumb: 'Signal Bot', caption: 'Live assistant behavior, routing, privacy, and access settings — no YAML edits or bot restart.' },
+  jobs: { label: 'Jobs', breadcrumb: 'Jobs', caption: 'Monitor active operations and execution history across Backups and Cassetto.' },
   backups: { label: 'Backups', breadcrumb: 'Backups', caption: 'Run and verify backups, browse recovery points and manage upload policy.' },
   cassetto: { label: 'Cassetto', breadcrumb: 'Cassetto', caption: 'Manage cloud storage, overnight sync and local copies for the family phone vault.' },
   watchdog: { label: 'Watchdog', breadcrumb: 'Watchdog', caption: 'Live checks and audited alarm policies for the router, sensors, and cluster.' },
@@ -102,7 +104,7 @@ function Topbar() {
       <Breadcrumb />
       <div className="top-actions">
         <ConnectionBadge />
-        <RefreshButton />
+        {!isActive('jobs') && <RefreshButton />}
       </div>
     </div>
   );
@@ -121,6 +123,7 @@ const NAV_SECTIONS: { label: string; items: { page: PageName; icon: string; labe
   { label: 'Operations', items: [
     { page: 'backups', icon: '↥', label: 'Backups' },
     { page: 'cassetto', icon: '▣', label: 'Cassetto' },
+    { page: 'jobs', icon: '◷', label: 'Jobs' },
     { page: 'watchdog', icon: '◈', label: 'Watchdog' },
     { page: 'signal', icon: '◉', label: 'Signal Bot' },
     { page: 'control', icon: '✎', label: 'Runtime controls' },
@@ -220,6 +223,7 @@ function Page() {
     case 'services': return <ServicesPage />;
     case 'automation': return <AutomationPage />;
     case 'configuration': return <ConfigurationPage />;
+    case 'jobs': return <Jobs key={r.scope || 'all'} filter={r.scope || 'all'} caption={PAGE_META.jobs.caption} />;
     case 'backups': return <Backups />;
     case 'cassetto': return <Cassetto />;
     case 'watchdog': return <WatchdogPage />;
@@ -245,7 +249,7 @@ export default function App() {
       <Sidebar />
       <main className="main">
         <Topbar />
-        <PageHeader />
+        {!isActive('jobs') && <PageHeader />}
         <div className="content-wrap">
           <Page />
           <p className="footer-note">LabOps · local operator access — changes via Control require a change reason and are always audited (§7).</p>

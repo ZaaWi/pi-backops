@@ -77,7 +77,7 @@ func (s *server) backupTick(ctx context.Context) error {
 		return err
 	}
 	k := s.api.(*kubeClient)
-	const jobs = "/apis/batch/v1/namespaces/backops/jobs"
+	const jobs = backupJobsPath
 	var list struct {
 		Items []struct {
 			Status struct {
@@ -241,7 +241,7 @@ type backupResult struct {
 }
 
 func (t backupTask) finish(ctx context.Context, tx pgx.Tx, r backupResult) error {
-	tag, err := tx.Exec(ctx, `UPDATE backup_tasks SET status=$2,added_bytes=$3 WHERE job_name=$1 AND status='pending'`, t.Job, r.Status, r.Added)
+	tag, err := tx.Exec(ctx, `UPDATE backup_tasks SET status=$2,ended_at=now(),added_bytes=$3 WHERE job_name=$1 AND status='pending'`, t.Job, r.Status, r.Added)
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}

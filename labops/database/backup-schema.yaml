@@ -92,4 +92,23 @@ data:
     );
     ALTER TABLE backup_tasks ADD COLUMN IF NOT EXISTS init_repo boolean NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS backup_queue ON backup_tasks(seq) WHERE status='pending';
+    ALTER TABLE backup_tasks ADD COLUMN IF NOT EXISTS ended_at timestamptz;
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='backup_runs'::regclass
+          AND conname='backup_runs_status_check' AND pg_get_constraintdef(oid) LIKE '%cancelled%') THEN
+        ALTER TABLE backup_runs DROP CONSTRAINT IF EXISTS backup_runs_status_check;
+        ALTER TABLE backup_runs ADD CONSTRAINT backup_runs_status_check CHECK
+          (status IN ('running','succeeded','partial','deferred_window','paused_delta','failed','cancelled'));
+      END IF;
+    END $$;
+
+    CREATE TABLE IF NOT EXISTS cassetto_job_runs (
+      id text PRIMARY KEY, operation text NOT NULL, trigger text NOT NULL,
+      status text NOT NULL DEFAULT 'running', started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+      ended_at timestamptz, sync_start timestamptz UNIQUE,
+      summary text NOT NULL DEFAULT '', error text NOT NULL DEFAULT '',
+      initial_items bigint, initial_bytes bigint,
+      CHECK ((status='running') = (ended_at IS NULL))
+    );
     COMMIT;

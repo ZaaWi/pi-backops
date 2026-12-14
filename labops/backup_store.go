@@ -159,7 +159,8 @@ func backupOverview(ctx context.Context, c backupDB, readOnly bool) (map[string]
  'remotes',(SELECT jsonb_agg(r ORDER BY r.name) FROM backup_remotes r),
  'targets',coalesce((SELECT jsonb_agg(t ORDER BY t.tier,t.id) FROM backup_targets t),'[]'),
  'sources',coalesce((SELECT jsonb_agg(a ORDER BY a.collector_type) FROM backup_sources a),'[]'),
- 'runs', coalesce((SELECT jsonb_agg(x) FROM (SELECT * FROM backup_runs ORDER BY started_at DESC LIMIT 50) x),'[]'),
+ 'runs', coalesce((SELECT jsonb_agg(x) FROM (SELECT *, finished_at AS ended_at,
+ greatest(0,trunc(extract(epoch FROM (coalesce(finished_at,now())-started_at))*1000))::bigint AS duration_ms FROM backup_runs ORDER BY started_at DESC LIMIT 50) x),'[]'),
  'snapshots',coalesce((SELECT jsonb_agg(b ORDER BY created_at DESC) FROM backup_snapshots b JOIN backup_runs r USING(run_id) WHERE r.remote_name=s.active_remote),'[]'),
  'footprint_bytes',m.footprint_bytes,
  'last_deep_verification',(SELECT max(finished_at) FROM backup_runs WHERE remote_name=s.active_remote AND verified AND verify_level='data_subset')
