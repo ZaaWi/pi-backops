@@ -1,0 +1,232 @@
+package backups
+
+import (
+	"context"
+	"crypto/rand"
+	_ "embed"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/robfig/cron/v3"
+)
+
+type Settings struct {
+	Enabled     bool    `json:"enabled"`
+	Cron        string  `json:"schedule_cron"`
+	Zone        string  `json:"timezone"`
+	Window      bool    `json:"window_enabled"`
+	Start       string  `json:"window_start"`
+	End         string  `json:"window_end"`
+	Bandwidth   int     `json:"bwlimit_kbps"`
+	Daily       int     `json:"keep_daily"`
+	Weekly      int     `json:"keep_weekly"`
+	Monthly     int     `json:"keep_monthly"`
+	VerifyEvery int     `json:"verify_every_n_runs"`
+	Subset      int     `json:"verify_subset_percent"`
+	Ratio       float64 `json:"max_delta_ratio"`
+	Lookback    int     `json:"delta_lookback"`
+	Margin      int     `json:"min_free_disk_mb"`
+	Timeout     int     `json:"job_timeout_seconds"`
+	TTL         int     `json:"job_ttl_seconds"`
+	Freshness   int     `json:"freshness_hours"`
+	Remote      string  `json:"active_remote"`
+}
+type Remote struct {
+	Name    string `json:"name"`
+	Label   string `json:"label"`
+	Path    string `json:"rclone_remote"`
+	Enabled bool   `json:"enabled"`
+}
+type Source struct {
+	Claim string   `json:"claim,omitempty"`
+	Paths []string `json:"paths,omitempty"`
+}
+type Target struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Tier      string `json:"tier"`
+	Collector string `json:"collector_type"`
+	Schedule  string `json:"schedule_mode"`
+	Enabled   bool   `json:"enabled"`
+	Node      string `json:"node_pin"`
+	Source    Source `json:"config_json"`
+}
+
+var ID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var RemotePath = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*:([a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*)?$`)
+var Label = regexp.MustCompile(`^[\pL\pN][\pL\pN ()_.-]{0,79}$`)
+var ErrInvalid = errors.New("invalid backup configuration or target selection")
+var ErrBusy = errors.New("backup or probe in progress")
+
+func (p Settings) Next(now time.Time) (time.Time, error) {
+	if len(strings.Fields(p.Cron)) != 5 || strings.ContainsAny(p.Cron, "@=") || p.Zone == "" || p.Zone == "Local" {
+		return time.Time{}, ErrInvalid
+	}
+	loc, err := time.LoadLocation(p.Zone)
+	if err != nil {
+		return time.Time{}, ErrInvalid
+	}
+	spec, err := cron.ParseStandard(p.Cron)
+	if err != nil {
+		return time.Time{}, ErrInvalid
+	}
+	next := spec.Next(now.In(loc))
+	if next.IsZero() {
+		return next, ErrInvalid
+	}
+	return next, nil
+}
+func (p Settings) Valid() bool {
+	_, err := p.Next(time.Now())
+	for _, s := range []string{p.Start, p.End} {
+		if t, e := time.Parse("15:04", s); e != nil || t.Format("15:04") != s {
+			return false
+		}
+	}
+	return err == nil && p.Bandwidth > 0 && ID.MatchString(p.Remote) &&
+		min(p.Daily, p.Weekly, p.Monthly) >= 0 && max(p.Daily, p.Weekly, p.Monthly) > 0 &&
+		p.VerifyEvery > 0 && p.Subset > 0 && p.Subset <= 100 &&
+		p.Ratio > 0 && p.Lookback > 0 && p.Margin > 0 && p.Freshness > 0 && p.Timeout > 0 && p.TTL > 0
+}
+func (p Settings) Allowed(trigger string, now time.Time) bool {
+	if trigger != "scheduled" || !p.Window {
+		return true
+	}
+	loc, err := time.LoadLocation(p.Zone)
+	if err != nil {
+		return false
+	}
+	t := now.In(loc).Format("15:04")
+	if p.Start > p.End {
+		return t >= p.Start || t <= p.End
+	}
+	return t >= p.Start && t <= p.End
+}
+func (t Target) Due(mode, trigger string, day time.Weekday, ids []string) bool {
+	if !t.Enabled || mode == "verify_only" || mode == "critical_only" && t.Tier != "critical" {
+		return false
+	}
+	if len(ids) > 0 {
+		return slices.Contains(ids, t.ID)
+	}
+	if trigger == "manual" {
+		return true
+	}
+	return t.Schedule == "every_run" || t.Schedule == "weekly_sunday" && day == time.Sunday
+}
+
+type backupDB interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func LoadSettings(ctx context.Context, c backupDB) (Settings, error) {
+	var p Settings
+	err := c.QueryRow(ctx, "SELECT to_jsonb(s) FROM backup_settings s WHERE id=1").Scan(&p)
+	return p, err
+}
+
+func Overview(ctx context.Context, c backupDB, readOnly bool) (map[string]any, error) {
+	p, err := LoadSettings(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	var data map[string]any
+	err = c.QueryRow(ctx, `SELECT jsonb_build_object(
+ 'settings',to_jsonb(s),
+ 'remotes',(SELECT jsonb_agg(r ORDER BY r.name) FROM backup_remotes r),
+ 'targets',coalesce((SELECT jsonb_agg(t ORDER BY t.tier,t.id) FROM backup_targets t),'[]'),
+ 'sources',coalesce((SELECT jsonb_agg(a ORDER BY a.collector_type) FROM backup_sources a),'[]'),
+ 'runs', coalesce((SELECT jsonb_agg(x) FROM (SELECT *, finished_at AS ended_at,
+ greatest(0,trunc(extract(epoch FROM (coalesce(finished_at,now())-started_at))*1000))::bigint AS duration_ms FROM backup_runs ORDER BY started_at DESC LIMIT 50) x),'[]'),
+ 'snapshots',coalesce((SELECT jsonb_agg(b ORDER BY created_at DESC) FROM backup_snapshots b JOIN backup_runs r USING(run_id) WHERE r.remote_name=s.active_remote),'[]'),
+ 'footprint_bytes',m.footprint_bytes,
+ 'last_deep_verification',(SELECT max(finished_at) FROM backup_runs WHERE remote_name=s.active_remote AND verified AND verify_level='data_subset')
+ ) FROM backup_settings s JOIN backup_remotes m ON m.name=s.active_remote`).Scan(&data)
+	if err != nil {
+		return nil, err
+	}
+	data["read_only"] = readOnly
+	data["next_scheduled_run"] = nil
+	if p.Enabled {
+		next, e := p.Next(time.Now())
+		if e != nil {
+			return nil, e
+		}
+		data["next_scheduled_run"] = next
+	}
+	return data, nil
+}
+
+type Request struct {
+	Mode string   `json:"mode"`
+	IDs  []string `json:"target_ids"`
+}
+
+func QueueRun(ctx context.Context, tx pgx.Tx, req Request, trigger string, now time.Time) (string, error) {
+	p, err := LoadSettings(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	if !p.Valid() || !slices.Contains([]string{"full", "critical_only", "verify_only"}, req.Mode) {
+		return "", ErrInvalid
+	}
+	id := strings.ToLower(rand.Text())
+	if trigger == "scheduled" {
+		if !p.Enabled {
+			return "", nil
+		}
+		minute := now.Truncate(time.Minute)
+		next, err := p.Next(minute.Add(-time.Minute))
+		if err != nil || !next.Equal(minute) {
+			return "", err
+		}
+		id = fmt.Sprintf("schedule-%d", minute.Unix())
+	} else if req.Mode == "verify_only" {
+		trigger = "verify_only"
+	}
+	var targets []Target
+	if err = tx.QueryRow(ctx, "SELECT coalesce(jsonb_agg(t ORDER BY t.tier,t.id),'[]') FROM backup_targets t").Scan(&targets); err != nil {
+		return "", err
+	}
+	loc, _ := time.LoadLocation(p.Zone)
+	var selected []string
+	for _, t := range targets {
+		if t.Due(req.Mode, trigger, now.In(loc).Weekday(), req.IDs) {
+			selected = append(selected, t.ID)
+		}
+	}
+	if len(req.IDs) > 0 && len(req.IDs) != len(selected) {
+		return "", ErrInvalid
+	}
+	if len(selected) == 0 && req.Mode != "verify_only" {
+		if trigger == "scheduled" {
+			return "", nil
+		}
+		return "", ErrInvalid
+	}
+	status := "running"
+	if !p.Allowed(trigger, now) {
+		status = "deferred_window"
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO backup_runs(run_id,trigger,mode,status,remote_name,finished_at)
+ VALUES($1,$2,$3,$4,$5,CASE WHEN $4='running' THEN NULL ELSE now() END) ON CONFLICT DO NOTHING`, id, trigger, req.Mode, status, p.Remote)
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() == 0 {
+		return "", ErrBusy
+	}
+	if status == "running" {
+		for _, target := range append(selected, "") {
+			if _, err = tx.Exec(ctx, `INSERT INTO backup_tasks(job_name,run_id,target_id) VALUES($1,$2,nullif($3::text,''))`, "backup-"+strings.ToLower(rand.Text()), id, target); err != nil {
+				return "", err
+			}
+		}
+	}
+	return id, nil
+}

@@ -37,6 +37,11 @@ async function getJSON<T>(url: string, reason?: string, headers: Record<string, 
 }
 
 async function mutateJSON<T>(method: 'POST' | 'PUT' | 'DELETE', url: string, body: Record<string, unknown>): Promise<T> {
+  if (body.reason === undefined) {
+    const reason = window.prompt('Why are you making this change? Enter at least four characters. Do not include credentials.')?.trim();
+    if (!reason || auditReasonLength(reason) < 4) throw new Error('Change cancelled. An audit reason is required.');
+    body = { ...body, reason };
+  }
   const response = await fetch(url, {
     method,
     redirect: 'error',

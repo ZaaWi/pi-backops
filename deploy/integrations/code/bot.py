@@ -2765,7 +2765,7 @@ class Bot:
             else:
                 return (command, "Usage: /mute [0–43200 minutes|off] (default 60).")
             try:
-                labops_request(self.settings, "/api/alerts/mute", {"minutes": minutes})
+                labops_request(self.settings, "/api/alerts/mute", {"minutes": minutes, "reason": "Signal alert mute command"})
                 return (command, f"Watchdog alerts muted for {minutes} minutes." if minutes else "Watchdog alerts unmuted.")
             except (urllib.error.URLError, OSError, ValueError):
                 return (command, "Watchdog mute update failed; mute state was not confirmed.")

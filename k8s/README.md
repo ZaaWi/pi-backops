@@ -2,8 +2,7 @@
 
 Argo CD renders this directory for the `backops` application. The platform
 provisions the namespace, Pod Security labels, quota, limits, and default-deny
-network policy. A platform administrator manages observability and token review permissions
-from `platform-rbac/` separately. The application also renders retained PVs
+network policy. The Backops application includes `platform-rbac/` for inventory, named runtime resources, CronJob control and TokenReview. Sync the dedicated Backops Argo CD project first. The application also renders retained PVs
 and a key reader Role and binding in `kube-system`. Verify project scope before
 sync. LabOps runs in operator mode.
 

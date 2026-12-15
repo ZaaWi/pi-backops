@@ -216,7 +216,7 @@ class RecipientAndCommandTests(unittest.TestCase):
             self.assertIn("Disconnected", reply)
             for text, minutes in (("/mute", 60), ("/mute 30", 30), ("/mute off", 0)):
                 configured._command_reply("source", text, config)
-                self.assertEqual(request.call_args.args[1:], ("/api/alerts/mute", {"minutes": minutes}))
+                self.assertEqual(request.call_args.args[1:], ("/api/alerts/mute", {"minutes": minutes, "reason": "Signal alert mute command"}))
             count = request.call_count
             for command in ("/mute -1", "/mute forever", "/mute 999999"):
                 self.assertIn("Usage", configured._command_reply("source", command, config)[1])

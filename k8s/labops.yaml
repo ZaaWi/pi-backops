@@ -55,8 +55,21 @@ spec:
           env:
             - name: LABOPS_MUTATIONS
               value: "1"
-            - name: PORT
-              value: "8080"
+            - name: LISTEN_INTERNAL_ADDR
+              value: ":8080"
+            - name: LISTEN_INGRESS_ADDR
+              value: ":8081"
+            - name: DEFAULT_TIMEZONE
+              value: Africa/Tripoli
+            - name: TRELLO_CALLBACK_ORIGIN
+              valueFrom:
+                configMapKeyRef:
+                  name: integrations-receiver-config
+                  key: trello-callback-origin
+            - name: INTEGRATIONS_URL
+              value: http://integrations-receiver.backops.svc.cluster.local:8080
+            - name: BACKUP_POSTGRES_NODE
+              value: the-bear
             - name: PROMETHEUS_URL
               value: http://kps-kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090
             - name: OLLAMA_URL
@@ -151,11 +164,11 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     resourceNames: ["signal-bot-config"]
-    verbs: ["get"]
+    verbs: ["get", "update", "patch"]
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames: ["signal-bot-runtime"]
-    verbs: ["get"]
+    verbs: ["get", "update", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

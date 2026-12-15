@@ -5,9 +5,10 @@
 1. Deploy the LabOps image containing the wizard and worker. Verify HTTPS,
    operator authentication and `LABOPS_MUTATIONS=1`. This flag enables all
    authorized LabOps mutations and the backup controller.
-2. Install the [gateway schema](../labops/database/gateway-config-schema.yaml).
-   LabOps migrates the [backup tables](../labops/database/backup-schema.yaml)
-   in `appdb` at startup. Verify schema creation and audit insertion.
+2. Give the LabOps database role migration privileges in `appdb`. Startup
+   applies [versioned SQL](../labops/internal/db/migrations/) for gateway,
+   audit, backup and Cassetto tables in one advisory-locked transaction.
+   Verify schema creation and audit insertion.
    The PostgreSQL worker reads the newest complete daily dump from the
    read-only `backup-postgres` claim on the-bear. Even manual runs use the
    recovery point in the filename (UTC), produced at 03:15 UTC by

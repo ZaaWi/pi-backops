@@ -31,6 +31,9 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets"]
     verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list"]
   - apiGroups: ["batch"]
     resources: ["cronjobs", "jobs"]
     verbs: ["get", "list"]
@@ -40,20 +43,6 @@ kind: RoleBinding
 metadata:
   name: backops-labops-workload-read
   namespace: backops
-subjects:
-  - kind: ServiceAccount
-    name: labops
-    namespace: backops
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: backops-labops-workload-read
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: backops-labops-workload-read
-  namespace: gateway
 subjects:
   - kind: ServiceAccount
     name: labops
@@ -142,7 +131,15 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     resourceNames: ["litellm-config"]
-    verbs: ["get"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["litellm-keys", "opencode-config"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["litellm", "opencode"]
+    verbs: ["patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -256,7 +256,7 @@ function WatchdogPanel() {
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState('');
-  const muted = !!data && data.config.muted_until > Date.now() / 1000;
+  const muted = !!data && data.policy.muted_until > Date.now() / 1000;
   const activeKeys = new Set(data?.checks.filter(c => c.status === 'firing').map(c => c.key));
   const activeAlerts = (data?.alerts ?? []).filter(a => activeKeys.has(a.rule_id || a.key)).slice(-20).reverse();
   const changeMute = async () => {
@@ -273,7 +273,7 @@ function WatchdogPanel() {
     <div className="panel-body">
       {error && <p className="control-error">Watchdog update failed: {error}</p>}
       {!data ? <EmptyState text="Loading Watchdog checks…" /> : <>
-        <p>{data.config.enabled ? 'Enabled' : 'Disabled'} · {muted ? `Muted until ${new Date(data.config.muted_until * 1000).toLocaleString()}` : 'Alerts unmuted'}</p>
+        <p>{data.policy.enabled ? 'Enabled' : 'Disabled'} · {muted ? `Muted until ${new Date(data.policy.muted_until * 1000).toLocaleString()}` : 'Alerts unmuted'}</p>
         <div className="control-actions">
           <label className="setting-field">Change reason<input value={reason} placeholder="Reason for mute change" disabled={data.readOnly || busy} onInput={e => setReason((e.target as HTMLInputElement).value)} /></label>
           <button className="btn" type="button" disabled={data.readOnly || busy || auditReasonLength(reason) < 4} onClick={() => void changeMute()}>{muted ? 'Unmute' : 'Mute for 60 minutes'}</button>

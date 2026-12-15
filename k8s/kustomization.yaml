@@ -3,6 +3,7 @@ kind: Kustomization
 resources:
   - ../deploy/integrations/code
   - labops.yaml
+  - platform-rbac
   - backup-rbac.yaml
   - backup-storage.yaml
   - backup-networkpolicy.yaml

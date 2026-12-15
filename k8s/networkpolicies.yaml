@@ -156,16 +156,21 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: backops-traefik-ingress
+  name: receiver-traefik-ingress
   namespace: backops
 spec:
   podSelector:
     matchExpressions:
       - key: app.kubernetes.io/name
         operator: In
-        values: [labops, integrations-receiver]
+        values: [integrations-receiver]
   policyTypes: [Ingress]
   ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: labops
+      ports: [{protocol: TCP, port: 8080}]
     - from:
         - namespaceSelector:
             matchLabels:
@@ -195,6 +200,11 @@ spec:
       ports:
         - {protocol: TCP, port: 8080}
   egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: integrations-receiver
+      ports: [{protocol: TCP, port: 8080}]
     - to:
         - namespaceSelector:
             matchLabels:
@@ -271,3 +281,20 @@ spec:
                 values: [signal-api, labops]
       ports:
         - {protocol: TCP, port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: backops-traefik-ingress, namespace: backops}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: labops}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+              app.kubernetes.io/instance: traefik-kube-system
+      ports: [{protocol: TCP, port: 8081}]

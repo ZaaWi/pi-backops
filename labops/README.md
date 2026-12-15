@@ -5,6 +5,39 @@ nodes, workload and service health, scheduled jobs, and approved configuration
 metadata. Traefik provides authentication for the HTTPS route. See the
 [HTTPS operator guide](../docs/LABOPS-HTTPS.md) for access and troubleshooting.
 
+## Server and worker
+
+The image runs `labops serve` by default. The server applies embedded SQL
+migrations under a PostgreSQL advisory lock before starting either listener.
+Backup Jobs invoke `labops backup-worker` from the same image. Configure
+service addresses and namespaces in [the deployment](../k8s/labops.yaml).
+`DEFAULT_TIMEZONE` overrides `TZ` and defaults to `Africa/Tripoli` when both
+are unset.
+
+Traefik sends authenticated requests to `LISTEN_INGRESS_ADDR` (default
+`:8081`). Keep this listener behind the trusted proxy. The internal listener
+(`LISTEN_INTERNAL_ADDR`, default `:8080`) strips `X-LabOps-User` and only
+accepts health and readiness checks, alerts, status summaries, backup
+overviews and the Signal bot's alert mute operation.
+
+Existing API paths and the following v2 paths use the same authorization
+and validation. Send mutations as JSON with a `reason` of four or more
+characters or the equivalent `X-Audit-Reason` header. Keep credentials
+out of reasons. The UI prompts for a reason when a form lacks that field.
+
+| Area | Example paths under `/api/v2/` |
+| --- | --- |
+| Compute | `compute/nodes`, `compute/workloads`, `compute/services`, `compute/routes`, `compute/cronjobs` |
+| Network | `network/cudy`, `network/cycles`, `network/devices` |
+| Connectors | `connectors/signal/account`, `connectors/webhooks`, `connectors/storage/credentials/status`, `connectors/ai/nvidia` |
+| Runtimes | `runtimes/signal-bot/senders`, `runtimes/ai-gateway` |
+| Operations | `backups/overview`, `cassetto/status`, `jobs`, `watchdog`, `audit?scope=compute&page=1&page_size=25` |
+
+For a rollout, POST to `compute/deployments/{namespace}/{name}/restart`.
+For a scheduled job, POST to `compute/cronjobs/{namespace}/{name}/suspend`
+or replace `suspend` with `resume`. Kubernetes RBAC limits operations to
+the resources named in [platform RBAC](../k8s/platform-rbac/).
+
 ## Runtime controls
 
 The deployment enables operator mode with `LABOPS_MUTATIONS=1`. Set it to
@@ -84,7 +117,8 @@ AMD64 and ARM64 images. The deployed image is recorded in
 ```sh
 (cd ui && npm ci && npm run build)
 go vet ./...
-go test -count=1 ./...
+go test -race -count=1 ./...
+CGO_ENABLED=0 go build ./cmd/labops
 ```
 
 ## Jobs

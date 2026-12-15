@@ -3,8 +3,6 @@
 !labops/Dockerfile
 !labops/Dockerfile.dockerignore
 !labops/*.go
-!labops/database/
-!labops/database/backup-schema.yaml
 !labops/go.mod
 !labops/go.sum
 !labops/bootstrapconfig.yaml
@@ -18,3 +16,8 @@ labops/ui/dist
 !k8s/signal-bot.yaml
 !k8s/platform-rbac/
 !k8s/platform-rbac/labops-observability.yaml
+
+!labops/internal/
+!labops/internal/**
+!labops/cmd/
+!labops/cmd/**

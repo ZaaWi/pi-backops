@@ -3,3 +3,4 @@ kind: Kustomization
 resources:
   - labops-observability.yaml
   - backup.yaml
+  - cronjobs.yaml

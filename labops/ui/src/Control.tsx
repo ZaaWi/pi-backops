@@ -378,7 +378,7 @@ function Audit() {
                     <td><Code>{item.scope}</Code></td>
                     <td>{item.field}</td>
                     <td><Code>{item.reason || ''}</Code></td>
-                    <td>{(item.before && item.before !== 'null' ? String(item.before).slice(0, 60) : '—')} → {(item.after && item.after !== 'null' ? String(item.after).slice(0, 60) : '—')}</td>
+                    <td>{(item.before != null && item.before !== 'null' ? JSON.stringify(item.before).slice(0, 60) : '—')} → {(item.after != null && item.after !== 'null' ? JSON.stringify(item.after).slice(0, 60) : '—')}</td>
                     <td>{item.reason && item.reason.startsWith('R:') ? <StatusChip tone="warn">R</StatusChip> : <StatusChip tone="ok">C</StatusChip>}</td>
                   </tr>
                 )) : <tr><td colSpan={5}><EmptyState text="No audit events yet — every runtime change will be recorded here." /></td></tr>}

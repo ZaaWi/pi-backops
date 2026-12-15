@@ -241,7 +241,7 @@ export interface WatchdogPolicy {
   muted_until: number; ignored_namespaces: string; rules: Record<string, WatchdogRuleConfig>;
 }
 export interface WatchdogSnapshot {
-  alerts: WatchdogAlert[]; checks: WatchdogCheck[]; config: WatchdogPolicy; readOnly: boolean;
+  alerts: WatchdogAlert[]; checks: WatchdogCheck[]; readOnly: boolean;
 }
 export interface WatchdogState extends WatchdogSnapshot {
   policy: WatchdogPolicy; version: number; source: string;
