@@ -27,6 +27,32 @@ const vaultActions = [
   ],
 ] as const;
 
+function CloudIntegrity({ status }: { status: CassettoStatus }) {
+  const { last_verify_summary: result, last_verify_at: at, last_verify_status: state } = status;
+  const verified = state === 'ok' && (!result || (
+    result.missing_items === 0 && result.corrupt_items === 0 &&
+    (result.matched_items == null || result.matched_items === result.checked_items)
+  ));
+  const pending = !at && !result && !verified;
+  return (
+    <div className="cloud-integrity" role="status">
+      <div className="backup-actions">
+        <strong>Cloud Integrity</strong>
+        <span className={'status-chip ' + (pending ? 'neutral' : verified ? 'ok' : 'warn')}>
+          {pending ? 'Not yet verified' : verified ? 'Verified' : 'Issues Found'}
+        </span>
+        {at && <time dateTime={at}>Last checked {new Date(at).toLocaleString()}</time>}
+      </div>
+      {result && <div>
+        {verified || result.matched_items != null
+          ? (result.matched_items ?? result.checked_items) + '/' + result.checked_items + ' items verified'
+          : result.checked_items + ' items checked'}
+        {' · '}{result.missing_items} missing · {result.corrupt_items} corrupt
+      </div>}
+    </div>
+  );
+}
+
 export function Cassetto() {
   const [status, setStatus] = useState<CassettoStatus>();
   const [draft, setDraft] = useState<CassettoPolicy>();
@@ -71,12 +97,12 @@ export function Cassetto() {
 
   const live = status?.reachable ? status : undefined;
   const connected = live?.cloud_connected === true;
-  const disabled = !catalog.value?.mutations || catalog.value.readOnly || busy || !live;
+  const disabled = !catalog.value?.mutations || catalog.value.readOnly || busy || !live || live.verify_running;
   const policy = draft ?? live?.policy;
   const timestamp =
     live?.last_sync_status === 'running' ? live.last_sync_started_at : live?.last_sync_finished_at;
 
-  async function change(path: 'policy' | 'actions' | 'connect', body: Record<string, unknown>, confirm = '') {
+  async function change(path: 'policy' | 'actions' | 'connect' | 'verify', body: Record<string, unknown>, confirm = '') {
     if (disabled || (confirm && !window.confirm(confirm))) return;
     setBusy(true);
     notify('');
@@ -147,6 +173,18 @@ export function Cassetto() {
           <a className="jobs-link" href="#/jobs/cassetto">View in Jobs →</a>
         </header>
         <div className="panel-body cloud-body">
+          {live && !bundle && (
+            <div className="backup-actions integrity-row">
+              <CloudIntegrity status={live} />
+              <button
+                className="btn"
+                disabled={disabled || !connected}
+                onClick={() => change('verify', {}, 'Verify the entire cloud vault? This can take several minutes and use LTE data.')}
+              >
+                {live.verify_running ? 'Verifying…' : 'Verify Cloud Integrity'}
+              </button>
+            </div>
+          )}
           {bundle ? (
             <RecoveryDownload bundle={bundle} filename="cassetto-recovery.txt" close={() => setBundle('')} />
           ) : !live ? (

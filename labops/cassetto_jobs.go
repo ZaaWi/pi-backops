@@ -12,6 +12,69 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const cloudVerify = "Cassetto Cloud Verify"
+
+func (v verification) analysis() (string, string) {
+	if v.Checked == nil || v.Bytes == nil || v.Missing == nil || v.Corrupt == nil ||
+		*v.Checked < 0 || *v.Bytes < 0 || *v.Missing < 0 || *v.Corrupt < 0 {
+		return "failed", "Incomplete verification result"
+	}
+	counts := fmt.Sprintf("%d missing · %d corrupt", *v.Missing, *v.Corrupt)
+	if *v.Missing > 0 || *v.Corrupt > 0 {
+		return "partial", fmt.Sprintf("%d items checked · %s", *v.Checked, counts)
+	}
+	if v.Status != "ok" || (v.Matched != nil && *v.Matched != *v.Checked) {
+		return "failed", fmt.Sprintf("Verification incomplete · %d items checked · %s", *v.Checked, counts)
+	}
+	return "succeeded", fmt.Sprintf("%d/%d items verified · %s", *v.Checked, *v.Checked, counts)
+}
+
+// Commit the running row before acknowledging the request. The full scan can
+// outlast the ingress write deadline and must survive browser disconnects.
+func (s *server) startVerification(ctx context.Context) error {
+	c, err := s.backups.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close(context.Background())
+	id := "cassetto-" + rand.Text()
+	if _, err = c.Exec(ctx, `INSERT INTO cassetto_job_runs(id,operation,trigger) VALUES($1,$2,'manual')`, id, cloudVerify); err != nil {
+		return err
+	}
+	s.verifying.Store(true)
+	go s.verifyCloud(context.WithoutCancel(ctx), id)
+	return nil
+}
+
+func (s *server) verifyCloud(ctx context.Context, id string) {
+	defer s.verifying.Store(false)
+	var result verification
+	code := s.cassetto.call(ctx, "POST", "verify", struct{}{}, &result)
+	status, summary := result.analysis()
+	if code != 200 {
+		result = verification{}
+		status, summary = "failed", "Cloud verification failed or service unavailable"
+		if code == 409 {
+			summary = "Cassetto is busy"
+		}
+	}
+	// Use a fresh connection and deadline even if Dimora timed out.
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	c, err := s.backups.connect(ctx)
+	if err == nil {
+		defer c.Close(ctx)
+		_, err = c.Exec(ctx, `UPDATE cassetto_job_runs SET ended_at=clock_timestamp(),status=$2,
+ items_count=$3,size_bytes=$4,summary=$5 WHERE id=$1`, id, status, result.Checked, result.Bytes, summary)
+		if err == nil {
+			_, err = c.Exec(ctx, trimCassetto)
+		}
+	}
+	if err != nil {
+		log.Print("Cassetto verification finalization failed")
+	}
+}
+
 const cloudSync = "Cassetto Cloud Sync"
 
 var cassettoOperations = map[string]string{
@@ -141,8 +204,9 @@ func (s *server) observeCassetto(ctx context.Context, st cassettoStatus) error {
 			}
 		}
 		_, err := tx.Exec(ctx, `UPDATE cassetto_job_runs SET status='failed',error='Completion could not be confirmed',ended_at=now()
- WHERE status='running' AND ((sync_start IS NULL AND started_at<now()-interval '5 minutes')
- OR (sync_start IS NOT NULL AND sync_start <> ALL($1::timestamptz[])))`, seen)
+ WHERE status='running' AND ((sync_start IS NULL AND started_at<now()-
+ CASE WHEN operation=$2 THEN interval '11 minutes' ELSE interval '5 minutes' END)
+ OR (sync_start IS NOT NULL AND sync_start <> ALL($1::timestamptz[])))`, seen, cloudVerify)
 		if err != nil {
 			return err
 		}

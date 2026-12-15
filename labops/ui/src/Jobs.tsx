@@ -89,7 +89,7 @@ export function Jobs({ filter, caption }: { filter: string; caption: string }) {
               <td data-label={columns[2]}><span className={'status-chip ' + tones[j.status]}>{j.status}</span></td>
               <td data-label={columns[3]}>{date(j.started_at)}</td>
               {!active && <td data-label={columns[4]}>{date(j.ended_at)}</td>}
-              <td data-label={columns[5]} className="job-duration">{active ? <Elapsed ms={j.duration_ms} /> : jobDuration(j.duration_ms)}</td>
+              <td data-label={columns[active ? 4 : 5]} className="job-duration">{active ? <Elapsed ms={j.duration_ms} /> : jobDuration(j.duration_ms)}</td>
               {!active && <td data-label={columns[6]} className="job-size">{formatBytes(j.size_bytes)}</td>}
               {active ? <td>
                 <button className="btn" disabled={locked || j.source !== 'backups'}

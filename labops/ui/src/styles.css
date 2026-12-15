@@ -379,6 +379,9 @@ code { padding: 3px 6px; border-radius: 5px; background: #f2f4f7; color: #475467
 .backups .backup-detail summary { cursor: pointer; padding-top: 14px; font-weight: 650; }
 
 .cloud-body { padding: 16px 18px; font-size: 13px; color: var(--muted); }
+.integrity-row { justify-content: space-between; margin-bottom: 16px; }
+.cloud-integrity { display: grid; gap: 6px; line-height: 1.5; }
+.cloud-integrity strong { color: var(--ink); }
 .cloud-body fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .cloud-body .backup-fields { padding: 14px 0; }
 .cloud-body summary { cursor: pointer; margin-bottom: 14px; }

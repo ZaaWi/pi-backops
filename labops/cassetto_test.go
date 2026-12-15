@@ -82,6 +82,7 @@ func TestCassettoAPI(t *testing.T) {
 		case "GET /api/internal/cassetto/config":
 		case "GET /api/internal/cassetto/status":
 			response = map[string]any{"has_saved_remote": saved, "cloud_connected": connected, "staged": 2, "errors": 1, "pvc_total_bytes": 100, "pvc_free_bytes": 15, "last_sync_status": "error", "last_sync_error": private, "filename": private,
+				"last_verify_at": "2026-12-15T15:27:18Z", "last_verify_status": "ok", "last_verify_summary": map[string]any{"checked_items": 140, "checked_bytes": 6740187713, "issues": []string{private}},
 				"recent_runs": []any{map[string]any{"started_at": "2026-01-01T01:00:00Z", "ended_at": "2026-01-01T01:00:05Z", "status": "error", "error_message": private, "items_count": 13, "size_bytes": 9876543210}}}
 		case "PUT /api/internal/cassetto/config", "POST /api/internal/cassetto/actions":
 			var body map[string]any
@@ -118,6 +119,7 @@ func TestCassettoAPI(t *testing.T) {
 		}
 		return w.Body.String()
 	}
+	call("POST", "verify", "{}", 409)
 	call("POST", "actions", `{"action":"sync_now"}`, 409)
 	req := testS3Request()
 	req.Init, req.Reason, req.SecretKey = false, "", private
@@ -132,6 +134,12 @@ func TestCassettoAPI(t *testing.T) {
 	if json.Unmarshal([]byte(call("GET", "status", "", 200)), &st) != nil || !st.Connected || !st.Reachable || st.Usage == nil || *st.Usage != 85 || st.Queued != 3 || st.Policy.Cap != 28 {
 		t.Fatal("invalid merged telemetry")
 	}
+	if st.VerifyAt == nil || st.VerifyStatus != "ok" || st.VerifySummary == nil || *st.VerifySummary.Checked != 140 || *st.VerifySummary.Bytes != 6740187713 {
+		t.Fatal("missing verification telemetry")
+	}
+	t.Setenv("LABOPS_MUTATIONS", "0")
+	call("POST", "verify", "{}", 403)
+	t.Setenv("LABOPS_MUTATIONS", "1")
 	call("PUT", "policy", "null", 400)
 	call("PUT", "policy", `{"cloud_connected":false}`, 400)
 	call("PUT", "policy", `{"window_end":"09:00"}`, 200)
@@ -258,5 +266,23 @@ func TestSharedRemote(t *testing.T) {
 		if backupBase(config).base != nil {
 			t.Fatal("unsafe remote available")
 		}
+	}
+}
+
+func TestVerificationAnalysis(t *testing.T) {
+	for _, tc := range []struct {
+		status           string
+		missing, corrupt int64
+		want             string
+	}{
+		{"ok", 0, 0, "succeeded"}, {"ok", 1, 0, "partial"}, {"error", 0, 2, "partial"}, {"error", 0, 0, "failed"},
+	} {
+		v := verification{Status: tc.status, Checked: new(int64(3)), Bytes: new(int64(100)), Missing: &tc.missing, Corrupt: &tc.corrupt}
+		if got, _ := v.analysis(); got != tc.want {
+			t.Error(tc, got)
+		}
+	}
+	if got, _ := (verification{Status: "ok"}).analysis(); got != "failed" {
+		t.Fatal("incomplete result passed")
 	}
 }

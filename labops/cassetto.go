@@ -40,9 +40,25 @@ type cassettoRun struct {
 	Error    string     `json:"error_message"`
 }
 
+type verification struct {
+	Status     string     `json:"status"`
+	Checked    *int64     `json:"checked_items"`
+	Bytes      *int64     `json:"checked_bytes"`
+	Matched    *int64     `json:"matched_items,omitempty"`
+	Missing    *int64     `json:"missing_items"`
+	Corrupt    *int64     `json:"corrupt_items"`
+	Zero       *int64     `json:"zero_byte_items,omitempty"`
+	Duration   *int64     `json:"duration_ms,omitempty"`
+	VerifiedAt *time.Time `json:"verified_at,omitempty"`
+}
+
 // Explicit allowlist. Never relay remote responses or diagnostic strings verbatim.
 type cassettoStatus struct {
 	recentRuns      []cassettoRun
+	VerifyAt        *time.Time     `json:"last_verify_at"`
+	VerifyStatus    string         `json:"last_verify_status"`
+	VerifySummary   *verification  `json:"last_verify_summary"`
+	Verifying       bool           `json:"verify_running"`
 	HasSavedRemote  bool           `json:"has_saved_remote"`
 	BackupAvailable bool           `json:"backup_remote_available"`
 	BackupType      string         `json:"backup_remote_type"`
@@ -98,7 +114,11 @@ func (c *cassettoClient) call(ctx context.Context, method, path string, body, ou
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
-	res, err := c.http.Do(req)
+	client := *c.http
+	if path == "verify" {
+		client.Timeout = 10 * time.Minute
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return 503
 	}
@@ -250,6 +270,7 @@ func (s *server) cassettoHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if r.Method == "GET" || r.Method == "HEAD" {
 		st := s.cassetto.status(ctx)
+		st.Verifying = s.verifying.Load() || st.VerifyStatus == "running"
 		remote := s.sharedRemote(ctx)
 		st.BackupAvailable, st.BackupType = remote.base != nil, remote.kind
 		writeJSON(w, 200, st)
@@ -269,6 +290,10 @@ func (s *server) cassettoHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.cassettoMu.Unlock()
+	if s.verifying.Load() {
+		writeJSONError(w, 409, "Cloud verification in progress")
+		return
+	}
 	var cfg cassettoConfig
 	if s.cassetto.call(ctx, "GET", "config", nil, &cfg) != 200 || !cfg.valid() {
 		writeJSONError(w, 503, "Cassetto unavailable")
@@ -280,6 +305,15 @@ func (s *server) cassettoHandler(w http.ResponseWriter, r *http.Request) {
 	var body any
 	var credentials credentialRequest
 	switch field {
+	case "verify":
+		if !cfg.Connected {
+			writeJSONError(w, 409, "connect cloud storage first")
+			return
+		}
+		if r.ContentLength != 0 && !strictBody(r, &struct{}{}) {
+			writeJSONError(w, 400, "invalid verification request")
+			return
+		}
 	case "policy":
 		before := cfg.cassettoPolicy
 		policy := &cfg.cassettoPolicy
@@ -335,6 +369,14 @@ func (s *server) cassettoHandler(w http.ResponseWriter, r *http.Request) {
 	// Record intent before OAuth exchange or any external change. No provider fields enter the audit log.
 	if s.st == nil || s.st.auditOnly(ctx, actor, "cassetto", "Cassetto operation requested", []auditEntry{entry}) != nil {
 		writeJSONError(w, 503, "audit unavailable")
+		return
+	}
+	if field == "verify" {
+		if s.backups == nil || s.startVerification(ctx) != nil {
+			writeJSONError(w, 503, "Cloud verification ledger unavailable")
+			return
+		}
+		writeJSON(w, 202, map[string]bool{"ok": true, "queued": true})
 		return
 	}
 	var config string

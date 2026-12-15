@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -266,6 +267,7 @@ type overview struct {
 type server struct {
 	cassetto          *cassettoClient
 	cassettoMu        sync.Mutex
+	verifying         atomic.Bool
 	backups           *store
 	api               kubeReader
 	writer            kubeWriter
@@ -455,7 +457,7 @@ func (s *server) handler() http.Handler {
 	backupRoutes(mux, s)
 	mux.HandleFunc("GET /api/jobs", s.jobsHandler)
 	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.cancelJobHandler)
-	for _, route := range []string{"GET /api/cassetto/status", "POST /api/cassetto/connect", "PUT /api/cassetto/policy", "POST /api/cassetto/actions"} {
+	for _, route := range []string{"GET /api/cassetto/status", "POST /api/cassetto/connect", "PUT /api/cassetto/policy", "POST /api/cassetto/actions", "POST /api/cassetto/verify"} {
 		mux.HandleFunc(route, s.cassettoHandler)
 	}
 	mux.HandleFunc("/healthz", s.healthz)

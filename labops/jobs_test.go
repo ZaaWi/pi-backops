@@ -144,13 +144,19 @@ func TestJobsLedger(t *testing.T) {
 	if err = c.QueryRow(ctx, `SELECT (SELECT count(*) FROM audit_log WHERE field='cancel')=1 AND NOT EXISTS(SELECT FROM backup_tasks WHERE status='pending')`).Scan(&ok); err != nil || !ok {
 		t.Fatal(err, ok)
 	}
+	verifyResults := make(chan string, 2)
 	var actionCode = 202
 	remoteAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/status":
 			w.Write([]byte(`{"staged":2,"staged_bytes":250,"hot_bytes":500}`))
 		case "/config":
-			w.Write([]byte(`{"timezone":"Africa/Tripoli","window_start":"02:15","window_end":"07:00","bwlimit_kbps":1500}`))
+			w.Write([]byte(`{"cloud_connected":true,"timezone":"Africa/Tripoli","window_start":"02:15","window_end":"07:00","bwlimit_kbps":1500}`))
+		case "/verify":
+			if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer test" {
+				t.Error("invalid verification request")
+			}
+			w.Write([]byte(<-verifyResults))
 		case "/actions":
 			w.WriteHeader(actionCode)
 		default:
@@ -227,14 +233,48 @@ func TestJobsLedger(t *testing.T) {
 	if p.Total != 1 || p.History[0].ID != id || p.History[0].Error != "" || p.History[0].Summary != "1 item synced" || *p.History[0].SizeBytes != 0 {
 		t.Fatal(p)
 	}
+	for _, tc := range []struct{ result, status, summary string }{
+		{`{"status":"ok","checked_items":140,"matched_items":140,"checked_bytes":6740187713,"missing_items":0,"corrupt_items":0}`, "succeeded", "140/140 items verified · 0 missing · 0 corrupt"},
+		{`{"status":"error","checked_items":140,"checked_bytes":6740187713,"missing_items":2,"corrupt_items":1}`, "partial", "140 items checked · 2 missing · 1 corrupt"},
+	} {
+		t.Run("verify_"+tc.status, func(t *testing.T) {
+			verifyResults <- tc.result
+			r := httptest.NewRequest("POST", "https://labops.pi/api/cassetto/verify", strings.NewReader("{}"))
+			r.Header.Set("X-LabOps-User", "operator")
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 202 {
+				t.Fatal(w.Code, w.Body.String())
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for s.verifying.Load() && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			page := jobsRequest(t, h, "?source=cassetto", 200)
+			j := page.History[0]
+			if j.Operation != cloudVerify || j.Trigger != "manual" || j.Status != tc.status || j.Summary != tc.summary || j.EndedAt == nil || j.StartedAt.IsZero() || j.DurationMS < 0 || j.SizeBytes == nil || *j.SizeBytes != 6740187713 {
+				t.Fatalf("%+v", j)
+			}
+			var items int64
+			if err := c.QueryRow(ctx, `SELECT items_count FROM cassetto_job_runs WHERE id=$1`, j.ID).Scan(&items); err != nil || items != 140 {
+				t.Fatal(err, items)
+			}
+		})
+	}
+	var audits int
+	if err := c.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE scope='cassetto' AND field='verify' AND actor='operator'`).Scan(&audits); err != nil || audits != 2 {
+		t.Fatal(err, audits)
+	}
 	exec(`INSERT INTO cassetto_job_runs(id,operation,trigger,started_at) VALUES
+ ('verifying','Cassetto Cloud Verify','manual',now()-interval '6 minutes'),
  ('expired','Cassetto Cloud Sync','manual',now()-interval '6 minutes'),
  ('fresh','Cassetto Cloud Sync','manual',now()-interval '4 minutes')`)
 	remote.recentRuns = []cassettoRun{}
 	observe()
-	if err := c.QueryRow(ctx, `SELECT count(*)=2 FROM cassetto_job_runs WHERE
+	if err := c.QueryRow(ctx, `SELECT count(*)=3 FROM cassetto_job_runs WHERE
  (id='expired' AND status='failed' AND error='Completion could not be confirmed') OR
- (id='fresh' AND status='running')`).Scan(&ok); err != nil || !ok {
+ (id IN ('fresh','verifying') AND status='running')`).Scan(&ok); err != nil || !ok {
 		t.Fatal(err, ok)
 	}
 	exec(`INSERT INTO cassetto_job_runs(id,operation,trigger,status,ended_at) SELECT n::text,'Test','manual','succeeded',clock_timestamp() FROM generate_series(1,201) n`)

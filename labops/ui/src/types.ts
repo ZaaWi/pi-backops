@@ -354,6 +354,17 @@ export interface CassettoPolicy {
 }
 
 export interface CassettoStatus {
+  verify_running: boolean;
+  last_verify_at: string | null;
+  last_verify_status: string;
+  last_verify_summary: {
+    checked_items: number;
+    checked_bytes: number;
+    matched_items?: number;
+    missing_items: number;
+    corrupt_items: number;
+    zero_byte_items?: number;
+  } | null;
   has_saved_remote: boolean;
   backup_remote_available: boolean;
   backup_remote_type: string;

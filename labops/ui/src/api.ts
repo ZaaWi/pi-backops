@@ -60,7 +60,7 @@ export const api = {
   cassetto: () => getJSON<CassettoStatus>('/api/cassetto/status'),
   connectCassetto: (body: Record<string, unknown>) =>
     mutateJSON<{ recovery_bundle: string }>('POST', '/api/cassetto/connect', body),
-  changeCassetto: (path: 'policy' | 'actions' | 'connect', body: Record<string, unknown>) =>
+  changeCassetto: (path: 'policy' | 'actions' | 'connect' | 'verify', body: Record<string, unknown>) =>
     mutateJSON<{ queued?: boolean }>(path === 'policy' ? 'PUT' : 'POST', '/api/cassetto/' + path, body),
   credentialStatus: () =>
     getJSON<CredentialStatus>('/api/backups/credentials/status', 'Inspect backup credential status'),
