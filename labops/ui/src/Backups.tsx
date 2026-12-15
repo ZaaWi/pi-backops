@@ -1,4 +1,4 @@
-import { jobDuration } from './Shared';
+import { formatBytes, jobDuration } from './Shared';
 import { useEffect, useState } from 'preact/hooks';
 import { api, auditReasonLength } from './api';
 import { backups, backupError, refreshBackups } from './store';
@@ -33,16 +33,6 @@ const fields: [keyof BackupPolicy, string][] = [
   ['job_ttl_seconds', 'Completed Job TTL (seconds)'],
   ['freshness_hours', 'Freshness limit (hours)'],
 ];
-
-function size(n: number | null) {
-  if (n == null) return '—';
-  const power = Math.min(4, Math.floor(Math.log(Math.max(n, 1)) / Math.log(1024)));
-  return (
-    (n / 1024 ** power).toLocaleString(undefined, { maximumFractionDigits: 1 }) +
-    ' ' +
-    ['B', 'KiB', 'MiB', 'GiB', 'TiB'][power]
-  );
-}
 
 function Status({ value }: { value?: string | null }) {
   const tone =
@@ -124,7 +114,7 @@ function Targets({ data, locked, change }: Actions) {
                   </select>
                 </td>
                 <td>
-                  {size(t.last_raw_bytes)} / {size(t.last_added_bytes)}
+                  {formatBytes(t.last_raw_bytes)} / {formatBytes(t.last_added_bytes)}
                 </td>
                 <td>
                   <Status value={t.last_status} />
@@ -870,7 +860,7 @@ function Operations({ data, locked, change }: Actions) {
         {[
           ['Last Run Status', <Status value={last?.status} />, date(last?.finished_at || last?.started_at)],
           ['Next Scheduled Run', data.settings.enabled ? date(data.next_scheduled_run) : 'Disabled', zone],
-          ['Cloud Footprint', size(data.footprint_bytes), ratio],
+          ['Cloud Footprint', formatBytes(data.footprint_bytes), ratio],
           ['Last Deep Verification', date(data.last_deep_verification), remote.label],
         ].map(([label, value, note]) => (
           <article className="stat-card">
@@ -928,8 +918,8 @@ function Operations({ data, locked, change }: Actions) {
                       <Status value={r.status} />
                       <small className="secondary-cell">{r.error_message}</small>
                     </td>
-                    <td>{size(r.raw_bytes)}</td>
-                    <td>{size(r.added_bytes)}</td>
+                    <td>{formatBytes(r.raw_bytes)}</td>
+                    <td>{formatBytes(r.added_bytes)}</td>
                     <td>{r.verified ? r.verify_level.replaceAll('_', ' ') : '—'}</td>
                   </tr>
                 ))}
@@ -975,8 +965,8 @@ function Operations({ data, locked, change }: Actions) {
                     <td>
                       <code>{s.snapshot_id.slice(0, 8)}</code>
                     </td>
-                    <td>{size(s.raw_bytes)}</td>
-                    <td>{size(s.added_bytes)}</td>
+                    <td>{formatBytes(s.raw_bytes)}</td>
+                    <td>{formatBytes(s.added_bytes)}</td>
                     <td>
                       <button
                         type="button"

@@ -30,8 +30,19 @@ func (p cassettoPolicy) valid() bool {
 	return p.Zone != "" && zoneErr == nil && len(p.Start) == 5 && len(p.End) == 5 && startErr == nil && endErr == nil && p.Start != p.End && p.Rate >= 1 && p.Rate <= 1000000 && p.Cap >= 0 && p.Cap <= 40
 }
 
+type cassettoRun struct {
+	Started  time.Time  `json:"started_at"`
+	Ended    *time.Time `json:"ended_at"`
+	Finished *time.Time `json:"finished_at"`
+	Status   string     `json:"status"`
+	Items    *int64     `json:"items_count"`
+	Size     *int64     `json:"size_bytes"`
+	Error    string     `json:"error_message"`
+}
+
 // Explicit allowlist. Never relay remote responses or diagnostic strings verbatim.
 type cassettoStatus struct {
+	recentRuns      []cassettoRun
 	HasSavedRemote  bool           `json:"has_saved_remote"`
 	BackupAvailable bool           `json:"backup_remote_available"`
 	BackupType      string         `json:"backup_remote_type"`
@@ -101,11 +112,16 @@ func (c *cassettoClient) call(ctx context.Context, method, path string, body, ou
 func (c *cassettoClient) status(ctx context.Context) cassettoStatus {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	var st cassettoStatus
+	var response struct {
+		cassettoStatus
+		Runs []cassettoRun `json:"recent_runs"`
+	}
 	var cfg cassettoConfig
-	if c.call(ctx, "GET", "status", nil, &st) != 200 || c.call(ctx, "GET", "config", nil, &cfg) != 200 || !cfg.valid() {
+	if c.call(ctx, "GET", "status", nil, &response) != 200 || c.call(ctx, "GET", "config", nil, &cfg) != 200 || !cfg.valid() {
 		return cassettoStatus{}
 	}
+	st := response.cassettoStatus
+	st.recentRuns = response.Runs
 	st.Reachable = true
 	st.HasSavedRemote = st.HasSavedRemote && cfg.HasSavedRemote
 	st.BackupAvailable, st.BackupType = false, ""

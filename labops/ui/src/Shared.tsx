@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'preact/hooks';
 
+export function formatBytes(n: number | null) {
+  if (n == null) return '—';
+  const power = Math.min(4, Math.floor(Math.log(Math.max(n, 1)) / Math.log(1024)));
+  return (
+    (n / 1024 ** power).toLocaleString(undefined, { maximumFractionDigits: 1 }) +
+    ' ' +
+    ['B', 'KiB', 'MiB', 'GiB', 'TiB'][power]
+  );
+}
+
 export interface StatusTone {
   key: string;
   label: string;

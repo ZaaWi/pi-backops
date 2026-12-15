@@ -111,4 +111,7 @@ data:
       initial_items bigint, initial_bytes bigint,
       CHECK ((status='running') = (ended_at IS NULL))
     );
+    ALTER TABLE cassetto_job_runs
+      ADD COLUMN IF NOT EXISTS size_bytes bigint,
+      ADD COLUMN IF NOT EXISTS items_count bigint;
     COMMIT;

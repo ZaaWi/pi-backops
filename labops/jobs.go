@@ -24,6 +24,7 @@ type JobRecord struct {
 	StartedAt  time.Time  `json:"started_at"`
 	EndedAt    *time.Time `json:"ended_at"`
 	DurationMS int64      `json:"duration_ms"`
+	SizeBytes  *int64     `json:"size_bytes"`
 	Summary    string     `json:"summary"`
 	Error      string     `json:"error"`
 	Worker     *jobWorker `json:"worker,omitempty"`
@@ -71,15 +72,18 @@ WITH jobs AS (
  CASE mode WHEN 'full' THEN 'Full Backup' WHEN 'critical_only' THEN 'Critical Backup' ELSE 'Verify Repository' END operation,
  CASE WHEN trigger='scheduled' THEN trigger ELSE 'manual' END AS trigger,
  CASE WHEN status IN ('paused_delta','deferred_window') THEN 'partial' ELSE status END status,
- started_at,finished_at ended_at,
+ started_at,finished_at ended_at,CASE WHEN mode<>'verify_only' THEN added_bytes END size_bytes,
  CASE status WHEN 'paused_delta' THEN 'Paused at delta limit' WHEN 'deferred_window' THEN 'Deferred outside backup window'
- ELSE CASE WHEN mode='verify_only' THEN verify_level ELSE pg_size_pretty(added_bytes)||' added' END END summary,
+ ELSE CASE WHEN mode<>'verify_only' THEN ''
+ WHEN verify_level='metadata' THEN 'Metadata verification'
+ WHEN verify_level='data_subset' THEN 'Data subset verification'
+ ELSE 'Repository verification' END END summary,
  coalesce(error_message,'') error FROM backup_runs
  UNION ALL
  SELECT job_name,'backups','Test Repository','manual',CASE WHEN status='pending' THEN 'running' ELSE status END,
- created_at,ended_at,probe,'' FROM backup_tasks WHERE probe IS NOT NULL AND (ended_at IS NOT NULL OR status='pending')
+ created_at,ended_at,NULL,probe,'' FROM backup_tasks WHERE probe IS NOT NULL AND (ended_at IS NOT NULL OR status='pending')
  UNION ALL
- SELECT id,'cassetto',operation,trigger,status,started_at,ended_at,summary,error FROM cassetto_job_runs
+ SELECT id,'cassetto',operation,trigger,status,started_at,ended_at,size_bytes,summary,error FROM cassetto_job_runs
 ), filtered AS (
  SELECT * FROM jobs WHERE ($1='all' OR source=$1) AND ($2='all' OR status=$2)
 ), history AS (SELECT * FROM filtered WHERE status<>'running')

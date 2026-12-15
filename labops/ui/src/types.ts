@@ -380,6 +380,7 @@ export interface JobRecord {
   started_at: string;
   ended_at: string | null;
   duration_ms: number;
+  size_bytes: number | null;
   summary: string;
   error: string;
 }

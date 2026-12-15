@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from './api';
 import { errorMessage } from './Backups';
-import { jobDuration } from './Shared';
+import { formatBytes, jobDuration } from './Shared';
 import type { JobRecord, JobsPage } from './types';
 
 const labels = { all: 'All', backups: 'Backups', cassetto: 'Cassetto', failed: 'Failed' };
@@ -73,29 +73,30 @@ export function Jobs({ filter, caption }: { filter: string; caption: string }) {
 
   function rows(jobs: JobRecord[], active: boolean) {
     const columns = active ? ['Job', 'Trigger', 'Status', 'Start Time', 'Elapsed', 'Control']
-      : ['Job', 'Trigger', 'Status', 'Start Time', 'End Time', 'Duration', 'Details'];
+      : ['Job', 'Trigger', 'Status', 'Start Time', 'End Time', 'Duration', 'Size', 'Details'];
     return (
       <div className="panel-body">
-        <table>
+        <table className={active ? undefined : "job-history"}>
           <thead><tr>{columns.map(label => <th key={label}>{label}</th>)}</tr></thead>
           <tbody>{jobs.map(j => (
             <tr key={j.id}>
-              <td className="primary-cell">
+              <td data-label={columns[0]} className="primary-cell">
                 <span className={'job-source ' + j.source}>{labels[j.source]}</span>
                 {j.operation}
                 {j.worker && <small className="secondary-cell job-worker">{j.worker.name}</small>}
               </td>
-              <td>{j.trigger}</td>
-              <td><span className={'status-chip ' + tones[j.status]}>{j.status}</span></td>
-              <td>{date(j.started_at)}</td>
-              {!active && <td>{date(j.ended_at)}</td>}
-              <td className="job-duration">{active ? <Elapsed ms={j.duration_ms} /> : jobDuration(j.duration_ms)}</td>
+              <td data-label={columns[1]}>{j.trigger}</td>
+              <td data-label={columns[2]}><span className={'status-chip ' + tones[j.status]}>{j.status}</span></td>
+              <td data-label={columns[3]}>{date(j.started_at)}</td>
+              {!active && <td data-label={columns[4]}>{date(j.ended_at)}</td>}
+              <td data-label={columns[5]} className="job-duration">{active ? <Elapsed ms={j.duration_ms} /> : jobDuration(j.duration_ms)}</td>
+              {!active && <td data-label={columns[6]} className="job-size">{formatBytes(j.size_bytes)}</td>}
               {active ? <td>
                 <button className="btn" disabled={locked || j.source !== 'backups'}
                   onClick={() => run('Cancel ' + j.operation + ' and all remaining tasks?',
                     () => api.cancelJob(j.id), 'Backup cancelled.')}>Cancel</button>
                 {j.source === 'cassetto' && <small className="secondary-cell">Unavailable for Cassetto</small>}
-              </td> : <td className="job-details">{j.error || j.summary || '—'}</td>}
+              </td> : <td data-label={columns[7]} className="job-details">{j.error || j.summary || '—'}</td>}
             </tr>
           ))}</tbody>
         </table>

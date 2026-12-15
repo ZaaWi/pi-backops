@@ -81,7 +81,8 @@ func TestCassettoAPI(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/internal/cassetto/config":
 		case "GET /api/internal/cassetto/status":
-			response = map[string]any{"has_saved_remote": saved, "cloud_connected": connected, "staged": 2, "errors": 1, "pvc_total_bytes": 100, "pvc_free_bytes": 15, "last_sync_status": "error", "last_sync_error": private, "filename": private}
+			response = map[string]any{"has_saved_remote": saved, "cloud_connected": connected, "staged": 2, "errors": 1, "pvc_total_bytes": 100, "pvc_free_bytes": 15, "last_sync_status": "error", "last_sync_error": private, "filename": private,
+				"recent_runs": []any{map[string]any{"started_at": "2026-01-01T01:00:00Z", "ended_at": "2026-01-01T01:00:05Z", "status": "error", "error_message": private, "items_count": 13, "size_bytes": 9876543210}}}
 		case "PUT /api/internal/cassetto/config", "POST /api/internal/cassetto/actions":
 			var body map[string]any
 			if json.NewDecoder(r.Body).Decode(&body) != nil {
@@ -96,6 +97,10 @@ func TestCassettoAPI(t *testing.T) {
 		}
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(string(mustRaw(response))))}, nil
 	})
+	runs := c.status(t.Context()).recentRuns
+	if len(runs) != 1 || runs[0].Started.IsZero() || runs[0].Ended == nil || runs[0].Error != private || *runs[0].Items != 13 || *runs[0].Size != 9876543210 {
+		t.Fatal("invalid recent runs")
+	}
 	k := fakeCredentialAPI(t)
 	handler := (&server{api: k, st: audit, mutations: true, cassetto: c}).handler()
 	call := func(method, path, body string, want int) string {

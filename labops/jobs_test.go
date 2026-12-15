@@ -85,6 +85,7 @@ func TestJobsLedger(t *testing.T) {
  ('old','scheduled','full','failed','primary',now()-interval '2 days',now()-interval '1 day 23 hours'),
  ('recent','manual','critical_only','succeeded','primary',now()-interval '1 hour',now()-interval '59 minutes'),
  ('current','verify_only','verify_only','running','primary',now(),null);
+ UPDATE backup_runs SET added_bytes=9876543210;
  INSERT INTO backup_tasks(job_name,run_id) VALUES('backup-active','current'),('backup-next','current')`)
 	var deleted int
 	k := &kubeClient{baseURL: "https://cluster.invalid", client: &http.Client{Transport: credentialTransport(func(r *http.Request) (*http.Response, error) {
@@ -107,16 +108,17 @@ func TestJobsLedger(t *testing.T) {
 	remote := cassettoStatus{Started: &start, Result: "running"}
 	observe := func() {
 		t.Helper()
-		if err := s.observeCassetto(ctx, remote, cassettoStatus{}); err != nil {
+		if err := s.observeCassetto(ctx, remote); err != nil {
 			t.Fatal(err)
 		}
 	}
 	observe()
 	p := jobsRequest(t, h, "?status=running", 200)
-	if len(p.Active) != 2 || p.Active[0].Worker == nil || p.Active[0].EndedAt != nil || p.Active[0].Trigger != "manual" || p.Total != 0 {
+	if len(p.Active) != 2 || p.Active[0].SizeBytes != nil || p.Active[0].Worker == nil || p.Active[0].EndedAt != nil || p.Active[0].Trigger != "manual" || p.Total != 0 {
 		t.Fatalf("%+v", p)
 	}
 	remote.Finished, remote.Result = &end, "error"
+	remote.recentRuns = []cassettoRun{{Started: start, Ended: &end, Status: "error", Error: "Verification failed"}}
 	observe()
 	observe()
 	p = jobsRequest(t, h, "?source=cassetto&status=failed&page_size=500", 200)
@@ -124,11 +126,11 @@ func TestJobsLedger(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 	j := p.History[0]
-	if j.Trigger != "scheduled" || !j.StartedAt.Equal(start) || !j.EndedAt.Equal(end) || j.DurationMS != 68000 {
+	if j.Error != "Verification failed" || j.Trigger != "scheduled" || !j.StartedAt.Equal(start) || !j.EndedAt.Equal(end) || j.DurationMS != 68000 {
 		t.Fatalf("%+v", j)
 	}
 	p = jobsRequest(t, h, "?page_size=1&page=2", 200)
-	if p.Pages != 3 || len(p.History) != 1 || p.History[0].ID != "recent" || p.History[0].DurationMS != 60000 {
+	if p.Pages != 3 || len(p.History) != 1 || p.History[0].ID != "recent" || p.History[0].DurationMS != 60000 || p.History[0].SizeBytes == nil || *p.History[0].SizeBytes != 9876543210 || p.History[0].Summary != "" {
 		t.Fatalf("%+v", p)
 	}
 	jobsRequest(t, h, "/"+j.ID+"/cancel", 409)
@@ -171,9 +173,10 @@ func TestJobsLedger(t *testing.T) {
 	start = time.Now().UTC().Truncate(time.Microsecond)
 	end = start.Add(time.Second)
 	remote.Result = "ok"
+	remote.recentRuns = []cassettoRun{{Started: start, Ended: &end, Status: "ok", Items: new(int64(13)), Size: new(int64(999))}}
 	observe()
 	p = jobsRequest(t, h, "?source=cassetto", 200)
-	if p.Total != 2 || p.History[0].Trigger != "manual" || p.History[0].DurationMS != 1000 || !strings.Contains(p.History[0].Summary, "250 bytes") {
+	if p.Total != 2 || p.History[0].Trigger != "manual" || p.History[0].DurationMS != 1000 || p.History[0].Summary != "13 items synced" || p.History[0].SizeBytes == nil || *p.History[0].SizeBytes != 999 {
 		t.Fatalf("%+v", p)
 	}
 	actionCode = 200
@@ -183,6 +186,56 @@ func TestJobsLedger(t *testing.T) {
 	p = jobsRequest(t, h, "?source=cassetto", 200)
 	if p.Total != 4 || p.History[0].Status != "failed" || p.History[1].Status != "succeeded" || p.History[1].EndedAt == nil {
 		t.Fatalf("%+v", p)
+	}
+	exec(`INSERT INTO backup_tasks(job_name,probe,status,ended_at) VALUES('probe','primary','succeeded',now())`)
+	p = jobsRequest(t, h, "?source=backups", 200)
+	if p.History[0].ID != "probe" || p.History[0].SizeBytes != nil {
+		t.Fatal(p)
+	}
+	exec(`INSERT INTO cassetto_job_runs(id,operation,trigger,status,ended_at,summary)
+ VALUES('legacy','Test','manual','succeeded',now(),'Estimated 4 items / 12345678901 bytes synced')`)
+	for range 2 {
+		if err := migrateBackups(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.QueryRow(ctx, `SELECT size_bytes=12345678901 AND items_count=4 AND summary='Estimated 4 items synced' FROM cassetto_job_runs WHERE id='legacy'`).Scan(&ok); err != nil || !ok {
+		t.Fatal(err, ok)
+	}
+	older := start.Add(-time.Minute)
+	remote.recentRuns = append(remote.recentRuns, cassettoRun{Started: older, Status: "running"})
+	observe()
+	observe()
+	p = jobsRequest(t, h, "?source=cassetto", 200)
+	if len(p.Active) != 1 || !p.Active[0].StartedAt.Equal(older) {
+		t.Fatal(p)
+	}
+	id := p.Active[0].ID
+	remote.recentRuns = nil
+	observe()
+	if len(jobsRequest(t, h, "?source=cassetto", 200).Active) != 1 {
+		t.Fatal("missing history failed an active run")
+	}
+	remote.recentRuns = []cassettoRun{}
+	observe()
+	if err := c.QueryRow(ctx, `SELECT status='failed' AND error='Completion could not be confirmed' FROM cassetto_job_runs WHERE id=$1`, id).Scan(&ok); err != nil || !ok {
+		t.Fatal(err, ok)
+	}
+	remote.recentRuns = []cassettoRun{{Started: older, Status: "paused", Ended: &start, Items: new(int64(1)), Size: new(int64(0))}}
+	observe()
+	p = jobsRequest(t, h, "?source=cassetto&status=partial", 200)
+	if p.Total != 1 || p.History[0].ID != id || p.History[0].Error != "" || p.History[0].Summary != "1 item synced" || *p.History[0].SizeBytes != 0 {
+		t.Fatal(p)
+	}
+	exec(`INSERT INTO cassetto_job_runs(id,operation,trigger,started_at) VALUES
+ ('expired','Cassetto Cloud Sync','manual',now()-interval '6 minutes'),
+ ('fresh','Cassetto Cloud Sync','manual',now()-interval '4 minutes')`)
+	remote.recentRuns = []cassettoRun{}
+	observe()
+	if err := c.QueryRow(ctx, `SELECT count(*)=2 FROM cassetto_job_runs WHERE
+ (id='expired' AND status='failed' AND error='Completion could not be confirmed') OR
+ (id='fresh' AND status='running')`).Scan(&ok); err != nil || !ok {
+		t.Fatal(err, ok)
 	}
 	exec(`INSERT INTO cassetto_job_runs(id,operation,trigger,status,ended_at) SELECT n::text,'Test','manual','succeeded',clock_timestamp() FROM generate_series(1,201) n`)
 	observe()
