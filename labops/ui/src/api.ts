@@ -1,99 +1,105 @@
-import type {
-  AuditResponse,
-  JobsPage,
-  CassettoStatus,
-  BackupOverview,
-  CredentialStatus,
-  CredentialResult,
-  ControlCatalog,
-  ControlResult,
-  CudyCycleLedger,
-  Overview,
-  ScopeState,
-  SignalAccountsResponse,
-  SignalSendersResponse,
-  ProviderStatus,
-  WatchdogState,
-  WatchdogPolicy,
-} from './types';
+import { signal } from '@preact/signals';
+import { useEffect, useState } from 'preact/hooks';
+import type { Catalog } from './types';
 
-export const auditReasonLength = (reason: string) => Array.from(reason.trim()).length;
-
-class ApiError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
-
-async function getJSON<T>(url: string, reason?: string, headers: Record<string, string> = {}): Promise<T> {
-  const response = await fetch(url, { cache: 'no-store', redirect: 'error', headers: reason ? { ...headers, 'X-Audit-Reason': reason } : headers });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new ApiError(response.status, (body && body.error) || `HTTP ${response.status}`);
-  }
-  return response.json() as Promise<T>;
-}
-
-async function mutateJSON<T>(method: 'POST' | 'PUT' | 'DELETE', url: string, body: Record<string, unknown>): Promise<T> {
-  if (body.reason === undefined) {
-    const reason = window.prompt('Why are you making this change? Enter at least four characters. Do not include credentials.')?.trim();
-    if (!reason || auditReasonLength(reason) < 4) throw new Error('Change cancelled. An audit reason is required.');
-    body = { ...body, reason };
-  }
-  const response = await fetch(url, {
-    method,
-    redirect: 'error',
-    cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new ApiError(response.status, (data && (data.error || data.message)) || `HTTP ${response.status}`);
-  }
-  return response.json() as Promise<T>;
-}
-
-export const api = {
-  jobs: (filter: string, page: number) =>
-    getJSON<JobsPage>('/api/jobs?' + new URLSearchParams({
-      [filter === 'failed' ? 'status' : 'source']: filter, page: String(page),
-    })),
-  cancelJob: (id: string) => mutateJSON('POST', '/api/jobs/' + encodeURIComponent(id) + '/cancel', {}),
-  cassetto: () => getJSON<CassettoStatus>('/api/cassetto/status'),
-  connectCassetto: (body: Record<string, unknown>) =>
-    mutateJSON<{ recovery_bundle: string }>('POST', '/api/cassetto/connect', body),
-  changeCassetto: (path: 'policy' | 'actions' | 'connect' | 'verify', body: Record<string, unknown>) =>
-    mutateJSON<{ queued?: boolean }>(path === 'policy' ? 'PUT' : 'POST', '/api/cassetto/' + path, body),
-  credentialStatus: () =>
-    getJSON<CredentialStatus>('/api/backups/credentials/status', 'Inspect backup credential status'),
-  googleSignIn: (id: string, secret: string) =>
-    getJSON<{ url: string }>('/api/backups/oauth/google/url?client_id=' + encodeURIComponent(id),
-      'Start Google Drive sign-in', { 'X-OAuth-Client-Secret': secret }),
-  connectRemote: (body: Record<string, unknown>) =>
-    mutateJSON<CredentialResult>('POST', '/api/backups/credentials/connect', body),
-  testRepository: (reason: string) =>
-    mutateJSON<{ queued: boolean }>('POST', '/api/backups/credentials/test', { reason }),
-  backups: () => getJSON<BackupOverview>('/api/backups/overview'),
-  changeBackup: (path: string, body: Record<string, unknown>, method: 'PUT' | 'POST') =>
-    mutateJSON<{ result: string }>(method, '/api/backups/' + path, body),
-  cudyCycles: () => getJSON<CudyCycleLedger>('/api/control/cudy-cycles'),
-  watchdog: () => getJSON<WatchdogState>('/api/watchdog'),
-  saveWatchdog: (policy: WatchdogPolicy, reason: string, version: number) => mutateJSON<ControlResult>('PUT', '/api/watchdog', { policy, reason, version }),
-  testAlert: (reason: string) => mutateJSON<{ message: string }>('POST', '/api/alerts/test', { reason }),
-  overview: () => getJSON<Overview>('/api/overview'),
-  control: () => getJSON<ControlCatalog>('/api/control'),
-  scope: (name: string) => getJSON<ScopeState>(`/api/control/${encodeURIComponent(name)}`),
-  audit: () => getJSON<AuditResponse>('/api/control/audit'),
-  put: (name: string, body: Record<string, unknown>) =>
-    mutateJSON<ControlResult>('PUT', `/api/control/${encodeURIComponent(name)}`, body),
-  signalSenders: () => getJSON<SignalSendersResponse>('/api/signal/senders'),
-  addSignalSender: (body: Record<string, unknown>) => mutateJSON<Record<string, unknown>>('POST', '/api/signal/senders', body),
-  updateSignalSender: (id: string, body: Record<string, unknown>) => mutateJSON<Record<string, unknown>>('PUT', `/api/signal/senders/${encodeURIComponent(id)}`, body),
-  removeSignalSender: (id: string, reason: string) => mutateJSON<Record<string, unknown>>('DELETE', `/api/signal/senders/${encodeURIComponent(id)}`, { reason }),
-  signalAccounts: () => getJSON<SignalAccountsResponse>('/api/signal/account'),
-  activateSignalAccount: (accountId: string, reason: string) => mutateJSON<Record<string, unknown>>('PUT', '/api/signal/account/activate', { accountId, reason }),
-  openRouterStatus: () => getJSON<ProviderStatus>('/api/providers/openrouter'),
+export const paths = {
+  overview: '/api/overview',
+  control: '/api/control',
+  summary: '/api/v2/status/summary',
+  watch: '/api/watchdog',
+  alerts: '/api/v2/watchdog/alerts',
+  backup: '/api/backups/overview',
+  credentials: '/api/backups/credentials/status',
+  connect: '/api/backups/credentials/connect',
+  oauth: '/api/backups/oauth/google/url',
+  vault: '/api/v2/cassetto',
+  account: '/api/v2/connectors/signal/account',
+  senders: '/api/v2/runtimes/signal-bot/senders',
+  ai: '/api/v2/connectors/ai/',
+  devices: '/api/v2/network/devices',
+  jobs: '/api/v2/jobs',
+  audit: '/api/v2/audit',
 };
+export const recovery = signal(''),
+  pendingRecovery = signal(false);
+export const refresh = signal(0),
+  notice = signal(''),
+  catalog = signal<Catalog | undefined>(undefined);
+export const locked = () => !catalog.value?.mutations || catalog.value.readOnly;
+export function reload() {
+  refresh.value++;
+}
+let toast: number;
+export function notify(message: string) {
+  notice.value = message;
+  clearTimeout(toast);
+  toast = window.setTimeout(() => (notice.value = ''), 5000);
+}
+
+export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await fetch(path, { cache: 'no-store', credentials: 'same-origin', ...options });
+  const json = await response.json().catch(() => null);
+  if (!response.ok)
+    throw Error(json?.error || json?.message || 'Request failed (' + response.status + ')');
+  if (!response.headers.get('content-type')?.includes('application/json'))
+    throw Error('Expected JSON. Check your session.');
+  return json;
+}
+export type Change = { path: string; method?: 'POST' | 'PUT' | 'DELETE'; body?: object };
+type Result = {
+  message?: string;
+  warning?: string;
+  result?: string;
+  queued?: boolean;
+  recovery_bundle?: string;
+};
+export async function mutate({ path, method = 'POST', body }: Change, reason: string) {
+  if (locked()) throw Error('Read-only mode');
+  // Pass 1 extracts the reason before decoding strict domain payloads.
+  const sensitive = path === paths.connect || path === paths.vault + '/connect';
+  if (sensitive) pendingRecovery.value = true;
+  try {
+    const result = await request<Result>(path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, reason: reason.trim() }),
+    });
+    if (result.recovery_bundle) recovery.value = result.recovery_bundle;
+    notify(
+      result.warning ||
+        result.message ||
+        result.result ||
+        (result.queued ? 'Job queued' : 'Request completed'),
+    );
+    reload();
+  } finally {
+    if (sensitive) pendingRecovery.value = false;
+  }
+}
+export type Resource<T> = { path: string; data?: T; error?: string };
+export function useResource<T>(path: string, poll = 0) {
+  const [state, set] = useState<Resource<T>>({ path });
+  const version = refresh.value;
+  useEffect(() => {
+    let stopped = false,
+      timer: number;
+    const controller = new AbortController();
+    async function read() {
+      try {
+        const data = await request<T>(path, { signal: controller.signal });
+        if (!stopped) set({ path, data });
+      } catch (e) {
+        if (!stopped)
+          set((prev) => ({ path, data: prev.path === path ? prev.data : undefined, error: String(e) }));
+      }
+      if (!stopped && poll) timer = window.setTimeout(read, poll);
+    }
+    void read();
+    return () => {
+      stopped = true;
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [path, version, poll]);
+  return state.path === path ? state : ({ path } as Resource<T>);
+}

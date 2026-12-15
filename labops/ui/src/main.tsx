@@ -1,5 +1,6 @@
 import { render } from 'preact';
-import App from './App';
-import './styles.css';
-
-render(<App />, document.getElementById('app')!);
+import { AppShell } from './design/AppShell';
+import './design/tokens.css';
+import './design/layout.css';
+import './design/components.css';
+render(<AppShell />, document.getElementById('app')!);

@@ -23,7 +23,7 @@ overviews and the Signal bot's alert mute operation.
 Existing API paths and the following v2 paths use the same authorization
 and validation. Send mutations as JSON with a `reason` of four or more
 characters or the equivalent `X-Audit-Reason` header. Keep credentials
-out of reasons. The UI prompts for a reason when a form lacks that field.
+out of reasons. The UI collects a reason before each mutation.
 
 | Area | Example paths under `/api/v2/` |
 | --- | --- |
@@ -47,10 +47,10 @@ Operator writes require the applicable permissions and an
 audit reason of at least four characters. Open **Audit log** to
 review recent changes. [Runtime control policy](../docs/GOVERNANCE-POLICY-2026-09-16.md)
 
-**Plan & Billing Cycles** is a read-only view of Cudy allowances, renewals,
+**Network → Cycles** is a read-only view of Cudy allowances, renewals,
 Night / Free Windows, and usage from pi-mix. Manage the plan in the pi-mix
-dashboard. The Signal Bot page shows the bot's workload health, live settings,
-linked account, and masked sender list. [Signal operations](../deploy/integrations/USAGE.md)
+dashboard. Open **Runtimes → Signal Bot** for live settings and masked senders.
+Manage linked identities in **Connectors → Messaging**. [Signal operations](../deploy/integrations/USAGE.md)
 
 LabOps uses Redis for hot configuration and Watchdog state, and PostgreSQL for
 durable settings and audit entries. Database and Redis connection settings
@@ -58,19 +58,19 @@ come from [the vault contract](../k8s/labops-db-credentials.example.yaml).
 
 ## Cassetto
 
-Open **Operations → Cassetto** (`#/cassetto`). Choose **Use Shared Backup
-Remote (Google Drive)** to reuse the authorization in `backops/backup-credentials`.
+Open **Connectors → Storage** (`#/connectors/storage`). Choose **Use shared
+remote** to reuse the authorization in `backops/backup-credentials`.
 LabOps copies the base remote into Dimora with fresh encryption keys. Use a new
 folder outside the backup tree (default `dimora-cassetto`). Later changes to
 the backup Secret do not update Dimora's copy.
 
-**Use Separate Account** offers Google Drive sign-in, S3/R2 and custom rclone
-configuration. Choose a provider with checksum support. Save the one-time
-`cassetto-recovery.txt` in a password manager. Keep the Dimora database and
+**Connect Cloud Remote** configures the backup remote using Google Drive,
+S3/R2 or custom rclone settings. Choose a provider with checksum support. Save the one-time
+`labops-recovery.txt` in a password manager. Keep the Dimora database and
 volume backups for metadata and pending originals.
 
-Disconnect leaves the encrypted configuration in Dimora. Use **Resume Saved
-Connection** to reconnect with those keys. Creating another vault generates
+Disconnect leaves the encrypted configuration in Dimora. Use **Reconnect**
+in **Cassetto → Status** to reconnect with those keys. Creating another vault generates
 new keys and can make cloud-only originals inaccessible.
 
 LabOps uses `CASSETTO_OPS_TOKEN` from `labops-db-credentials`. Its
@@ -124,8 +124,7 @@ CGO_ENABLED=0 go build ./cmd/labops
 ## Jobs
 
 Open **Operations → Jobs** (`#/jobs`) for the live queue and paginated history.
-Times use the backup policy timezone. The summary covers both sources and
-counts completions over the preceding 24 hours. Deferred and delta-limited
+Times use the backup policy timezone. Deferred and delta-limited
 backups appear as partial with their original reason. Cancelling a backup
 stops its Kubernetes worker and skips remaining tasks. Completed transfers
 and snapshots are retained.
