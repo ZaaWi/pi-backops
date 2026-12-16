@@ -16,6 +16,16 @@ import {
   Status,
 } from '../design/Primitives';
 
+export function formatJobError(raw: string): string {
+  const counts = new Map<string, number>();
+  for (const part of raw.split(',')) {
+    const msg = part.trim();
+    if (!msg) continue;
+    counts.set(msg, (counts.get(msg) ?? 0) + 1);
+  }
+  return Array.from(counts, ([msg, count]) => (count > 1 ? `${msg} (×${count})` : msg)).join(', ');
+}
+
 function Timer({ start }: { start: string }) {
   const [now, tick] = useState(Date.now());
   useEffect(() => {
@@ -112,7 +122,7 @@ export function Jobs({ tab }: { tab: string }) {
           <code>{job.id}</code>
           <Status value={job.status} />
           <p>{job.summary}</p>
-          {job.error && <div role="alert">{job.error}</div>}
+          {job.error && <div role="alert">{formatJobError(job.error)}</div>}
           <code>
             {job.started_at} → {job.ended_at || 'Running'}
           </code>

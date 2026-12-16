@@ -3,12 +3,23 @@ package db
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+const (
+	waitReadyAttempts = 10
+	waitReadyTimeout  = 3 * time.Second
+	waitReadyBackoff  = 2 * time.Second
+)
+
+type pinger interface {
+	Ping(context.Context) error
+}
 
 //go:embed migrations/*.sql
 var migrations embed.FS
@@ -23,6 +34,50 @@ func Open(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	c.HealthCheckPeriod = 30 * time.Second
 	c.ConnConfig.ConnectTimeout = 5 * time.Second
 	return pgxpool.NewWithConfig(ctx, c)
+}
+
+// WaitReady retries pool.Ping with bounded per-attempt timeouts and backoff
+// to absorb transient cross-node NetworkPolicy/ipset admission lag on cold pods.
+func WaitReady(ctx context.Context, pool *pgxpool.Pool) error {
+	if pool == nil {
+		return errors.New("database pool unavailable")
+	}
+	return waitReady(ctx, pool, waitReadyAttempts, waitReadyTimeout, waitReadyBackoff)
+}
+
+func waitReady(ctx context.Context, p pinger, attempts int, timeout, backoff time.Duration) error {
+	if p == nil {
+		return errors.New("database pool unavailable")
+	}
+	if attempts < 1 {
+		attempts = 1
+	}
+	var err error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+		err = p.Ping(attemptCtx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if attempt == attempts-1 {
+			break
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return err
 }
 
 type Beginner interface {

@@ -40,10 +40,16 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("database configuration failed")
 	}
 	defer pool.Close()
+	if err := db.WaitReady(ctx, pool); err != nil {
+		if worker {
+			return errors.New("backup worker failed: db connect")
+		}
+		return errors.New("database connection failed")
+	}
 	if worker {
 		syscall.Umask(0077)
-		if backups.Worker(ctx, args[1:], pool) != nil {
-			return errors.New("backup worker failed")
+		if err := backups.Worker(ctx, args[1:], pool); err != nil {
+			return errors.New("backup worker failed: " + backups.WorkerStage(err))
 		}
 		return nil
 	}

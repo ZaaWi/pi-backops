@@ -52,6 +52,18 @@ func TestBackupGuards(t *testing.T) {
 	if target.Due("full", "scheduled", time.Sunday, nil) {
 		t.Fatal("manual target scheduled")
 	}
+	for _, tc := range []struct {
+		task backups.Task
+		want string
+	}{
+		{backups.Task{Target: backups.Target{ID: "postgres-cluster"}}, "postgres-cluster"},
+		{backups.Task{Probe: "gdrive"}, "gdrive"},
+		{backups.Task{}, "finalize"},
+	} {
+		if got := backupTaskLabel(tc.task); got != tc.want {
+			t.Fatalf("backupTaskLabel(%+v) = %q, want %q", tc.task, got, tc.want)
+		}
+	}
 }
 
 func TestBackupAPIGates(t *testing.T) {

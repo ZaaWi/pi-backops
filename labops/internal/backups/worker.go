@@ -15,9 +15,38 @@ import (
 	"strings"
 	"time"
 
+	"labops/internal/db"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// WorkerStageError classifies backup worker failures into static, secret-free stage labels.
+type WorkerStageError struct {
+	Stage string
+	Err   error
+}
+
+func (e *WorkerStageError) Error() string {
+	return "backup worker failed: " + e.Stage
+}
+
+func (e *WorkerStageError) Unwrap() error {
+	return e.Err
+}
+
+// WorkerStage returns a static, secret-free stage label for a backup worker failure.
+func WorkerStage(err error) string {
+	var stageErr *WorkerStageError
+	if errors.As(err, &stageErr) && stageErr.Stage != "" {
+		return stageErr.Stage
+	}
+	return "unknown"
+}
+
+func workerFail(stage string, err error) error {
+	return &WorkerStageError{Stage: stage, Err: err}
+}
 
 func Worker(ctx context.Context, args []string, pool *pgxpool.Pool) error {
 	flags := flag.NewFlagSet("backup-worker", flag.ContinueOnError)
@@ -25,39 +54,49 @@ func Worker(ctx context.Context, args []string, pool *pgxpool.Pool) error {
 	run, target, probe := flags.String("run-id", "", ""), flags.String("target", "", ""), flags.String("probe", "", "")
 	final := flags.Bool("finalize", false, "")
 	if err := flags.Parse(args); err != nil {
-		return err
+		return workerFail("args", err)
+	}
+	if err := db.WaitReady(ctx, pool); err != nil {
+		return workerFail("db connect", err)
 	}
 	c, err := pool.Acquire(ctx)
 	if err != nil {
-		return err
+		return workerFail("db connect", err)
 	}
 	// The session lock must never return to the pool.
 	defer func() { conn := c.Hijack(); _ = conn.Close(context.Background()) }()
 	var locked bool
 	if err = c.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtext('labops.backup.worker'))").Scan(&locked); err != nil || !locked {
-		return ErrBusy
+		return workerFail("advisory lock", ErrBusy)
 	}
 	t, err := NextTask(ctx, c)
 	if err != nil {
-		return err
+		return workerFail("task load", err)
 	}
 	if flags.NArg() != 0 || t.Job != os.Getenv("BACKUP_JOB") || t.Run != *run || t.Target.ID != *target || t.Probe != *probe || *final != (t.Target.ID == "" && t.Probe == "") {
-		return ErrInvalid
+		return workerFail("task validation", ErrInvalid)
 	}
 	r := t.execute(ctx, c)
 	tx, err := c.Begin(ctx)
 	if err != nil {
-		return err
+		return workerFail("task commit", err)
 	}
 	defer tx.Rollback(ctx)
 	if err = t.Finish(ctx, tx, r); err != nil {
-		return err
+		return workerFail("task commit", err)
 	}
 	if err = tx.Commit(ctx); err != nil {
-		return err
+		return workerFail("task commit", err)
 	}
 	if r.Status == "failed" {
-		return errors.New("worker failed")
+		stage := "collector"
+		switch {
+		case t.Probe != "":
+			stage = "probe"
+		case t.Target.ID == "":
+			stage = "finalize"
+		}
+		return workerFail(stage, errors.New("worker failed"))
 	}
 	return nil
 }

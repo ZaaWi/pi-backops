@@ -129,11 +129,23 @@ func (s *server) backupTick(ctx context.Context) error {
 	}
 	for _, condition := range list.Items[0].Status.Conditions {
 		if condition.Status == "True" && (condition.Type == "Failed" || condition.Type == "Complete") {
-			if err = t.Finish(ctx, tx, backups.Result{Status: "failed", Message: "Job terminated without a worker result"}); err != nil {
+			msg := backupTaskLabel(t) + ": Job terminated without a worker result"
+			if err = t.Finish(ctx, tx, backups.Result{Status: "failed", Message: msg}); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)
 		}
 	}
 	return nil
+}
+
+func backupTaskLabel(t backups.Task) string {
+	switch {
+	case t.Target.ID != "":
+		return t.Target.ID
+	case t.Probe != "":
+		return t.Probe
+	default:
+		return "finalize"
+	}
 }
