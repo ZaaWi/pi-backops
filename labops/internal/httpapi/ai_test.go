@@ -36,6 +36,13 @@ func TestAIControlBoundary(t *testing.T) {
 			t.Fatal("invalid boundary")
 		}
 		switch r.URL.Path {
+		case "/api/v1/runs":
+			if r.URL.RawQuery != "summary=true" {
+				t.Error("expected summaries")
+			}
+			return jsonResponse(200, "[]"), nil
+		case "/api/v1/runs/2":
+			return jsonResponse(200, `{"output_text":"done","error_text":null,"duration_ms":120,"model_used":"demo"}`), nil
 		case "/api/v1/models":
 			return jsonResponse(200, `{"aliases":[]}`), nil
 		case "/api/v1/providers/nvidia/validate":
@@ -55,6 +62,8 @@ func TestAIControlBoundary(t *testing.T) {
 		method, path, body string
 		status             int
 	}{
+		{"GET", "/api/v2/runtimes/ai-gateway/runs", "", 200},
+		{"GET", "/api/v2/runtimes/ai-gateway/runs/2", "", 200},
 		{"GET", "/api/v2/runtimes/ai-gateway/models", "", 200},
 		{"POST", "/api/v2/connectors/ai/nvidia/validate", `{"key":"` + key + `","reason":"check access"}`, 422},
 		{"POST", "/api/v2/runtimes/ai-gateway/tasks/1/run", `{"reason":"manual launch"}`, 202},
@@ -66,12 +75,15 @@ func TestAIControlBoundary(t *testing.T) {
 		req.Header.Set("X-LabOps-User", "admin")
 		rec := httptest.NewRecorder()
 		s.guard(s.routes(), false).ServeHTTP(rec, req)
+		if strings.HasSuffix(tc.path, "/runs/2") && !strings.Contains(rec.Body.String(), `"output_text":"done"`) {
+			t.Error("missing output")
+		}
 		if rec.Code != tc.status || strings.Contains(rec.Body.String(), key) || strings.Contains(rec.Body.String(), token) {
 			t.Fatalf("unexpected response for %s: %d", tc.path, rec.Code)
 		}
 	}
 	rows, _ := json.Marshal(store.rows)
-	if calls != 3 || len(store.rows) != 2 || strings.Contains(string(rows), key) {
+	if calls != 5 || len(store.rows) != 2 || strings.Contains(string(rows), key) {
 		t.Fatal("unexpected forwarding or audit")
 	}
 }

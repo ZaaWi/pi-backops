@@ -11,6 +11,7 @@ import {
   Load,
   MutationBar,
   Pill,
+  SlideDrawer,
   TabBar,
   Toggle,
 } from '../design/Primitives';
@@ -196,7 +197,44 @@ type Task = {
   event?: string;
   timeout_seconds: number;
 };
-type Run = { id: number; task_id: number; status: string; trigger: string; created_at: string };
+type Run = {
+  id: number;
+  task_id: number;
+  status: string;
+  trigger: string;
+  created_at: string;
+  duration_ms: number | null;
+  model_used: string | null;
+  output_text: string | null;
+  error_text: string | null;
+};
+
+function duration(ms: number | null) {
+  if (ms == null) return '—';
+  return ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s';
+}
+
+function RunOutput({ id, close }: { id: number; close: () => void }) {
+  const run = useResource<Run>(gateway + '/runs/' + id);
+  return (
+    <SlideDrawer title={'Run #' + id + ' output'} close={close}>
+      <Load from={run}>
+        {(r) => (
+          <>
+            <div class="row">
+              <Pill>{r.status}</Pill>
+              <span>{duration(r.duration_ms)}</span>
+            </div>
+            <code>{r.model_used || 'Model unavailable'}</code>
+            {r.error_text && <pre>{r.error_text}</pre>}
+            {r.output_text && <pre>{r.output_text}</pre>}
+            {!r.output_text && !r.error_text && <p>No output was recorded for this run.</p>}
+          </>
+        )}
+      </Load>
+    </SlideDrawer>
+  );
+}
 
 function Routing({ sub }: { sub: string }) {
   const models = useResource<Models>(gateway + '/models');
@@ -337,6 +375,7 @@ function NewTask({
 }
 
 function Tasks() {
+  const [selected, view] = useState<number>();
   const tasks = useResource<Task[]>(gateway + '/tasks'),
     runs = useResource<Run[]>(gateway + '/runs', 10000);
   return (
@@ -389,11 +428,13 @@ function Tasks() {
                 ],
                 ['Created', (r) => new Date(r.created_at).toLocaleString()],
                 ['Trigger', (r) => r.trigger],
+                ['Model used', (r) => r.model_used || '—'],
+                ['Duration', (r) => duration(r.duration_ms)],
                 ['Status', (r) => <Pill>{r.status}</Pill>],
                 [
                   'Manage',
                   (r) =>
-                    ['queued', 'running'].includes(r.status) && (
+                    ['queued', 'running'].includes(r.status) ? (
                       <Action
                         danger
                         label="Cancel"
@@ -401,6 +442,10 @@ function Tasks() {
                       >
                         Cancel run #{r.id}?
                       </Action>
+                    ) : (
+                      <Button aria-label={'View output for run #' + r.id} onClick={() => view(r.id)}>
+                        View
+                      </Button>
                     ),
                 ],
               ]}
@@ -408,6 +453,7 @@ function Tasks() {
           )}
         </Load>
       </Card>
+      {selected != null && <RunOutput id={selected} close={() => view(undefined)} />}
     </>
   );
 }

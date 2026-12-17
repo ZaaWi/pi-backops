@@ -16,7 +16,7 @@ func (s *server) aiRoutes(m *http.ServeMux) {
 	for _, pattern := range []string{
 		"GET /api/ai/models", "GET /api/ai/tasks", "POST /api/ai/tasks",
 		"DELETE /api/ai/tasks/{id}", "POST /api/ai/tasks/{id}/run",
-		"GET /api/ai/runs", "POST /api/ai/runs/{id}/cancel",
+		"GET /api/ai/runs", "GET /api/ai/runs/{id}", "POST /api/ai/runs/{id}/cancel",
 		"POST /api/providers/openrouter/validate", "POST /api/providers/nvidia/validate",
 	} {
 		m.HandleFunc(pattern, s.aiControl)
@@ -56,6 +56,10 @@ func (s *server) aiControl(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSONError(w, 503, "AI control unavailable")
 		return
+	}
+	if path == "/runs" && r.Method == "GET" {
+		// Poll metadata only. Fetch the bounded text when the operator opens a run.
+		req.URL.RawQuery = "summary=true"
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
