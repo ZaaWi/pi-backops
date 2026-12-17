@@ -346,7 +346,7 @@ function Schedules() {
               [
                 'Control',
                 (x) =>
-                  ['database/postgres-backup', 'llm-router/iot-report'].includes(
+                  ['database/postgres-backup'].includes(
                     x.namespace + '/' + x.name,
                   ) ? (
                     <Action

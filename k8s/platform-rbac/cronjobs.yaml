@@ -13,19 +13,3 @@ metadata: {name: labops-cronjob-control, namespace: database}
 subjects:
   - {kind: ServiceAccount, name: labops, namespace: backops}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: labops-cronjob-control}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata: {name: labops-cronjob-control, namespace: llm-router}
-rules:
-  - apiGroups: [batch]
-    resources: [cronjobs]
-    resourceNames: [iot-report]
-    verbs: [patch]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata: {name: labops-cronjob-control, namespace: llm-router}
-subjects:
-  - {kind: ServiceAccount, name: labops, namespace: backops}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: labops-cronjob-control}
