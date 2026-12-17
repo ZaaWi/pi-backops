@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import { locked, paths, request, useResource } from '../api';
-import type { Account, Remote, State, Vault, Webhooks } from '../types';
+import type { Account, Remote, Vault, Webhooks } from '../types';
 import {
   Action,
   Button,
@@ -104,72 +104,36 @@ function Messaging() {
   );
 }
 function Provider({ id, title }: { id: string; title: string }) {
-  const [rotate, show] = useState(false),
-    [value, set] = useState(''),
-    [iteration, check] = useState(0);
-  const metadata = useResource<State<never>>(paths.ai + id + '/key');
+  const [open, show] = useState(false),
+    [key, setKey] = useState('');
   return (
     <Card title={title}>
-      <Load from={metadata}>
-        {(m) => (
-          <>
-            <p>{m.set ? '•••• ' + (m.last4 || '') : 'Key unavailable'} · masked reads only</p>
-            {m.note && <p>{m.note}</p>}
-            <code>{m.checksum || '—'}</code>
-          </>
-        )}
-      </Load>
-      <Probe id={id} key={iteration} />
-      <div class="row">
-        <Button onClick={() => check(iteration + 1)}>Check reachability</Button>
-        <Button disabled={locked()} onClick={() => show(true)}>
-          Rotate key
-        </Button>
-      </div>
-      {rotate && (
+      <p>Check endpoint access with a temporary key. This does not save or rotate credentials.</p>
+      <Button disabled={locked()} onClick={() => show(true)}>
+        Check access
+      </Button>
+      {open && (
         <ConfirmModal
-          title={'Rotate ' + title + ' key'}
-          disabled={!value.trim()}
+          title={'Check ' + title + ' access'}
+          disabled={!key.trim()}
           close={() => {
-            set('');
+            setKey('');
             show(false);
           }}
-          change={{ path: paths.ai + id + '/key', method: 'PUT', body: { value } }}
+          change={{ path: paths.ai + id + '/validate', body: { key: key.trim() } }}
         >
-          <Field label="New key · write-only" value={value} set={set} type="password" />
+          <Field label="API key" value={key} set={setKey} type="password" />
         </ConfirmModal>
       )}
     </Card>
   );
 }
-function Probe({ id }: { id: string }) {
-  const status = useResource<
-    | { state: string; message: string; activationMessage: string }
-    | { configured: boolean; healthy: boolean }
-  >(paths.ai + id);
-  return (
-    <Load from={status}>
-      {(s) => (
-        <div>
-          {'state' in s ? (
-            <>
-              <Status value={s.state} />
-              <p>
-                {s.message} {s.activationMessage}
-              </p>
-            </>
-          ) : (
-            <Status value={!s.configured ? 'Not configured' : s.healthy ? 'Healthy' : 'Unreachable'} />
-          )}
-        </div>
-      )}
-    </Load>
-  );
-}
 function authorizationCode(raw = '') {
   try {
     const v = raw.trim();
-    return v.startsWith('http://') ? new URL(v).searchParams.get('code') || '' : decodeURIComponent(v);
+    return v.startsWith('http://')
+      ? new URL(v).searchParams.get('code') || ''
+      : decodeURIComponent(v);
   } catch {
     return '';
   }

@@ -30,26 +30,9 @@ func (s *server) domains(m *http.ServeMux) {
 	m.HandleFunc("GET /api/connectors/signal/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]bool{"healthy": connectors.Probe(r.Context(), s.httpClient(), s.signalURL+"/v1/about", "")})
 	})
-	m.HandleFunc("GET /api/providers/nvidia", s.nvidia)
-	for _, name := range []string{"openrouter", "nvidia"} {
-		m.HandleFunc("/api/providers/"+name+"/key", func(w http.ResponseWriter, r *http.Request) {
-			r.SetPathValue("scope", "keys."+name)
-			s.controlScopeHandler(w, r)
-		})
-	}
+	s.aiRoutes(m)
 	m.HandleFunc("GET /api/compute/{resource}", s.computeRead)
 	m.HandleFunc("POST /api/compute/{resource}/{namespace}/{name}/{action}", s.computeChange)
-}
-func (s *server) nvidia(w http.ResponseWriter, r *http.Request) {
-	data, _, err := s.writer.GetSecret(r.Context(), gatewayNamespace(), "litellm-keys")
-	if err != nil {
-		writeJSONError(w, 503, "key metadata unavailable")
-		return
-	}
-	const name = "NVIDIA_NIM_API_KEY"
-	key := data[name]
-	set := k8s.SecretDataIsSet(data, name)
-	writeJSON(w, 200, map[string]any{"configured": set, "checksum": checksumOf(key), "last4": last4Of(key), "healthy": set && connectors.Probe(r.Context(), s.httpClient(), connectors.NIMModels, string(key))})
 }
 func (s *server) devices(w http.ResponseWriter, r *http.Request) {
 	snap := s.watchdog.snapshot(0, false, !s.mutations)
@@ -127,7 +110,7 @@ func (s *server) computeRead(w http.ResponseWriter, r *http.Request) {
 }
 func (s *server) computeChange(w http.ResponseWriter, r *http.Request) {
 	ns, kind, name, action := r.PathValue("namespace"), r.PathValue("resource"), r.PathValue("name"), r.PathValue("action")
-	if !slices.Contains(watchdogNamespaces(), ns) || !k8s.Name.MatchString(name) || !strictBody(r, &struct{}{}) {
+	if ns == "llm-router" || !slices.Contains(watchdogNamespaces(), ns) || !k8s.Name.MatchString(name) || !strictBody(r, &struct{}{}) {
 		writeJSONError(w, 400, "invalid resource or request")
 		return
 	}
@@ -139,8 +122,6 @@ func (s *server) computeChange(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var apply func() error
 	switch {
-	case (kind == "deployments" || kind == "statefulsets") && action == "restart":
-		apply = func() error { return k.Restart(ctx, ns, kind, name) }
 	case kind == "cronjobs" && action == "suspend":
 		apply = func() error { return k.Suspend(ctx, ns, name) }
 	case kind == "cronjobs" && action == "resume":

@@ -37,6 +37,7 @@ import base64
 import calendar
 import concurrent.futures
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -2299,6 +2300,45 @@ def resolve_alert_recipients(selector: str, config: dict) -> list[str]:
     return list(dict.fromkeys(v for item in candidates if (v := normalize_signal_recipient(item))))
 
 
+def ai_request(path: str, method: str = "GET"):
+    base = urlsplit(os.environ["AI_CONTROL_URL"])
+    token = os.environ["AI_CONTROL_TOKEN"]
+    if base.scheme != "http" or not base.hostname or base.username or not token:
+        raise ValueError("AI control unavailable")
+    # A single direct connection never forwards credentials on redirects.
+    conn = http.client.HTTPConnection(base.hostname, base.port, timeout=8)
+    try:
+        conn.request(method, "/api/v1/" + path, headers={"Authorization": "Bearer " + token})
+        response = conn.getresponse()
+        if response.status not in (200, 202):
+            raise ValueError("AI control request failed")
+        return json.loads(response.read(1 << 20))
+    finally:
+        conn.close()
+
+
+def ai_command(command: str, text: str, config: dict) -> str:
+    try:
+        tasks = ai_request("tasks")
+        if command == "/ai_tasks":
+            return "\n".join(f"{t['id']} · {t['name']} ({t['runner']})" for t in tasks) or "No enabled AI tasks."
+        args = text.split(maxsplit=1)
+        if len(args) != 2:
+            return "Usage: /run <task ID or name>"
+        target = args[1].strip()
+        field = "id" if target.isdecimal() else "name"
+        matches = [t for t in tasks if str(t[field]) == target]
+        if len(matches) != 1:
+            return "Unknown or ambiguous task. Use an ID from /ai_tasks."
+        task = matches[0]
+        if task["runner"] == "agent" and not config["agent-enabled"]:
+            return "Agent mode is disabled."
+        run = ai_request(f"tasks/{int(task['id'])}/run", "POST")
+        return f"Queued AI run #{int(run[0])}."
+    except (OSError, http.client.HTTPException, KeyError, ValueError, TypeError, IndexError):
+        return "AI control unavailable. Check run history before retrying."
+
+
 def labops_request(settings: Settings, path: str, payload: dict | None = None) -> dict:
     request = urllib.request.Request(
         settings.labops_url.rstrip("/") + path,
@@ -2702,6 +2742,8 @@ class Bot:
             return None
         command = text.split(maxsplit=1)[0].lower().split("@", 1)[0]
         agent_command = config["agent-command"]
+        if command in {"/ai_tasks", "/run"}:
+            return command, ai_command(command, text, config)
         if command == "/help":
             agent_help = (
                 f"\n{agent_command} <task> — run an explicit agent task"
@@ -2718,6 +2760,8 @@ class Bot:
                 "/reset — forget your saved conversation and agent session\n"
                 "/cudy — live LTE, WAN, clients and quota\n"
                 "/backups — latest backup and verification status\n"
+                "/ai_tasks — list enabled AI tasks\n"
+                "/run <task> — queue by ID or name\n"
                 "/alerts — Watchdog health and mute status\n"
                 "/mute [minutes|off] — mute alerts (default 60 minutes)\n"
                 "/help — show this message"

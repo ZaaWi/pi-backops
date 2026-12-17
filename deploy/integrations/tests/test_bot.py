@@ -771,6 +771,20 @@ class SettingsTests(unittest.TestCase):
             configured.metrics.snapshot()["signal_messages_dropped_total"], 1
         )
 
+    def test_ai_commands(self):
+        configured = bot.Bot(bot.Settings(signal_account="+15550000001"))
+        config = bot.load_runtime_config({})
+        tasks = [{"id": 7, "name": "daily check", "runner": "chat"}]
+        with mock.patch.object(bot, "ai_request", side_effect=[tasks, tasks, [31]]) as api:
+            self.assertIn("daily check", configured._command_reply("sender", "/ai_tasks", config)[1])
+            self.assertIn("#31", configured._command_reply("sender", "/run daily check", config)[1])
+            api.assert_called_with("tasks/7/run", "POST")
+        tasks[0]["runner"] = "agent"
+        config["agent-enabled"] = False
+        with mock.patch.object(bot, "ai_request", return_value=tasks) as api:
+            self.assertIn("disabled", configured._command_reply("sender", "/run 7", config)[1])
+            api.assert_called_once_with("tasks")
+
     def test_local_commands_do_not_require_a_backend(self):
         configured = bot.Bot(bot.Settings(signal_account="+15550000001"))
         config = bot.load_runtime_config(

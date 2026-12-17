@@ -131,6 +131,15 @@ spec:
               kubernetes.io/metadata.name: llm-router
           podSelector:
             matchLabels:
+              app: ai-control
+      ports:
+        - {protocol: TCP, port: 8080}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: llm-router
+          podSelector:
+            matchLabels:
               app: litellm
       ports:
         - {protocol: TCP, port: 4000}

@@ -6,7 +6,7 @@ import (
 )
 
 func TestConfiguration(t *testing.T) {
-	for _, k := range []string{"PG_HOST", "PG_DB", "PG_USER", "REDIS_USERNAME", "WATCHDOG_NAMESPACES", "GATEWAY_NAMESPACE", "INTEGRATIONS_NAMESPACE", "OPENCODE_NAMESPACE", "DATABASE_NAMESPACE"} {
+	for _, k := range []string{"PG_HOST", "PG_DB", "PG_USER", "REDIS_USERNAME", "WATCHDOG_NAMESPACES", "AI_CONTROL_TOKEN", "INTEGRATIONS_NAMESPACE", "DATABASE_NAMESPACE"} {
 		t.Setenv(k, "test")
 	}
 	for _, k := range []string{"PG_PASSWORD", "REDIS_PASSWORD"} {
@@ -16,7 +16,7 @@ func TestConfiguration(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("REDIS_ADDR", "cache:6379")
-	for _, k := range []string{"PROMETHEUS_URL", "IOT_API_URL", "SIGNAL_API_URL", "LITELLM_URL", "OLLAMA_URL", "INTEGRATIONS_URL", "DIMORA_OPS_URL"} {
+	for _, k := range []string{"PROMETHEUS_URL", "IOT_API_URL", "SIGNAL_API_URL", "AI_CONTROL_URL", "OLLAMA_URL", "INTEGRATIONS_URL", "DIMORA_OPS_URL"} {
 		t.Setenv(k, "https://test.invalid")
 	}
 	for _, flag := range []string{"1", "true", "0", "false"} {

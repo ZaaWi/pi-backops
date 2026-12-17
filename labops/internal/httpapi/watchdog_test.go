@@ -213,17 +213,11 @@ func TestWorkloadReadsAndScopedRuntimeWrites(t *testing.T) {
 					}
 					continue
 				}
-				allowed := map[string][]string{"llm-router/configmaps": {"litellm-config"}, "llm-router/secrets": {"litellm-keys", "opencode-config"}, "llm-router/deployments": {"litellm", "opencode"}, "backops/secrets": {"signal-bot-runtime"}, "backops/configmaps": {"signal-bot-config"}}
+				allowed := map[string][]string{"backops/secrets": {"signal-bot-runtime"}, "backops/configmaps": {"signal-bot-config"}}
 				key := doc.Metadata.Namespace + "/" + strings.Join(rule.Resources, ",")
 				verbs := []string{"get", "update", "patch"}
-				if key == "llm-router/deployments" {
-					verbs = []string{"patch"}
-				}
 				if len(rule.ResourceNames) == 0 || !slices.Equal(allowed[key], rule.ResourceNames) || !slices.Equal(rule.Verbs, verbs) {
 					t.Fatalf("unexpected permissions: %+v", rule)
-				}
-				if key == "llm-router/configmaps" {
-					found["config-read-role"] = true
 				}
 
 			}
@@ -236,12 +230,12 @@ func TestWorkloadReadsAndScopedRuntimeWrites(t *testing.T) {
 					found[doc.Metadata.Namespace] = true
 				}
 				if doc.RoleRef.Kind == "Role" && doc.RoleRef.Name == "backops-labops-config-read" && doc.Metadata.Namespace == "llm-router" {
-					found["config-read-binding"] = true
+					t.Fatal("obsolete router binding")
 				}
 			}
 		}
 	}
-	for _, name := range []string{"backops", "pi-mix", "database", "monitoring", "dimora", "llm-router", "config-read-role", "config-read-binding"} {
+	for _, name := range []string{"backops", "pi-mix", "database", "monitoring", "dimora", "llm-router"} {
 		if !found[name] {
 			t.Errorf("missing read permission for %s", name)
 		}
@@ -267,11 +261,12 @@ func TestWatchdogDeploymentEnvironment(t *testing.T) {
 		"labops": {
 			"LABOPS_MUTATIONS":       "1",
 			"INTEGRATIONS_NAMESPACE": "backops",
-			"GATEWAY_NAMESPACE":      "llm-router",
+			"AI_CONTROL_URL":         "http://ai-control.llm-router.svc.cluster.local:8080",
 		},
 		"signal-bot": {
-			"LABOPS_URL":    "http://labops.backops.svc.cluster.local:8080",
-			"LLM_NAMESPACE": "llm-router",
+			"AI_CONTROL_URL": "http://ai-control.llm-router.svc.cluster.local:8080",
+			"LABOPS_URL":     "http://labops.backops.svc.cluster.local:8080",
+			"LLM_NAMESPACE":  "llm-router",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

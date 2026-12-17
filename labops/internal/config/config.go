@@ -28,7 +28,7 @@ func Load(worker bool) (Config, error) {
 	c := Config{Internal: Env("LISTEN_INTERNAL_ADDR", ":8080"), Ingress: Env("LISTEN_INGRESS_ADDR", ":8081"), Timezone: Timezone(), RedisAddr: os.Getenv("REDIS_ADDR"), RedisUser: os.Getenv("REDIS_USERNAME"), RedisPassword: os.Getenv("REDIS_PASSWORD")}
 	required := []string{"PG_HOST", "PG_USER", "PG_DB", "PG_PASSWORD"}
 	if !worker {
-		required = append(required, "REDIS_ADDR", "REDIS_USERNAME", "REDIS_PASSWORD", "WATCHDOG_NAMESPACES", "GATEWAY_NAMESPACE", "INTEGRATIONS_NAMESPACE", "OPENCODE_NAMESPACE", "DATABASE_NAMESPACE")
+		required = append(required, "REDIS_ADDR", "REDIS_USERNAME", "REDIS_PASSWORD", "WATCHDOG_NAMESPACES", "AI_CONTROL_TOKEN", "INTEGRATIONS_NAMESPACE", "DATABASE_NAMESPACE")
 	}
 	for _, key := range required {
 		if strings.TrimSpace(os.Getenv(key)) == "" {
@@ -57,7 +57,7 @@ func Load(worker bool) (Config, error) {
 	if c.Internal == c.Ingress {
 		return Config{}, fmt.Errorf("listeners must differ")
 	}
-	for _, k := range []string{"PROMETHEUS_URL", "IOT_API_URL", "SIGNAL_API_URL", "LITELLM_URL", "OLLAMA_URL", "INTEGRATIONS_URL", "DIMORA_OPS_URL"} {
+	for _, k := range []string{"PROMETHEUS_URL", "IOT_API_URL", "SIGNAL_API_URL", "AI_CONTROL_URL", "OLLAMA_URL", "INTEGRATIONS_URL", "DIMORA_OPS_URL"} {
 		u, err := url.Parse(os.Getenv(k))
 		if err != nil || u.User != nil || u.Hostname() == "" || u.Scheme != "http" && u.Scheme != "https" || u.RawQuery != "" || u.Fragment != "" {
 			return Config{}, fmt.Errorf("invalid %s", k)

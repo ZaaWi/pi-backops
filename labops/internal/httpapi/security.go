@@ -54,7 +54,7 @@ func canonical(path string) string {
 	if !ok {
 		return path
 	}
-	for _, pair := range [][2]string{{"runtimes/signal-bot/senders", "signal/senders"}, {"connectors/signal/account", "signal/account"}, {"connectors/storage", "backups"}, {"connectors/ai", "providers"}, {"watchdog/alerts", "alerts"}, {"runtimes/ai-gateway", "control/litellm"}, {"runtimes/signal-bot", "control/signal-bot"}, {"audit", "control/audit"}} {
+	for _, pair := range [][2]string{{"runtimes/signal-bot/senders", "signal/senders"}, {"connectors/signal/account", "signal/account"}, {"connectors/storage", "backups"}, {"connectors/ai", "providers"}, {"watchdog/alerts", "alerts"}, {"runtimes/ai-gateway", "ai"}, {"runtimes/signal-bot", "control/signal-bot"}, {"audit", "control/audit"}} {
 		if rest == pair[0] || strings.HasPrefix(rest, pair[0]+"/") {
 			return "/api/" + pair[1] + strings.TrimPrefix(rest, pair[0])
 		}
@@ -123,7 +123,7 @@ func prepareMutation(w http.ResponseWriter, r *http.Request) bool {
 	}
 	for key, raw := range body {
 		switch strings.ToLower(key) {
-		case "value", "client_secret", "auth_code", "secret_access_key", "access_key_id", "restic_password", "rclone_conf", "number":
+		case "key", "prompt", "value", "client_secret", "auth_code", "secret_access_key", "access_key_id", "restic_password", "rclone_conf", "number":
 			var value string
 			if json.Unmarshal(raw, &value) == nil && value != "" && strings.Contains(reason, value) {
 				return false
@@ -143,7 +143,7 @@ func prepareMutation(w http.ResponseWriter, r *http.Request) bool {
 	}
 	r.Header.Set("X-Audit-Reason", reason)
 	p := r.URL.Path
-	if strings.HasPrefix(p, "/api/cassetto/") || strings.HasPrefix(p, "/api/backups/") && !strings.Contains(p, "/credentials/") || strings.HasPrefix(p, "/api/jobs/") || strings.HasPrefix(p, "/api/compute/") || strings.HasPrefix(p, "/api/network/") || p == "/api/alerts/mute" {
+	if strings.HasPrefix(p, "/api/ai/") || strings.HasPrefix(p, "/api/providers/") || strings.HasPrefix(p, "/api/cassetto/") || strings.HasPrefix(p, "/api/backups/") && !strings.Contains(p, "/credentials/") || strings.HasPrefix(p, "/api/jobs/") || strings.HasPrefix(p, "/api/compute/") || strings.HasPrefix(p, "/api/network/") || p == "/api/alerts/mute" {
 		delete(body, "reason")
 	} else {
 		body["reason"] = mustRaw(reason)

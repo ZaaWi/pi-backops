@@ -145,7 +145,7 @@ const scopes: Record<string, string> = {
   Backups: 'backups',
   Cassetto: 'cassetto',
   'Signal Bot': 'signal-bot',
-  'AI Gateway': 'litellm',
+  'AI Gateway': 'ai-control',
   Network: 'watchdog',
 };
 export function Audit() {

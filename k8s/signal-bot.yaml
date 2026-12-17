@@ -164,6 +164,11 @@ spec:
                 secretKeyRef:
                   name: signal-bot-runtime
                   key: signal-account
+            - name: AI_CONTROL_URL
+              value: http://ai-control.llm-router.svc.cluster.local:8080
+            - name: AI_CONTROL_TOKEN
+              valueFrom:
+                secretKeyRef: {name: ai-control-client, key: AI_CONTROL_TOKEN}
             - name: GATEWAY_URL
               value: http://litellm.llm-router.svc.cluster.local:4000/v1
             - name: GATEWAY_API_KEY

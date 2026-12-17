@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import { catalog, locked, paths, useResource } from '../api';
-import type { Alias, Gateway, Sender, State } from '../types';
+import type { Sender, State } from '../types';
 import {
   Action,
   Button,
@@ -11,7 +11,6 @@ import {
   Load,
   MutationBar,
   Pill,
-  SlideDrawer,
   TabBar,
   Toggle,
 } from '../design/Primitives';
@@ -75,12 +74,18 @@ function Senders() {
           change={{
             path: paths.senders + (row.id ? '/' + row.id : ''),
             method: row.id ? 'PUT' : 'POST',
-            body: row.id ? { label: row.label, enabled: row.enabled } : { number, label: row.label },
+            body: row.id
+              ? { label: row.label, enabled: row.enabled }
+              : { number, label: row.label },
           }}
         >
           <Field label="Label" value={row.label} set={(label) => set({ ...row, label })} />
           {row.id ? (
-            <Toggle label="Enabled" value={row.enabled} set={(enabled) => set({ ...row, enabled })} />
+            <Toggle
+              label="Enabled"
+              value={row.enabled}
+              set={(enabled) => set({ ...row, enabled })}
+            />
           ) : (
             <Field label="Phone number (E.164)" value={number} set={phone} type="tel" />
           )}
@@ -96,13 +101,16 @@ const signalTabs = {
   assistant: 'Assistant & Model',
   agent: 'Agent & Delivery',
 };
-const gatewayTabs = { aliases: 'Alias Routing', budget: 'Circuit Breaker & Budget' };
+const gatewayTabs = { models: 'Models', tasks: 'AI Tasks' };
 function group(name: string) {
-  if (['mode', 'audit-content', 'self-talk', 'history-ttl-seconds', 'idle-nap-seconds'].includes(name))
+  if (
+    ['mode', 'audit-content', 'self-talk', 'history-ttl-seconds', 'idle-nap-seconds'].includes(name)
+  )
     return 'identity';
   return /^(agent-|signal-|max-reply-)/.test(name) ? 'agent' : 'assistant';
 }
 function Signal({ sub }: { sub: string }) {
+  const models = useResource<Models>(gateway + '/models');
   const path = '/api/v2/runtimes/signal-bot';
   const source = useResource<State<Settings>>(path),
     [draft, edit] = useState<Settings>();
@@ -139,7 +147,11 @@ function Signal({ sub }: { sub: string }) {
                           min={f.min}
                           max={f.max}
                           step={f.step}
-                          options={f.options}
+                          options={
+                            f.name.endsWith('gateway-model') && models.data
+                              ? Array.from(new Set([String(value), ...models.data.aliases]))
+                              : f.options
+                          }
                           value={String(value ?? '')}
                           set={set}
                         />
@@ -160,207 +172,6 @@ function Signal({ sub }: { sub: string }) {
     </>
   );
 }
-function EditAlias({
-  name,
-  initial,
-  close,
-  save,
-}: {
-  name: string;
-  initial: Alias;
-  close: () => void;
-  save: (a: Alias) => void;
-}) {
-  const [a, set] = useState(initial),
-    local = a.data_class === 'A',
-    fb = a.fallback || { enabled: false, provider: 'ollama', model: '' };
-  return (
-    <SlideDrawer title={name} close={close}>
-      <Field
-        label="Data class"
-        value={a.data_class}
-        options={['A', 'B', 'C']}
-        disabled={initial.data_class === 'A'}
-        set={(data_class) =>
-          set(
-            data_class === 'A'
-              ? {
-                  ...a,
-                  data_class,
-                  provider: 'ollama',
-                  direction: 'local',
-                  fallback: { ...fb, enabled: false },
-                }
-              : { ...a, data_class },
-          )
-        }
-      />
-      <Field
-        label="Direction"
-        value={a.direction}
-        disabled={local}
-        options={['local', 'cloud', 'off']}
-        set={(direction) =>
-          set({ ...a, direction, provider: direction === 'cloud' ? 'openrouter' : 'ollama' })
-        }
-      />
-      <Field
-        label="Provider"
-        value={a.provider}
-        disabled={local || a.direction === 'local'}
-        options={a.direction === 'cloud' ? ['openrouter', 'nvidia'] : ['ollama', 'openrouter', 'nvidia']}
-        set={(provider) => set({ ...a, provider })}
-      />
-      <Field label="Model" value={a.model} set={(model) => set({ ...a, model })} />
-      <Field
-        label="Daily budget (USD)"
-        value={a.budget_daily_usd}
-        type="number"
-        min={0}
-        step="any"
-        set={(v) => set({ ...a, budget_daily_usd: Number(v) })}
-      />
-      <Toggle
-        label="Enable fallback"
-        disabled={local}
-        value={fb.enabled}
-        set={(enabled) =>
-          set({ ...a, fallback: { provider: fb.provider || 'ollama', model: fb.model || '', enabled } })
-        }
-      />
-      {fb.enabled && !local && (
-        <>
-          <Field
-            label="Fallback provider"
-            options={['ollama', 'openrouter', 'nvidia']}
-            value={fb.provider}
-            set={(provider) => set({ ...a, fallback: { ...fb, provider } })}
-          />
-          <Field
-            label="Fallback model"
-            value={fb.model}
-            set={(model) => set({ ...a, fallback: { ...fb, model } })}
-          />
-        </>
-      )}
-      <Button
-        class="primary"
-        disabled={!a.model.trim() || (fb.enabled && !fb.model?.trim())}
-        onClick={() => save(a)}
-      >
-        Apply to draft
-      </Button>
-    </SlideDrawer>
-  );
-}
-function Routing({ sub }: { sub: string }) {
-  const path = '/api/v2/runtimes/ai-gateway';
-  const source = useResource<State<Gateway>>(path),
-    [draft, edit] = useState<Gateway>(),
-    [name, select] = useState('');
-  return (
-    <Load from={source}>
-      {(state) => {
-        const doc = draft || state.doc;
-        if (!doc) return <p>{state.note || 'Routing unavailable'}</p>;
-        return (
-          <>
-            <Card
-              title={sub === 'aliases' ? 'Gateway aliases' : 'Circuit breaker'}
-              action={<Pill>Rolling restart on save</Pill>}
-            >
-              {sub === 'aliases' ? (
-                <DataTable
-                  rows={Object.entries(doc.aliases)}
-                  columns={[
-                    ['Alias', ([n]) => <b>{n}</b>, ([n]) => n],
-                    [
-                      'Class',
-                      ([, a]) => (
-                        <Pill tone={a.data_class === 'A' ? 'good' : ''}>
-                          Class {a.data_class}
-                          {a.data_class === 'A' ? ' · Local only' : ''}
-                        </Pill>
-                      ),
-                    ],
-                    [
-                      'Route',
-                      ([, a]) => (
-                        <>
-                          {a.direction} · {a.provider}
-                          <small>{a.model}</small>
-                        </>
-                      ),
-                    ],
-                    ['Fallback', ([, a]) => (a.fallback?.enabled ? a.fallback.model : 'Off')],
-                    ['USD / day', ([, a]) => a.budget_daily_usd || 'Uncapped'],
-                    [
-                      'Settings',
-                      ([n]) => (
-                        <Button disabled={locked() || state.readOnly} onClick={() => select(n)}>
-                          Edit
-                        </Button>
-                      ),
-                    ],
-                  ]}
-                />
-              ) : (
-                <div class="fields">
-                  <Toggle
-                    label="Circuit breaker enabled"
-                    value={doc.breaker_enabled}
-                    set={(breaker_enabled) => edit({ ...doc, breaker_enabled })}
-                  />
-                  <Field
-                    label="Daily budget (USD)"
-                    type="number"
-                    step="any"
-                    min={0}
-                    value={doc.router_budget_daily_usd}
-                    set={(v) => edit({ ...doc, router_budget_daily_usd: Number(v) })}
-                  />
-                  <Field
-                    label="Allowed failures"
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={doc.breaker_allowed_fails}
-                    set={(v) => edit({ ...doc, breaker_allowed_fails: Number(v) })}
-                  />
-                  <Field
-                    label="Cooldown (seconds)"
-                    type="number"
-                    min={1}
-                    max={86400}
-                    value={doc.breaker_cooldown_seconds}
-                    set={(v) => edit({ ...doc, breaker_cooldown_seconds: Number(v) })}
-                  />
-                </div>
-              )}
-              {name && (
-                <EditAlias
-                  name={name}
-                  initial={doc.aliases[name]}
-                  close={() => select('')}
-                  save={(a) => {
-                    edit({ ...doc, aliases: { ...doc.aliases, [name]: a } });
-                    select('');
-                  }}
-                />
-              )}
-            </Card>
-            {draft && (
-              <MutationBar
-                discard={() => edit(undefined)}
-                change={{ path, method: 'PUT', body: { doc } }}
-              />
-            )}
-          </>
-        );
-      }}
-    </Load>
-  );
-}
 export function Runtimes({ tab, sub }: { tab: string; sub: string }) {
   const bot = tab === 'signal-bot',
     tabs = bot ? signalTabs : gatewayTabs,
@@ -369,6 +180,234 @@ export function Runtimes({ tab, sub }: { tab: string; sub: string }) {
     <>
       <TabBar base={'runtimes/' + tab} active={active} tabs={tabs} />
       {bot ? <Signal sub={active} /> : <Routing sub={active} />}
+    </>
+  );
+}
+
+const gateway = '/api/v2/runtimes/ai-gateway';
+type Models = { aliases: string[]; native_free: string[] | null };
+type Task = {
+  id: number;
+  name: string;
+  runner: string;
+  model: string;
+  class: string;
+  cron?: string;
+  event?: string;
+  timeout_seconds: number;
+};
+type Run = { id: number; task_id: number; status: string; trigger: string; created_at: string };
+
+function Routing({ sub }: { sub: string }) {
+  const models = useResource<Models>(gateway + '/models');
+  const [selected, select] = useState('');
+  return (
+    <>
+      <Card title={sub === 'tasks' ? 'AI Tasks' : 'Approved models'}>
+        <Load from={models}>
+          {({ aliases, native_free }) => {
+            const ids = [...aliases, ...(native_free ?? []).map((id) => 'opencode/' + id)];
+            return (
+              <>
+                {sub === 'tasks' ? (
+                  <Button
+                    disabled={locked() || !ids.length}
+                    onClick={() => select(ids.includes('local-private') ? 'local-private' : ids[0])}
+                  >
+                    Create task
+                  </Button>
+                ) : (
+                  <DataTable
+                    rows={ids}
+                    search={false}
+                    columns={[
+                      ['Model', (id) => <code>{id}</code>],
+                      ['Access', (id) => policy(id)],
+                      [
+                        'Tasks',
+                        (id) => (
+                          <Button disabled={locked()} onClick={() => select(id)}>
+                            Create task
+                          </Button>
+                        ),
+                      ],
+                    ]}
+                  />
+                )}
+                {selected && <NewTask initial={selected} models={ids} close={() => select('')} />}
+              </>
+            );
+          }}
+        </Load>
+      </Card>
+      {sub === 'tasks' && <Tasks />}
+    </>
+  );
+}
+
+function policy(id: string) {
+  if (id.startsWith('opencode/')) return 'Agent only · B/C';
+  return id.startsWith('local-')
+    ? 'Local chat · A/B/C · Agent · B/C'
+    : 'Hybrid chat or agent · B/C';
+}
+
+function NewTask({
+  initial,
+  models,
+  close,
+}: {
+  initial: string;
+  models: string[];
+  close: () => void;
+}) {
+  const [name, setName] = useState(''),
+    [prompt, setPrompt] = useState(''),
+    [model, setModel] = useState(initial),
+    [runner, setRunner] = useState(initial.startsWith('opencode/') ? 'agent' : 'chat'),
+    [classification, setClass] = useState(initial.startsWith('local-') ? 'A' : 'B'),
+    [timeout, setTimeout] = useState('60'),
+    [cron, setCron] = useState(''),
+    [event, setEvent] = useState('');
+  const local = classification === 'A';
+  const allowed = models.filter((id) =>
+    local ? id.startsWith('local-') : runner === 'agent' || !id.startsWith('opencode/'),
+  );
+  const chosen = allowed.includes(model) ? model : allowed[0];
+  return (
+    <ConfirmModal
+      title="Create task"
+      close={close}
+      disabled={
+        !chosen ||
+        !name.trim() ||
+        !prompt.trim() ||
+        !Number.isInteger(+timeout) ||
+        +timeout < 1 ||
+        +timeout > 900
+      }
+      change={{
+        path: gateway + '/tasks',
+        body: {
+          name: name.trim(),
+          prompt,
+          model: chosen,
+          class: classification,
+          runner: local ? 'chat' : runner,
+          timeout_seconds: +timeout,
+          cron: cron.trim(),
+          event: event.trim(),
+        },
+      }}
+    >
+      <Field label="Task name" value={name} set={setName} />
+      <Field
+        label="Data class"
+        options={['A', 'B', 'C']}
+        value={classification}
+        set={setClass}
+        help="Class A stays on local chat. Agents can access cloud services."
+      />
+      <Field
+        label="Runner"
+        options={local ? ['chat'] : ['chat', 'agent']}
+        value={local ? 'chat' : runner}
+        set={setRunner}
+      />
+      <Field label="Model" options={allowed} value={chosen} set={setModel} />
+      <Field
+        label="Prompt"
+        type="longtext"
+        value={prompt}
+        set={setPrompt}
+        help="Stored in PostgreSQL. Keep credentials out of prompts."
+      />
+      <Field
+        label="Timeout (seconds)"
+        type="number"
+        min={1}
+        max={900}
+        value={timeout}
+        set={setTimeout}
+      />
+      <Field label="Cron (UTC, optional)" placeholder="0 8 * * *" value={cron} set={setCron} />
+      <Field label="Event (optional)" value={event} set={setEvent} />
+    </ConfirmModal>
+  );
+}
+
+function Tasks() {
+  const tasks = useResource<Task[]>(gateway + '/tasks'),
+    runs = useResource<Run[]>(gateway + '/runs', 10000);
+  return (
+    <>
+      <Card title="Enabled tasks">
+        <Load from={tasks}>
+          {(rows) => (
+            <DataTable
+              rows={rows}
+              columns={[
+                ['Task', (t) => '#' + t.id + ' ' + t.name],
+                ['Model', (t) => t.model + ' · ' + t.runner + ' · ' + t.class],
+                [
+                  'Triggers',
+                  (t) =>
+                    [t.cron && t.cron + ' UTC', t.event].filter(Boolean).join(' · ') || 'Manual',
+                ],
+                [
+                  'Manage',
+                  (t) => (
+                    <div class="row">
+                      <Action label="Run" change={{ path: gateway + '/tasks/' + t.id + '/run' }}>
+                        Queue {t.name}?
+                      </Action>
+                      <Action
+                        danger
+                        label="Disable"
+                        change={{ method: 'DELETE', path: gateway + '/tasks/' + t.id }}
+                      >
+                        Disable future runs of {t.name}?
+                      </Action>
+                    </div>
+                  ),
+                ],
+              ]}
+            />
+          )}
+        </Load>
+      </Card>
+      <Card title="Run history">
+        <Load from={runs}>
+          {(rows) => (
+            <DataTable
+              rows={rows}
+              columns={[
+                ['Run', (r) => '#' + r.id],
+                [
+                  'Task',
+                  (r) => tasks.data?.find((t) => t.id === r.task_id)?.name || '#' + r.task_id,
+                ],
+                ['Created', (r) => new Date(r.created_at).toLocaleString()],
+                ['Trigger', (r) => r.trigger],
+                ['Status', (r) => <Pill>{r.status}</Pill>],
+                [
+                  'Manage',
+                  (r) =>
+                    ['queued', 'running'].includes(r.status) && (
+                      <Action
+                        danger
+                        label="Cancel"
+                        change={{ path: gateway + '/runs/' + r.id + '/cancel' }}
+                      >
+                        Cancel run #{r.id}?
+                      </Action>
+                    ),
+                ],
+              ]}
+            />
+          )}
+        </Load>
+      </Card>
     </>
   );
 }

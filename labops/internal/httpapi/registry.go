@@ -1,20 +1,13 @@
 // registry.go — catalog of runtime "scopes" LabOps can read and change.
-//
-// The catalog is the policy (§8) made executable: it names the editable fields,
-// their conservative defaults, and the validation rules (class A lock, no
-// automatic fallback, fail-closed budgets). A scope.destiny that requires a
-// Secret exists is applied only if that Secret is present (preflight, §5).
 package httpapi
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"labops/internal/audit"
-	"labops/internal/k8s"
 	"labops/internal/runtimes"
 )
 
@@ -30,8 +23,7 @@ const (
 )
 
 // FieldSpec describes one editable field for the form renderer and the
-// validator. For the `litellm` scope these describe a single alias descriptor;
-// the UI repeats them per alias row.
+// validator.
 type FieldSpec struct {
 	Name     string    `json:"name"`
 	Label    string    `json:"label"`
@@ -47,14 +39,6 @@ type FieldSpec struct {
 	Step     *float64  `json:"step,omitempty"`
 }
 
-// SecretRef pins a credential to one Secret key inside a consuming namespace —
-// never a cluster-wide secret reader (§5).
-type SecretRef struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	Key       string `json:"key"`
-}
-
 // ConfigMapRef identifies a narrowly-scoped live settings document. LabOps
 // merges only catalogued fields into this object and preserves every other key.
 type ConfigMapRef struct {
@@ -64,19 +48,15 @@ type ConfigMapRef struct {
 
 // scopeDefinition is one catalog entry.
 type scopeDefinition struct {
-	Name        string                `json:"name"`
-	Title       string                `json:"title"`
-	Help        string                `json:"help"`
-	Section     string                `json:"section,omitempty"`
-	ApplyMode   string                `json:"applyMode,omitempty"`
-	Fields      []FieldSpec           `json:"fields"`
-	AliasSchema bool                  `json:"aliasSchema,omitempty"` // litellm-style per-alias rows
-	Masked      bool                  `json:"masked"`
-	Secret      *SecretRef            `json:"secret,omitempty"`
-	ConfigMap   *ConfigMapRef         `json:"k8s.ConfigMap,omitempty"`
-	DefaultDoc  func() map[string]any // doc used when no store row exists
-	Validate    func(map[string]any) error
-	ApplyCheck  func(context.Context, k8s.Writer, map[string]any) error // live preflight, nil means none
+	Name       string                `json:"name"`
+	Title      string                `json:"title"`
+	Help       string                `json:"help"`
+	Section    string                `json:"section,omitempty"`
+	ApplyMode  string                `json:"applyMode,omitempty"`
+	Fields     []FieldSpec           `json:"fields"`
+	ConfigMap  *ConfigMapRef         `json:"k8s.ConfigMap,omitempty"`
+	DefaultDoc func() map[string]any // doc used when no store row exists
+	Validate   func(map[string]any) error
 }
 
 type registry struct {
@@ -87,13 +67,6 @@ type registry struct {
 func newRegistry() *registry {
 	r := &registry{scopes: map[string]scopeDefinition{}}
 	r.add(signalBotScope())
-	r.add(litellmScope())
-	r.add(keysScope("keys.openrouter", "OpenRouter API key",
-		"Keystone route for class B/C cloud traffic. Stored masked in the LiteLLM keys Secret.",
-		SecretRef{Namespace: gatewayNamespace(), Name: "litellm-keys", Key: "OPENROUTER_API_KEY"}, "gateway"))
-	r.add(keysScope("keys.nvidia", "NVIDIA NIM API key",
-		"Optional class B/C cloud lane. Stored masked in the LiteLLM keys Secret.",
-		SecretRef{Namespace: gatewayNamespace(), Name: "litellm-keys", Key: "NVIDIA_NIM_API_KEY"}, "gateway"))
 	r.add(watchdogScope())
 	return r
 }
@@ -120,62 +93,6 @@ func (r *registry) list() []scopeDefinition {
 		out = append(out, r.scopes[name])
 	}
 	return out
-}
-
-func litellmScope() scopeDefinition {
-	return scopeDefinition{
-		Name:        "litellm",
-		Title:       "Gateway aliases & routing",
-		Help:        "Runtime alias map for the LiteLLM proxy. Local-only by default; class A aliases can never leave the lab (§3).",
-		AliasSchema: true,
-		Section:     "gateway",
-		ApplyMode:   "rolling-restart",
-		Fields: []FieldSpec{
-			{Name: "direction", Label: "Direction", Type: FieldEnum, Options: []string{"local", "cloud", "off"},
-				Class: "all", Default: "local", Required: true,
-				Help: "local = Ollama lane only · cloud = approved provider · off = unavailable"},
-			{Name: "provider", Label: "Provider", Type: FieldEnum, Options: []string{"ollama", "openrouter", "nvidia"},
-				Class: "B/C", Default: "ollama", Required: true},
-			{Name: "model", Label: "Model", Type: FieldText, Required: true,
-				Help: "ollama/<model> for local; provider-qualified model for cloud lanes"},
-			{Name: "data_class", Label: "Data class", Type: FieldEnum, Options: []string{"A", "B", "C"},
-				Class: "all", Default: "A", Required: true,
-				Help: "A = private, never leaves · B = internal, opt-in cloud · C = public"},
-			{Name: "fallback", Label: "Fallback", Type: FieldBool, Class: "B/C", Default: false,
-				Help: "off by default; requires explicit confirmation and class B/C (§3)"},
-			{Name: "budget_daily_usd", Label: "Daily budget (USD)", Type: FieldNumber, Unit: "USD", Default: float64(0),
-				Help: "0 = no cap; exceeding fails closed (§6)"},
-		},
-		DefaultDoc: func() map[string]any {
-			return map[string]any{
-				"aliases":                  map[string]any{},
-				"breaker_enabled":          true,
-				"breaker_allowed_fails":    float64(0),
-				"breaker_cooldown_seconds": float64(900),
-			}
-		},
-		Validate:   runtimes.ValidateLitellmDoc,
-		ApplyCheck: checkCloudKeys,
-	}
-}
-
-func keysScope(name, title, help string, ref SecretRef, section string) scopeDefinition {
-	applyMode := "hot-reload"
-	if ref.Name == "litellm-keys" && name != "keys.openrouter" {
-		applyMode = "rolling-restart"
-	}
-	return scopeDefinition{
-		Name:      name,
-		Title:     title,
-		Help:      help,
-		Section:   section,
-		ApplyMode: applyMode,
-		Masked:    true,
-		Secret:    &ref,
-		Validate: func(map[string]any) error {
-			return nil // key write is validated by the masked-write handler
-		},
-	}
 }
 
 const signalBotPrompt = "You are a concise, helpful assistant running on the user's homelab cluster. Answer simply and directly; keep replies short unless the question needs more detail."
@@ -241,69 +158,15 @@ func signalBotScope() scopeDefinition {
 	}
 }
 
-func checkCloudKeys(ctx context.Context, kube k8s.Writer, doc map[string]any) error {
-	if kube == nil {
-		return fmt.Errorf("no Kubernetes writer available for preflight")
-	}
-	aliases, _ := doc["aliases"].(map[string]any)
-	needed := map[string]string{} // provider -> env key
-	for name, v := range aliases {
-		a, _ := v.(map[string]any)
-		if a == nil {
-			continue
-		}
-		if runtimes.Str(a["direction"], "") == "cloud" {
-			provider := runtimes.Str(a["provider"], "")
-			if k := runtimes.ProviderEnv[provider]; k != "" {
-				needed[k] = provider
-			} else {
-				return fmt.Errorf("alias %q: provider %q has no key mapping", name, provider)
-			}
-		}
-		if fallback, ok := a["fallback"].(map[string]any); ok && fallback["enabled"] == true {
-			provider := runtimes.Str(fallback["provider"], "")
-			if k := runtimes.ProviderEnv[provider]; k != "" {
-				needed[k] = provider
-			}
-		}
-	}
-	for envKey, provider := range needed {
-		data, _, err := kube.GetSecret(ctx, gatewayNamespace(), "litellm-keys")
-		if err != nil {
-			return fmt.Errorf("preflight %s (%s): cannot read the LiteLLM keys Secret: %w", provider, envKey, err)
-		}
-		if len(data[envKey]) == 0 {
-			return fmt.Errorf("preflight %s: %s is not set in the LiteLLM keys Secret — set it via Control -> keys.%s first", provider, envKey, provider)
-		}
-	}
-	return nil
-}
-
 // normalizeDoc fills schema defaults so stored docs always render completely
 // and, on first read, match the conservative defaults (§4).
 func (d scopeDefinition) normalizeDoc(doc map[string]any) map[string]any {
 	if doc == nil {
 		doc = map[string]any{}
 	}
-	if d.AliasSchema {
-		for key, value := range d.DefaultDoc() {
-			if _, ok := doc[key]; !ok {
-				doc[key] = value
-			}
-		}
-		aliases, _ := doc["aliases"].(map[string]any)
-		for name, v := range aliases {
-			a, _ := v.(map[string]any)
-			aliases[name] = d.normalizeAlias(a)
-		}
-		if aliases == nil {
-			doc["aliases"] = map[string]any{}
-		}
-	} else {
-		for _, f := range d.Fields {
-			if _, ok := doc[f.Name]; !ok && f.Default != nil {
-				doc[f.Name] = f.Default
-			}
+	for _, f := range d.Fields {
+		if _, ok := doc[f.Name]; !ok && f.Default != nil {
+			doc[f.Name] = f.Default
 		}
 	}
 	return doc
@@ -361,39 +224,6 @@ func (d scopeDefinition) configMapDataFromDoc(current map[string]string, doc map
 		}
 	}
 	return next
-}
-
-func (d scopeDefinition) normalizeAlias(a map[string]any) map[string]any {
-	if a == nil {
-		a = map[string]any{}
-	}
-	for _, f := range d.Fields {
-		key := f.Name
-		// "fallback" is a FieldBool control but carries an object
-		// {enabled, provider, model}; applying the bool default would
-		// clobber the map, so it is normalized separately below.
-		if key == "fallback" {
-			continue
-		}
-		if f.Type == FieldBool {
-			if _, ok := a[key].(bool); !ok {
-				a[key] = f.Default
-			}
-		} else if _, ok := a[key]; !ok {
-			a[key] = f.Default
-		}
-	}
-	if fb, ok := a["fallback"].(map[string]any); ok {
-		if _, hasOwner := fb["enabled"]; !hasOwner {
-			fb["enabled"] = false
-		}
-	} else if a["fallback"] != nil {
-		// non-map fallback values are dropped for a clean schema view
-		a["fallback"] = map[string]any{"enabled": false}
-	} else {
-		a["fallback"] = map[string]any{"enabled": false}
-	}
-	return a
 }
 
 // flattenDoc turns a normalized doc into leaf paths (e.g.

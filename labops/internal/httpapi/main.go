@@ -40,9 +40,7 @@ func watchdogNamespaces() []string {
 	return namespaces
 }
 
-func gatewayNamespace() string      { return os.Getenv("GATEWAY_NAMESPACE") }
 func integrationsNamespace() string { return os.Getenv("INTEGRATIONS_NAMESPACE") }
-func opencodeNamespace() string     { return os.Getenv("OPENCODE_NAMESPACE") }
 func databaseNamespace() string     { return os.Getenv("DATABASE_NAMESPACE") }
 
 type server struct {
@@ -64,16 +62,14 @@ type server struct {
 	cacheAt           time.Time
 	http              *http.Client
 	signalURL         string
-	liteLLMURL        string
 }
 
 func newServer(api *k8s.Client, runtime *db.Store, mutations bool) *server {
 
 	server := &server{
 		api: api, writer: api, mutations: mutations, backups: runtime, st: runtime, reg: newRegistry(),
-		http:       &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		signalURL:  strings.TrimRight(os.Getenv("SIGNAL_API_URL"), "/"),
-		liteLLMURL: strings.TrimRight(os.Getenv("LITELLM_URL"), "/"),
+		http:      &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		signalURL: strings.TrimRight(os.Getenv("SIGNAL_API_URL"), "/"),
 	}
 	server.watchdog = newWatchdog(api, runtime.Redis, os.Getenv("IOT_API_URL"))
 	server.cassetto = cassetto.New()
@@ -115,7 +111,6 @@ func (s *server) collect(ctx context.Context) overview {
 		compute.Collect(ctx, s.api, &o, namespace)
 	}
 	compute.ConfigSummary(ctx, s.api, &o, integrationsNamespace(), "signal-bot-config")
-	compute.ConfigSummary(ctx, s.api, &o, gatewayNamespace(), "litellm-config")
 	sort.Slice(o.Nodes, func(i, j int) bool { return o.Nodes[i].Name < o.Nodes[j].Name })
 	sort.Slice(o.Workloads, func(i, j int) bool {
 		return o.Workloads[i].Namespace+o.Workloads[i].Name < o.Workloads[j].Namespace+o.Workloads[j].Name
@@ -188,7 +183,6 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/signal/account", s.signalAccountHandler)
 	mux.HandleFunc("/api/signal/account/link", s.signalAccountLinkHandler)
 	mux.HandleFunc("/api/signal/account/activate", s.signalAccountActivateHandler)
-	mux.HandleFunc("/api/providers/openrouter", s.openRouterStatusHandler)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		hostPath := strings.TrimPrefix(r.URL.Path, "/")
 		if hostPath == "" {

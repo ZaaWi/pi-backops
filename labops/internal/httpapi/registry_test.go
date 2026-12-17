@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"labops/internal/audit"
@@ -119,71 +118,6 @@ func TestAliasNameRegex(t *testing.T) {
 	}
 }
 
-func TestNormalizeDocFillsSchemaDefaults(t *testing.T) {
-	d := litellmScope()
-	doc := d.normalizeDoc(nil)
-	if doc == nil {
-		t.Fatal("normalizeDoc(nil) should return a doc map")
-	}
-	doc["aliases"] = map[string]any{
-		"engineering": map[string]any{"direction": "local", "model": "llama3.1:8b"},
-	}
-	out := d.normalizeDoc(doc)
-	aliases, _ := out["aliases"].(map[string]any)
-	a, _ := aliases["engineering"].(map[string]any)
-	if got := a["provider"]; got != "ollama" {
-		t.Errorf("provider default = %v, want ollama", got)
-	}
-	if got := a["data_class"]; got != "A" {
-		t.Errorf("data_class default = %v, want A", got)
-	}
-	if fb, ok := a["fallback"].(map[string]any); !ok || fb["enabled"] != false {
-		t.Errorf("fallback.enabled default must be false, got %v", a["fallback"])
-	}
-}
-
-func TestNormalizeAliasRepairsNonMapFallback(t *testing.T) {
-	d := litellmScope()
-	a := map[string]any{"fallback": "bogus"}
-	out := d.normalizeAlias(a)
-	fb, ok := out["fallback"].(map[string]any)
-	if !ok {
-		t.Fatalf("fallback should be coerced to a map, got %T", out["fallback"])
-	}
-	if fb["enabled"] != false {
-		t.Errorf("repaired fallback.enabled = %v, want false", fb["enabled"])
-	}
-}
-
-func TestNormalizeAliasKeepsEnabledFallbackObject(t *testing.T) {
-	d := litellmScope()
-	a := map[string]any{
-		"direction":  "cloud",
-		"provider":   "openrouter",
-		"model":      "openrouter/qwen/qwen3.8-flash",
-		"data_class": "B",
-		"fallback": map[string]any{
-			"enabled":  true,
-			"provider": "ollama",
-			"model":    "ollama/qwen2.5-coder:1.5b",
-		},
-	}
-	if err := d.Validate(map[string]any{"aliases": map[string]any{"hybrid": a}}); err != nil {
-		t.Fatalf("validate enabled fallback: %v", err)
-	}
-	out := d.normalizeAlias(a)
-	fb, ok := out["fallback"].(map[string]any)
-	if !ok {
-		t.Fatalf("fallback should stay a map, got %T", out["fallback"])
-	}
-	if fb["enabled"] != true {
-		t.Errorf("fallback.enabled was reset to %v, want true", fb["enabled"])
-	}
-	if fb["provider"] != "ollama" || fb["model"] != "ollama/qwen2.5-coder:1.5b" {
-		t.Errorf("fallback provider/model lost: %v", fb)
-	}
-}
-
 func TestDiffDocsDetectsChanges(t *testing.T) {
 	before := map[string]any{"aliases": map[string]any{
 		"engineering": map[string]any{"direction": "local", "model": "a:1"},
@@ -238,29 +172,15 @@ func TestFlattenDocValuesAreCanonical(t *testing.T) {
 func TestRegistryOrderAndUniqueness(t *testing.T) {
 	r := newRegistry()
 	list := r.list()
-	if len(list) != 5 {
-		t.Fatalf("catalog should have 5 scopes, got %d", len(list))
-	}
-	if list[0].Name != "signal-bot" || list[1].Name != "litellm" || list[3].Name != "keys.nvidia" {
-		t.Errorf("unexpected scope order: %v", []string{list[0].Name, list[1].Name, list[2].Name, list[3].Name})
-	}
-	for _, d := range list {
-		if d.Name == "litellm" {
-			if !d.AliasSchema || len(d.Fields) == 0 {
-				t.Error("litellm scope must be alias-schema with fields")
-			}
-		} else if strings.HasPrefix(d.Name, "keys.") {
-			if !d.Masked || d.Secret == nil {
-				t.Errorf("%s must be masked with a secret ref", d.Name)
-			}
-		}
+	if len(list) != 2 || list[0].Name != "signal-bot" || list[1].Name != "watchdog" {
+		t.Fatal("unexpected registry")
 	}
 	defer func() {
 		if recover() == nil {
 			t.Error("duplicate scope add should panic")
 		}
 	}()
-	r.add(litellmScope())
+	r.add(signalBotScope())
 }
 
 func TestSignalBotValidation(t *testing.T) {
@@ -294,13 +214,5 @@ func TestSignalConfigMapRoundTripPreservesTypes(t *testing.T) {
 	data := d.configMapDataFromDoc(map[string]string{"unmanaged": "keep"}, doc)
 	if data["max-context"] != "14" || data["audit-content"] != "true" || data["unmanaged"] != "keep" {
 		t.Fatalf("ConfigMap conversion failed: %#v", data)
-	}
-}
-
-func TestCheckCloudKeysFailsClosedWithoutWriter(t *testing.T) {
-	d := litellmScope()
-	err := d.ApplyCheck(nil, nil, map[string]any{"aliases": map[string]any{}})
-	if err == nil {
-		t.Fatal("preflight without a kube writer must fail closed")
 	}
 }

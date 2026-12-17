@@ -237,25 +237,7 @@ function Workloads() {
                 ),
                 (w) => w.ready,
               ],
-              [
-                'Rollout',
-                (w) =>
-                  w.kind === 'deployments' &&
-                  w.namespace === 'llm-router' &&
-                  ['litellm', 'opencode'].includes(w.name) ? (
-                    <>
-                      <small>RBAC · granted</small>
-                      <Action
-                        label="Restart Rollout"
-                        change={{ path: api + w.kind + '/' + w.namespace + '/' + w.name + '/restart' }}
-                      >
-                        Restart {w.namespace}/{w.name}? Replicas will be replaced.
-                      </Action>
-                    </>
-                  ) : (
-                    <Pill>RBAC · read only</Pill>
-                  ),
-              ],
+              ['Rollout', () => <Pill>RBAC · read only</Pill>],
             ]}
           />
         )}
