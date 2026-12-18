@@ -1,3 +1,4 @@
+import { Providers } from './Providers';
 import { useState } from 'preact/hooks';
 import { locked, paths, request, useResource } from '../api';
 import type { Account, Remote, Vault, Webhooks } from '../types';
@@ -101,31 +102,6 @@ function Messaging() {
         </Load>
       </Card>
     </div>
-  );
-}
-function Provider({ id, title }: { id: string; title: string }) {
-  const [open, show] = useState(false),
-    [key, setKey] = useState('');
-  return (
-    <Card title={title}>
-      <p>Check endpoint access with a temporary key. This does not save or rotate credentials.</p>
-      <Button disabled={locked()} onClick={() => show(true)}>
-        Check access
-      </Button>
-      {open && (
-        <ConfirmModal
-          title={'Check ' + title + ' access'}
-          disabled={!key.trim()}
-          close={() => {
-            setKey('');
-            show(false);
-          }}
-          change={{ path: paths.ai + id + '/validate', body: { key: key.trim() } }}
-        >
-          <Field label="API key" value={key} set={setKey} type="password" />
-        </ConfirmModal>
-      )}
-    </Card>
   );
 }
 function authorizationCode(raw = '') {
@@ -330,14 +306,5 @@ function Storage() {
   );
 }
 export function Connectors({ tab }: { tab: string }) {
-  return tab === 'messaging' ? (
-    <Messaging />
-  ) : tab === 'storage' ? (
-    <Storage />
-  ) : (
-    <div class="split">
-      <Provider id="openrouter" title="OpenRouter" />
-      <Provider id="nvidia" title="NVIDIA NIM" />
-    </div>
-  );
+  return tab === 'messaging' ? <Messaging /> : tab === 'storage' ? <Storage /> : <Providers />;
 }

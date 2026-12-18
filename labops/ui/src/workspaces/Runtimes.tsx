@@ -1,3 +1,5 @@
+import { gateway, type Alias, type Models, type Item } from './Providers';
+import { Markdown } from './Markdown';
 import { useState } from 'preact/hooks';
 import { catalog, locked, paths, useResource } from '../api';
 import type { Sender, State } from '../types';
@@ -102,7 +104,7 @@ const signalTabs = {
   assistant: 'Assistant & Model',
   agent: 'Agent & Delivery',
 };
-const gatewayTabs = { models: 'Models', tasks: 'AI Tasks' };
+const gatewayTabs = { models: 'Models & Routing', tasks: 'AI Tasks' };
 function group(name: string) {
   if (
     ['mode', 'audit-content', 'self-talk', 'history-ttl-seconds', 'idle-nap-seconds'].includes(name)
@@ -185,12 +187,14 @@ export function Runtimes({ tab, sub }: { tab: string; sub: string }) {
   );
 }
 
-const gateway = '/api/v2/runtimes/ai-gateway';
-type Models = { aliases: string[]; native_free: string[] | null };
 type Task = {
   id: number;
   name: string;
-  runner: string;
+  runner?: string;
+  execution_mode: string;
+  delivery: string;
+  prompt: string;
+  context_sources: string[];
   model: string;
   class: string;
   cron?: string;
@@ -198,6 +202,12 @@ type Task = {
   timeout_seconds: number;
 };
 type Run = {
+  requested_model: string;
+  fallback_triggered: boolean;
+  fallback_reason: string;
+  context_sources_used: string[];
+  tokens_in: number | null;
+  tokens_out: number | null;
   id: number;
   task_id: number;
   status: string;
@@ -225,9 +235,10 @@ function RunOutput({ id, close }: { id: number; close: () => void }) {
               <Pill>{r.status}</Pill>
               <span>{duration(r.duration_ms)}</span>
             </div>
-            <code>{r.model_used || 'Model unavailable'}</code>
+            <Trace r={r} />
+            {r.fallback_reason && <p class="warn">{r.fallback_reason}</p>}
             {r.error_text && <pre>{r.error_text}</pre>}
-            {r.output_text && <pre>{r.output_text}</pre>}
+            {r.output_text && <Markdown text={r.output_text} />}
             {!r.output_text && !r.error_text && <p>No output was recorded for this run.</p>}
           </>
         )}
@@ -236,158 +247,394 @@ function RunOutput({ id, close }: { id: number; close: () => void }) {
   );
 }
 
-function Routing({ sub }: { sub: string }) {
-  const models = useResource<Models>(gateway + '/models');
-  const [selected, select] = useState('');
-  return (
-    <>
-      <Card title={sub === 'tasks' ? 'AI Tasks' : 'Approved models'}>
-        <Load from={models}>
-          {({ aliases, native_free }) => {
-            const ids = [...aliases, ...(native_free ?? []).map((id) => 'opencode/' + id)];
-            return (
-              <>
-                {sub === 'tasks' ? (
-                  <Button
-                    disabled={locked() || !ids.length}
-                    onClick={() => select(ids.includes('local-private') ? 'local-private' : ids[0])}
-                  >
-                    Create task
-                  </Button>
-                ) : (
-                  <DataTable
-                    rows={ids}
-                    search={false}
-                    columns={[
-                      ['Model', (id) => <code>{id}</code>],
-                      ['Access', (id) => policy(id)],
-                      [
-                        'Tasks',
-                        (id) => (
-                          <Button disabled={locked()} onClick={() => select(id)}>
-                            Create task
-                          </Button>
-                        ),
-                      ],
-                    ]}
-                  />
-                )}
-                {selected && <NewTask initial={selected} models={ids} close={() => select('')} />}
-              </>
-            );
-          }}
-        </Load>
-      </Card>
-      {sub === 'tasks' && <Tasks />}
-    </>
-  );
-}
-
-function policy(id: string) {
-  if (id.startsWith('opencode/')) return 'Agent only · B/C';
-  return id.startsWith('local-')
-    ? 'Local chat · A/B/C · Agent · B/C'
-    : 'Hybrid chat or agent · B/C';
-}
-
-function NewTask({
+const blank: Alias = {
+  alias: '',
+  runtime: 'litellm',
+  provider: 'openrouter',
+  upstream_model: '',
+  timeout_sec: 120,
+  daily_budget_usd: 0,
+  data_class: 'B',
+  fallback_alias: null,
+  enabled: true,
+};
+const none = 'None — fail loudly';
+function ModelForm({
   initial,
   models,
   close,
 }: {
-  initial: string;
-  models: string[];
+  initial: Alias;
+  models: Alias[];
   close: () => void;
 }) {
-  const [name, setName] = useState(''),
-    [prompt, setPrompt] = useState(''),
-    [model, setModel] = useState(initial),
-    [runner, setRunner] = useState(initial.startsWith('opencode/') ? 'agent' : 'chat'),
-    [classification, setClass] = useState(initial.startsWith('local-') ? 'A' : 'B'),
-    [timeout, setTimeout] = useState('60'),
-    [cron, setCron] = useState(''),
-    [event, setEvent] = useState('');
-  const local = classification === 'A';
-  const allowed = models.filter((id) =>
-    local ? id.startsWith('local-') : runner === 'agent' || !id.startsWith('opencode/'),
-  );
-  const chosen = allowed.includes(model) ? model : allowed[0];
+  const [m, set] = useState(initial),
+    edit = !!initial.alias;
+  const patch = (v: Partial<Alias>) => set({ ...m, ...v });
+  const source = useResource<Item[]>(paths.ai + m.provider + '/models');
+  const ids = (source.data || [])
+    .filter((x) => m.runtime !== 'opencode' || x.free)
+    .map((x) => x.id);
+  const fallbacks = models
+    .filter(
+      (x) =>
+        x.enabled &&
+        !x.fallback_alias &&
+        x.alias !== m.alias &&
+        x.data_class <= m.data_class &&
+        (m.runtime === 'opencode' || x.runtime !== 'opencode'),
+    )
+    .map((x) => x.alias);
   return (
     <ConfirmModal
-      title="Create task"
+      title={edit ? 'Edit Alias' : 'Create Alias'}
       close={close}
       disabled={
-        !chosen ||
-        !name.trim() ||
-        !prompt.trim() ||
-        !Number.isInteger(+timeout) ||
-        +timeout < 1 ||
-        +timeout > 900
+        !m.alias ||
+        !m.upstream_model ||
+        m.timeout_sec < 1 ||
+        m.timeout_sec > 900 ||
+        m.daily_budget_usd < 0 ||
+        (!!m.fallback_alias && !fallbacks.includes(m.fallback_alias))
       }
       change={{
-        path: gateway + '/tasks',
-        body: {
-          name: name.trim(),
-          prompt,
-          model: chosen,
-          class: classification,
-          runner: local ? 'chat' : runner,
-          timeout_seconds: +timeout,
-          cron: cron.trim(),
-          event: event.trim(),
-        },
+        path: gateway + '/models' + (edit ? '/' + initial.alias : ''),
+        method: edit ? 'PUT' : 'POST',
+        body: m,
       }}
     >
-      <Field label="Task name" value={name} set={setName} />
       <Field
-        label="Data class"
-        options={['A', 'B', 'C']}
-        value={classification}
-        set={setClass}
-        help="Class A stays on local chat. Agents can access cloud services."
+        label="Alias"
+        value={m.alias}
+        disabled={edit || locked()}
+        set={(alias) => patch({ alias })}
       />
       <Field
-        label="Runner"
-        options={local ? ['chat'] : ['chat', 'agent']}
-        value={local ? 'chat' : runner}
-        set={setRunner}
+        label="Runtime"
+        options={['litellm', 'ollama', 'opencode']}
+        value={m.runtime}
+        set={(runtime) =>
+          patch({
+            runtime,
+            provider: runtime === 'litellm' ? 'openrouter' : runtime,
+            upstream_model: '',
+            data_class: runtime === 'ollama' ? 'A' : 'B',
+            fallback_alias: null,
+          })
+        }
       />
-      <Field label="Model" options={allowed} value={chosen} set={setModel} />
       <Field
-        label="Prompt"
-        type="longtext"
-        value={prompt}
-        set={setPrompt}
-        help="Stored in PostgreSQL. Keep credentials out of prompts."
+        label="Provider"
+        options={m.runtime === 'litellm' ? ['openrouter', 'nvidia'] : [m.runtime]}
+        value={m.provider}
+        set={(provider) => patch({ provider, upstream_model: '' })}
+      />
+      <Load from={source}>
+        {() => (
+          <Field
+            label="Upstream Model"
+            options={Array.from(new Set(['', m.upstream_model, ...ids]))}
+            value={m.upstream_model}
+            set={(upstream_model) => patch({ upstream_model })}
+          />
+        )}
+      </Load>
+      <Field
+        label="Data Class"
+        options={m.runtime === 'ollama' ? ['A', 'B', 'C'] : ['B', 'C']}
+        value={m.data_class}
+        set={(data_class) => patch({ data_class, fallback_alias: null })}
       />
       <Field
-        label="Timeout (seconds)"
+        label="Timeout (s)"
         type="number"
         min={1}
         max={900}
-        value={timeout}
-        set={setTimeout}
+        value={m.timeout_sec}
+        set={(v) => patch({ timeout_sec: +v })}
       />
-      <Field label="Cron (UTC, optional)" placeholder="0 8 * * *" value={cron} set={setCron} />
-      <Field label="Event (optional)" value={event} set={setEvent} />
+      <Field
+        label="Daily Budget (USD)"
+        help="Zero leaves the gateway budget uncapped."
+        type="number"
+        min={0}
+        step="any"
+        value={m.daily_budget_usd}
+        set={(v) => patch({ daily_budget_usd: +v })}
+      />
+      <Field
+        label="Explicit Fallback"
+        options={[none, ...fallbacks]}
+        value={m.fallback_alias || none}
+        set={(v) => patch({ fallback_alias: v === none ? null : v })}
+      />
+      <Toggle label="Enabled" value={m.enabled} set={(enabled) => patch({ enabled })} />
+      <small>Saving restarts the gateway and OpenCode runtime.</small>
     </ConfirmModal>
   );
 }
-
-function Tasks() {
+function Routing({ sub }: { sub: string }) {
+  const source = useResource<Models>(gateway + '/models');
+  const [draft, edit] = useState<Alias>();
+  return (
+    <Load from={source}>
+      {({ models }) =>
+        sub === 'tasks' ? (
+          <Tasks models={models} />
+        ) : (
+          <Card
+            title="Models & Routing"
+            action={
+              <Button disabled={locked()} onClick={() => edit(blank)}>
+                Create Alias
+              </Button>
+            }
+          >
+            <DataTable
+              rows={models}
+              columns={[
+                [
+                  'Alias',
+                  (m) => (
+                    <>
+                      <code>{m.alias}</code>
+                      {!m.enabled && <Pill>Disabled</Pill>}
+                    </>
+                  ),
+                ],
+                ['Runtime', (m) => m.runtime + ' · ' + m.provider],
+                ['Upstream', (m) => m.upstream_model || 'Unbound'],
+                ['Class', (m) => m.data_class],
+                ['Timeout', (m) => m.timeout_sec + ' s'],
+                [
+                  'Daily budget',
+                  (m) => (m.daily_budget_usd ? '$' + m.daily_budget_usd : 'Uncapped'),
+                ],
+                ['Fallback', (m) => m.fallback_alias || 'None'],
+                [
+                  'Manage',
+                  (m) => (
+                    <div class="row">
+                      <Button disabled={locked()} onClick={() => edit(m)}>
+                        Edit
+                      </Button>
+                      <Action
+                        danger
+                        label="Delete"
+                        change={{ path: gateway + '/models/' + m.alias, method: 'DELETE' }}
+                      >
+                        Delete {m.alias} and reload runtimes?
+                      </Action>
+                    </div>
+                  ),
+                ],
+              ]}
+            />
+            {draft && <ModelForm initial={draft} models={models} close={() => edit(undefined)} />}
+          </Card>
+        )
+      }
+    </Load>
+  );
+}
+type Source = { id: string; name: string; description: string; data_class: string };
+const newTask: Task = {
+  id: 0,
+  name: '',
+  model: '',
+  execution_mode: 'chat',
+  class: 'B',
+  prompt: '',
+  timeout_seconds: 120,
+  delivery: 'history',
+  context_sources: [],
+};
+const modes: Record<string, string> = {
+  chat: 'Chat (LiteLLM / Ollama)',
+  agent: 'Agent (OpenCode)',
+};
+const delivery: Record<string, string> = {
+  history: 'LabOps History',
+  signal: 'Signal',
+  both: 'Both',
+};
+function TaskForm({
+  initial,
+  models,
+  close,
+}: {
+  initial: Task;
+  models: Alias[];
+  close: () => void;
+}) {
+  const [t, set] = useState(initial),
+    edit = t.id !== 0;
+  const update = (v: Partial<Task>) => set({ ...t, ...v });
+  const sources = useResource<Source[]>(gateway + '/context-sources');
+  const allowed = models.filter(
+    (m) =>
+      m.enabled &&
+      m.data_class <= t.class &&
+      (t.execution_mode === 'agent' || m.runtime !== 'opencode') &&
+      (t.class !== 'A' || m.runtime === 'ollama'),
+  );
+  const { runner, ...body } = t;
+  return (
+    <ConfirmModal
+      title={edit ? 'Edit Task' : 'Create Task'}
+      close={close}
+      disabled={
+        !t.name.trim() ||
+        !t.prompt.trim() ||
+        !allowed.some((m) => m.alias === t.model) ||
+        !Number.isInteger(t.timeout_seconds) ||
+        t.timeout_seconds < 1 ||
+        t.timeout_seconds > 900
+      }
+      change={{
+        path: gateway + '/tasks' + (edit ? '/' + t.id : ''),
+        method: edit ? 'PUT' : 'POST',
+        body,
+      }}
+    >
+      <Field label="Task name" value={t.name} set={(name) => update({ name })} />
+      <Field
+        label="Data Class"
+        value={t.class}
+        options={['A', 'B', 'C']}
+        set={(v) =>
+          update({
+            class: v,
+            context_sources: [],
+            model: '',
+            ...(v === 'A' ? { execution_mode: 'chat', delivery: 'history' } : {}),
+          })
+        }
+      />
+      <label>
+        Execution Mode
+        <select
+          value={t.execution_mode}
+          onChange={(e) => update({ execution_mode: e.currentTarget.value, model: '' })}
+        >
+          {Object.keys(modes)
+            .filter((k) => t.class !== 'A' || k === 'chat')
+            .map((k) => (
+              <option value={k}>{modes[k]}</option>
+            ))}
+        </select>
+      </label>
+      <label>
+        Model
+        <select value={t.model} onChange={(e) => update({ model: e.currentTarget.value })}>
+          <option value="">Choose approved model</option>
+          {allowed.map((m) => (
+            <option value={m.alias}>
+              {m.alias} · {m.upstream_model}
+            </option>
+          ))}
+        </select>
+      </label>
+      <fieldset>
+        <legend>Context Sources</legend>
+        <Load from={sources}>
+          {(rows) =>
+            rows
+              .filter((s) => s.data_class >= t.class)
+              .map((s) => (
+                <label class="row">
+                  <input
+                    type="checkbox"
+                    checked={t.context_sources.includes(s.id)}
+                    onChange={(e) =>
+                      update({
+                        context_sources: e.currentTarget.checked
+                          ? [...t.context_sources, s.id]
+                          : t.context_sources.filter((id) => id !== s.id),
+                      })
+                    }
+                  />
+                  {s.name} · {s.description}
+                </label>
+              ))
+          }
+        </Load>
+        {t.class !== 'A' && <small>Selected telemetry may be sent to a cloud provider.</small>}
+      </fieldset>
+      <label>
+        Delivery
+        <select value={t.delivery} onChange={(e) => update({ delivery: e.currentTarget.value })}>
+          {Object.keys(delivery)
+            .filter((k) => t.class !== 'A' || k === 'history')
+            .map((k) => (
+              <option value={k}>{delivery[k]}</option>
+            ))}
+        </select>
+      </label>
+      {t.delivery !== 'history' && (
+        <small>Signal sends a Note to Self on the active account.</small>
+      )}
+      <Field label="Prompt" type="longtext" value={t.prompt} set={(prompt) => update({ prompt })} />
+      <Field
+        label="Timeout (s)"
+        type="number"
+        value={t.timeout_seconds}
+        set={(v) => update({ timeout_seconds: +v })}
+      />
+      <Field label="Cron (UTC)" value={t.cron} set={(cron) => update({ cron })} />
+      <Field label="Event" value={t.event} set={(event) => update({ event })} />
+    </ConfirmModal>
+  );
+}
+function Trace({ r }: { r: Run }) {
+  return (
+    <div>
+      <code>
+        {r.requested_model || '—'} → {r.model_used || '—'}
+      </code>{' '}
+      {r.fallback_triggered && <Pill tone="warn">Fallback</Pill>}
+      <div>
+        <small>
+          {r.tokens_in ?? '—'} in · {r.tokens_out ?? '—'} out ·{' '}
+          {r.context_sources_used?.join(', ') || 'No context'}
+        </small>
+      </div>
+    </div>
+  );
+}
+function Tasks({ models }: { models: Alias[] }) {
+  const [draft, edit] = useState<Task>();
   const [selected, view] = useState<number>();
   const tasks = useResource<Task[]>(gateway + '/tasks'),
     runs = useResource<Run[]>(gateway + '/runs', 10000);
   return (
     <>
-      <Card title="Enabled tasks">
+      <Card
+        title="AI Tasks"
+        action={
+          <Button disabled={locked()} onClick={() => edit(newTask)}>
+            Create Task
+          </Button>
+        }
+      >
+        {draft && <TaskForm models={models} initial={draft} close={() => edit(undefined)} />}
         <Load from={tasks}>
           {(rows) => (
             <DataTable
               rows={rows}
               columns={[
                 ['Task', (t) => '#' + t.id + ' ' + t.name],
-                ['Model', (t) => t.model + ' · ' + t.runner + ' · ' + t.class],
+                [
+                  'Model',
+                  (t) =>
+                    t.model +
+                    ' · ' +
+                    t.execution_mode +
+                    ' · ' +
+                    t.class +
+                    ' · ' +
+                    delivery[t.delivery],
+                ],
                 [
                   'Triggers',
                   (t) =>
@@ -397,6 +644,9 @@ function Tasks() {
                   'Manage',
                   (t) => (
                     <div class="row">
+                      <Button disabled={locked()} onClick={() => edit(t)}>
+                        Edit
+                      </Button>
                       <Action label="Run" change={{ path: gateway + '/tasks/' + t.id + '/run' }}>
                         Queue {t.name}?
                       </Action>
@@ -428,7 +678,7 @@ function Tasks() {
                 ],
                 ['Created', (r) => new Date(r.created_at).toLocaleString()],
                 ['Trigger', (r) => r.trigger],
-                ['Model used', (r) => r.model_used || '—'],
+                ['Routing', (r) => <Trace r={r} />],
                 ['Duration', (r) => duration(r.duration_ms)],
                 ['Status', (r) => <Pill>{r.status}</Pill>],
                 [
@@ -443,7 +693,10 @@ function Tasks() {
                         Cancel run #{r.id}?
                       </Action>
                     ) : (
-                      <Button aria-label={'View output for run #' + r.id} onClick={() => view(r.id)}>
+                      <Button
+                        aria-label={'View output for run #' + r.id}
+                        onClick={() => view(r.id)}
+                      >
                         View
                       </Button>
                     ),

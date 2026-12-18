@@ -203,6 +203,12 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: llm-router}
+          podSelector:
+            matchLabels: {app: ai-control}
+      ports: [{protocol: TCP, port: 8080}]
+    - from:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: signal-bot

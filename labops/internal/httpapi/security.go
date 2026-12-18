@@ -20,7 +20,7 @@ func actorOf(r *http.Request) string {
 }
 func allowedInternal(method, path string) bool {
 	if method == "POST" {
-		return path == "/api/alerts/mute"
+		return path == "/api/alerts/mute" || path == "/api/ai/delivery"
 	}
 	if method != "GET" && method != "HEAD" {
 		return false
@@ -90,7 +90,7 @@ func (s *server) guard(next http.Handler, internal bool) http.Handler {
 				writeJSONError(w, 403, "mutation denied")
 				return
 			}
-			if !prepareMutation(w, r) {
+			if !(internal && r.URL.Path == "/api/ai/delivery") && !prepareMutation(w, r) {
 				writeJSONError(w, 400, "expected JSON with an audit reason of at least four characters")
 				return
 			}

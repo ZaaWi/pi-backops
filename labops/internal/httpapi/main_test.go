@@ -117,11 +117,14 @@ func TestEmbeddedUIExposesSafeOperatorSurface(t *testing.T) {
 		"Trusted network devices",
 		"Watch join/leave",
 		"Add trusted device",
-		"Check endpoint access with a temporary key",
+		"Save / Rotate Key",
 		"AI Gateway",
 		"AI Tasks",
 		"Run history",
-		"Approved models",
+		"Models & Routing",
+		"Explicit Fallback",
+		"Context Sources",
+		"Test Connection",
 		"A change reason is always required.",
 	} {
 		if !strings.Contains(bundle, marker) {

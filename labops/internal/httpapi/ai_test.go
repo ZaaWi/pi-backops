@@ -45,10 +45,10 @@ func TestAIControlBoundary(t *testing.T) {
 			return jsonResponse(200, `{"output_text":"done","error_text":null,"duration_ms":120,"model_used":"demo"}`), nil
 		case "/api/v1/models":
 			return jsonResponse(200, `{"aliases":[]}`), nil
-		case "/api/v1/providers/nvidia/validate":
+		case "/api/v1/providers/nvidia/key":
 			b, _ := io.ReadAll(r.Body)
 			if string(b) != `{"key":"`+key+`"}` {
-				t.Fatal("unexpected validation payload")
+				t.Fatal("unexpected rotation payload")
 			}
 			return jsonResponse(422, key), nil
 		case "/api/v1/tasks/1/run":
@@ -65,7 +65,7 @@ func TestAIControlBoundary(t *testing.T) {
 		{"GET", "/api/v2/runtimes/ai-gateway/runs", "", 200},
 		{"GET", "/api/v2/runtimes/ai-gateway/runs/2", "", 200},
 		{"GET", "/api/v2/runtimes/ai-gateway/models", "", 200},
-		{"POST", "/api/v2/connectors/ai/nvidia/validate", `{"key":"` + key + `","reason":"check access"}`, 422},
+		{"PUT", "/api/v2/connectors/ai/nvidia/key", `{"key":"` + key + `","reason":"check access"}`, 422},
 		{"POST", "/api/v2/runtimes/ai-gateway/tasks/1/run", `{"reason":"manual launch"}`, 202},
 		{"POST", "/api/v2/runtimes/ai-gateway/tasks/0/run", `{"reason":"manual launch"}`, 400},
 		{"PUT", "/api/control/litellm", `{"reason":"retired route"}`, 404},
