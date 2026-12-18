@@ -12,12 +12,16 @@ import (
 	"strings"
 
 	"labops/internal/audit"
+	"labops/internal/runtimes"
 )
 
 // Register only operations exposed by the authenticated LabOps UI.
 func (s *server) aiRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/ai/delivery", s.aiDelivery)
 	for _, pattern := range []string{
+		"GET /api/providers/{provider}/profiles", "PUT /api/providers/{provider}/profiles",
+		"GET /api/providers/{provider}/pins", "PUT /api/providers/{provider}/pins",
+		"POST /api/ai/tasks/{id}/enable", "DELETE /api/ai/tasks/{id}/permanent",
 		"GET /api/providers", "PUT /api/providers/{provider}/key", "POST /api/providers/{provider}/check", "GET /api/providers/{provider}/models", "GET /api/providers/openrouter/stats",
 		"POST /api/ai/models", "PUT /api/ai/models/{alias...}", "DELETE /api/ai/models/{alias...}", "PUT /api/ai/tasks/{id}", "GET /api/ai/context-sources",
 		"GET /api/ai/models", "GET /api/ai/tasks", "POST /api/ai/tasks",
@@ -75,6 +79,16 @@ func (s *server) aiControl(w http.ResponseWriter, r *http.Request) {
 			req.URL.RawQuery = "filter=" + filter
 		}
 	}
+	if path == "/tasks" && r.Method == "GET" {
+		req.URL.RawQuery = "scope=all"
+	}
+	if strings.HasSuffix(path, "/stats") || strings.HasSuffix(path, "/check") {
+		q := req.URL.Query()
+		if label := r.URL.Query().Get("profile"); label != "" {
+			q.Set("profile", label)
+			req.URL.RawQuery = q.Encode()
+		}
+	}
 	if path == "/runs" && r.Method == "GET" {
 		// Poll metadata only. Fetch the bounded text when the operator opens a run.
 		req.URL.RawQuery = "summary=true"
@@ -123,7 +137,45 @@ func (s *server) aiControl(w http.ResponseWriter, r *http.Request) {
 
 var aiAlias = regexp.MustCompile(`^(opencode/)?[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 
-// Delivery is a Note to Self on the active Signal account. No client-selected recipients.
+// Only the operator's Watchdog policy can select recipients. An explicit
+// subset must still be authorized for task content at dispatch time.
+func taskRecipients(mode, account string, senders []runtimes.AllowedSender, legacy string) []string {
+	allowed := map[string]bool{account: true}
+	candidates := []string{}
+	if mode == "all" || mode == "self" {
+		candidates = append(candidates, account)
+	}
+	for _, raw := range strings.FieldsFunc(legacy, func(r rune) bool { return r == ',' || r == ';' || r == '\n' }) {
+		senders = append(senders, runtimes.AllowedSender{Enabled: true, Number: raw})
+	}
+	for _, sender := range senders {
+		n := runtimes.NormalizeSignalNumber(sender.Number)
+		if !sender.Enabled || n == "" {
+			continue
+		}
+		allowed[n] = true
+		if (mode == "all" || mode == "authorized") && n != account {
+			candidates = append(candidates, n)
+		}
+	}
+	if mode != "self" && mode != "authorized" && mode != "all" {
+		candidates = strings.Split(mode, ",")
+	}
+	seen := map[string]bool{}
+	result := []string{}
+	for _, raw := range candidates {
+		n := strings.TrimSpace(raw)
+		if !allowed[n] {
+			return nil
+		}
+		if !seen[n] {
+			result = append(result, n)
+			seen[n] = true
+		}
+	}
+	return result
+}
+
 func (s *server) aiDelivery(w http.ResponseWriter, r *http.Request) {
 	token := os.Getenv("AI_CONTROL_TOKEN")
 	if token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 || r.Header.Get("X-LabOps-User") != "" {
@@ -139,12 +191,32 @@ func (s *server) aiDelivery(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(503)
 		return
 	}
-	account, e := s.activeSignalAccount(r.Context())
+	if s.watchdog == nil || s.watchdog.initializationPending() {
+		w.WriteHeader(503)
+		return
+	}
+	mode := s.watchdog.policySnapshot().Recipients
+	doc, data, _, e := s.readAllowedSenders(r.Context())
+	account := runtimes.NormalizeSignalNumber(string(data["signal-account"]))
 	if e != nil || account == "" {
 		w.WriteHeader(503)
 		return
 	}
-	b, _ := json.Marshal(map[string]any{"number": account, "recipients": []string{account}, "message": body.Text})
+	var legacy string
+	if mode != "self" {
+		cm, _, err := s.writer.GetConfigMap(r.Context(), integrationsNamespace(), "signal-bot-config")
+		if err != nil {
+			w.WriteHeader(503)
+			return
+		}
+		legacy = cm["allowed-numbers"]
+	}
+	recipients := taskRecipients(mode, account, doc.Senders, legacy)
+	if len(recipients) == 0 {
+		w.WriteHeader(503)
+		return
+	}
+	b, _ := json.Marshal(map[string]any{"number": account, "recipients": recipients, "message": body.Text})
 	req, e := http.NewRequestWithContext(r.Context(), "POST", strings.TrimRight(s.signalURL, "/")+"/v2/send", bytes.NewReader(b))
 	if e != nil {
 		w.WriteHeader(503)

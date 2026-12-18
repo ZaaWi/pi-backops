@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"labops/internal/runtimes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -85,5 +86,44 @@ func TestAIControlBoundary(t *testing.T) {
 	rows, _ := json.Marshal(store.rows)
 	if calls != 5 || len(store.rows) != 2 || strings.Contains(string(rows), key) {
 		t.Fatal("unexpected forwarding or audit")
+	}
+}
+
+func TestTaskRecipients(t *testing.T) {
+	const self = "+12025550101"
+	const other = "+12025550102"
+	rows := []runtimes.AllowedSender{{Enabled: true, Number: other}, {Enabled: false, Number: "+12025550103"}}
+	for mode, want := range map[string]string{"self": self, "all": self + "," + other, "authorized": other, other: other, "+12025550103": ""} {
+		if strings.Join(taskRecipients(mode, self, rows, other), ",") != want {
+			t.Fatal("incorrect audience")
+		}
+	}
+}
+
+func TestTaskDeliveryUsesWatchdogPolicy(t *testing.T) {
+	token := rand.Text()
+	t.Setenv("AI_CONTROL_TOKEN", token)
+	writer := newStatefulControlWriter()
+	writer.secrets["integrations/signal-bot-runtime"] = map[string][]byte{"signal-account": []byte("+12025550101"), "allowed-numbers": []byte("+12025550102")}
+	writer.configmaps["integrations/signal-bot-config"] = map[string]string{}
+	s := newControlServer(true)
+	s.writer = writer
+	s.watchdog = newWatchdog(nil, nil, "")
+	s.signalURL = "http://signal.internal"
+	called := 0
+	s.http = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body struct{ Recipients []string }
+		if r.URL.Path != "/v2/send" || r.Header.Get("Authorization") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Recipients) != 2 {
+			t.Fatal("invalid delivery")
+		}
+		called++
+		return jsonResponse(201, "{}"), nil
+	})}
+	req := httptest.NewRequest("POST", "/api/ai/delivery", strings.NewReader(`{"text":"test"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	s.guard(s.routes(), true).ServeHTTP(rec, req)
+	if rec.Code != 204 || called != 1 {
+		t.Fatalf("delivery failed: %d", rec.Code)
 	}
 }

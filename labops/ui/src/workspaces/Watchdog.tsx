@@ -26,7 +26,9 @@ function Incidents({ watch: w }: { watch: Watch }) {
       <Card
         title="Firing alarms"
         action={
-          <small>{muted ? 'Muted until ' + stamp(w.policy.muted_until) : 'Notifications unmuted'}</small>
+          <small>
+            {muted ? 'Muted until ' + stamp(w.policy.muted_until) : 'Notifications unmuted'}
+          </small>
         }
       >
         <div class="row">
@@ -71,7 +73,15 @@ const policyChange = (w: Watch, policy: Policy) => ({
   path: paths.watch + '/policy',
   body: { version: w.version, policy },
 });
-function RuleEditor({ watch: w, initial, close }: { watch: Watch; initial: Rule; close: () => void }) {
+function RuleEditor({
+  watch: w,
+  initial,
+  close,
+}: {
+  watch: Watch;
+  initial: Rule;
+  close: () => void;
+}) {
   const [r, set] = useState(initial),
     [busy, wait] = useState(false);
   return (
@@ -174,7 +184,9 @@ function Rules({ watch: w }: { watch: Watch }) {
             (r) => {
               const c = w.checks.find((c) => c.rule_id === r.id);
               return (
-                <code>{c?.display_value || c?.readings?.[0]?.display_value || c?.status || '—'}</code>
+                <code>
+                  {c?.display_value || c?.readings?.[0]?.display_value || c?.status || '—'}
+                </code>
               );
             },
           ],
@@ -212,7 +224,10 @@ function Rules({ watch: w }: { watch: Watch }) {
           [
             'Settings',
             (r) => (
-              <Button disabled={locked() || w.readOnly} onClick={() => edit({ watch: w, initial: r })}>
+              <Button
+                disabled={locked() || w.readOnly}
+                onClick={() => edit({ watch: w, initial: r })}
+              >
                 Edit
               </Button>
             ),
@@ -231,6 +246,21 @@ function Delivery({ watch: w }: { watch: Watch }) {
   return (
     <>
       <Card title="Signal notification tiers">
+        <label>
+          Recipients for Watchdog and AI tasks
+          <select
+            disabled={w.readOnly || locked()}
+            value={p.recipients}
+            onChange={(e) => update({ recipients: e.currentTarget.value })}
+          >
+            {!['all', 'authorized', 'self'].includes(p.recipients) && (
+              <option value={p.recipients}>Custom recipients</option>
+            )}
+            <option value="all">All · account and authorized senders</option>
+            <option value="authorized">Authorized senders only</option>
+            <option value="self">Note to Self only</option>
+          </select>
+        </label>
         <Toggle
           label="Watchdog enabled"
           disabled={w.readOnly}

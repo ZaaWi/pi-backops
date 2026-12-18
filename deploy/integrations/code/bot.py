@@ -2291,6 +2291,8 @@ def normalize_signal_recipient(value: object) -> str | None:
 def resolve_alert_recipients(selector: str, config: dict) -> list[str]:
     if selector == "self":
         candidates = [config.get("account", "")]
+    elif selector == "authorized":
+        candidates = [v for v in config.get("allowed", []) if v != config.get("account")]
     elif selector == "all":
         candidates = [config.get("account", ""), *config.get("allowed", [])]
     else:

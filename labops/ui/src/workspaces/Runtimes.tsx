@@ -1,4 +1,4 @@
-import { gateway, type Alias, type Models, type Item } from './Providers';
+import { gateway, type Alias, type Models, type Item, type Profile } from './Providers';
 import { Markdown } from './Markdown';
 import { useState } from 'preact/hooks';
 import { catalog, locked, paths, useResource } from '../api';
@@ -10,6 +10,7 @@ import {
   ConfirmModal,
   DataTable,
   Field,
+  Filters,
   Load,
   MutationBar,
   Pill,
@@ -104,7 +105,7 @@ const signalTabs = {
   assistant: 'Assistant & Model',
   agent: 'Agent & Delivery',
 };
-const gatewayTabs = { models: 'Models & Routing', tasks: 'AI Tasks' };
+const gatewayTabs = { models: 'Models & Routing', tasks: 'AI Tasks', history: 'Run History' };
 function group(name: string) {
   if (
     ['mode', 'audit-content', 'self-talk', 'history-ttl-seconds', 'idle-nap-seconds'].includes(name)
@@ -182,12 +183,19 @@ export function Runtimes({ tab, sub }: { tab: string; sub: string }) {
   return (
     <>
       <TabBar base={'runtimes/' + tab} active={active} tabs={tabs} />
-      {bot ? <Signal sub={active} /> : <Routing sub={active} />}
+      {bot ? (
+        <Signal sub={active} />
+      ) : active === 'history' ? (
+        <History />
+      ) : (
+        <Routing sub={active} />
+      )}
     </>
   );
 }
 
 type Task = {
+  enabled?: boolean;
   id: number;
   name: string;
   runner?: string;
@@ -259,6 +267,34 @@ const blank: Alias = {
   enabled: true,
 };
 const none = 'None — fail loudly';
+function ProfileChoice({
+  provider,
+  value,
+  set,
+}: {
+  provider: string;
+  value: string;
+  set: (v: string) => void;
+}) {
+  const source = useResource<Profile[]>(paths.ai + provider + '/profiles');
+  return (
+    <Load from={source}>
+      {(rows) => (
+        <label>
+          Key profile
+          <select disabled={locked()} value={value} onChange={(e) => set(e.currentTarget.value)}>
+            <option value="">
+              Provider default · {rows.find((p) => p.is_default)?.label || 'Not configured'}
+            </option>
+            {rows.map((p) => (
+              <option value={p.label}>{p.label}</option>
+            ))}
+          </select>
+        </label>
+      )}
+    </Load>
+  );
+}
 function ModelForm({
   initial,
   models,
@@ -271,10 +307,17 @@ function ModelForm({
   const [m, set] = useState(initial),
     edit = !!initial.alias;
   const patch = (v: Partial<Alias>) => set({ ...m, ...v });
-  const source = useResource<Item[]>(paths.ai + m.provider + '/models');
-  const ids = (source.data || [])
-    .filter((x) => m.runtime !== 'opencode' || x.free)
-    .map((x) => x.id);
+  const [query, search] = useState('');
+  const cloud = m.runtime === 'litellm';
+  const source = useResource<string[] | Item[]>(
+    paths.ai + m.provider + (cloud ? '/pins' : '/models'),
+  );
+  const ids = (source.data || []).map((v) => (typeof v === 'string' ? v : v.id));
+  const choices =
+    m.runtime === 'opencode'
+      ? models.filter((x) => x.enabled && x.runtime === 'opencode').map((x) => x.upstream_model)
+      : ids;
+  const filtered = choices.filter((v) => v.toLowerCase().includes(query.toLowerCase()));
   const fallbacks = models
     .filter(
       (x) =>
@@ -316,6 +359,7 @@ function ModelForm({
         set={(runtime) =>
           patch({
             runtime,
+            key_profile: '',
             provider: runtime === 'litellm' ? 'openrouter' : runtime,
             upstream_model: '',
             data_class: runtime === 'ollama' ? 'A' : 'B',
@@ -327,18 +371,41 @@ function ModelForm({
         label="Provider"
         options={m.runtime === 'litellm' ? ['openrouter', 'nvidia'] : [m.runtime]}
         value={m.provider}
-        set={(provider) => patch({ provider, upstream_model: '' })}
+        set={(provider) => patch({ provider, key_profile: '', upstream_model: '' })}
       />
-      <Load from={source}>
-        {() => (
-          <Field
-            label="Upstream Model"
-            options={Array.from(new Set(['', m.upstream_model, ...ids]))}
-            value={m.upstream_model}
-            set={(upstream_model) => patch({ upstream_model })}
-          />
+      {cloud && (
+        <ProfileChoice
+          provider={m.provider}
+          value={m.key_profile || ''}
+          set={(key_profile) => patch({ key_profile })}
+        />
+      )}
+      {(choices.length > 8 || query) && (
+        <Field type="search" label="Filter shortlist" value={query} set={search} />
+      )}
+      <Field
+        label="Upstream Model"
+        options={Array.from(
+          new Set([
+            '',
+            m.upstream_model,
+            ...(m.provider === initial.provider ? [initial.upstream_model] : []),
+            ...filtered.slice(0, 30),
+          ]),
         )}
-      </Load>
+        value={m.upstream_model}
+        set={(upstream_model) => patch({ upstream_model })}
+        help={
+          filtered.length > 30
+            ? 'Showing 30 matches. Refine your filter.'
+            : m.runtime === 'ollama'
+              ? undefined
+              : 'Manage the shortlist under Connectors → Providers → Browse Models.'
+        }
+      />
+      {source.error && m.runtime !== 'opencode' && (
+        <small role="alert">Shortlist unavailable</small>
+      )}
       <Field
         label="Data Class"
         options={m.runtime === 'ollama' ? ['A', 'B', 'C'] : ['B', 'C']}
@@ -454,9 +521,9 @@ const modes: Record<string, string> = {
   agent: 'Agent (OpenCode)',
 };
 const delivery: Record<string, string> = {
-  history: 'LabOps History',
-  signal: 'Signal',
-  both: 'Both',
+  history: 'Save only',
+  signal: 'Signal only',
+  both: 'Save + Signal',
 };
 function TaskForm({
   initial,
@@ -572,7 +639,7 @@ function TaskForm({
         </select>
       </label>
       {t.delivery !== 'history' && (
-        <small>Signal sends a Note to Self on the active account.</small>
+        <small>Signal uses the recipients configured in Watchdog.</small>
       )}
       <Field label="Prompt" type="longtext" value={t.prompt} set={(prompt) => update({ prompt })} />
       <Field
@@ -604,9 +671,8 @@ function Trace({ r }: { r: Run }) {
 }
 function Tasks({ models }: { models: Alias[] }) {
   const [draft, edit] = useState<Task>();
-  const [selected, view] = useState<number>();
-  const tasks = useResource<Task[]>(gateway + '/tasks'),
-    runs = useResource<Run[]>(gateway + '/runs', 10000);
+  const [status, filter] = useState('Enabled');
+  const tasks = useResource<Task[]>(gateway + '/tasks');
   return (
     <>
       <Card
@@ -618,12 +684,22 @@ function Tasks({ models }: { models: Alias[] }) {
         }
       >
         {draft && <TaskForm models={models} initial={draft} close={() => edit(undefined)} />}
+        <Filters values={['Enabled', 'Disabled', 'All']} selected={status} onSelect={filter} />
         <Load from={tasks}>
           {(rows) => (
             <DataTable
-              rows={rows}
+              rows={rows.filter(
+                (t) => status === 'All' || (t.enabled !== false) === (status === 'Enabled'),
+              )}
               columns={[
-                ['Task', (t) => '#' + t.id + ' ' + t.name],
+                [
+                  'Task',
+                  (t) => (
+                    <>
+                      #{t.id} {t.name} {t.enabled === false && <Pill>Disabled</Pill>}
+                    </>
+                  ),
+                ],
                 [
                   'Model',
                   (t) =>
@@ -647,15 +723,40 @@ function Tasks({ models }: { models: Alias[] }) {
                       <Button disabled={locked()} onClick={() => edit(t)}>
                         Edit
                       </Button>
-                      <Action label="Run" change={{ path: gateway + '/tasks/' + t.id + '/run' }}>
-                        Queue {t.name}?
-                      </Action>
+                      {t.enabled === false ? (
+                        <Action
+                          label="Enable"
+                          change={{ path: gateway + '/tasks/' + t.id + '/enable' }}
+                        >
+                          Enable {t.name}?
+                        </Action>
+                      ) : (
+                        <>
+                          {' '}
+                          <Action
+                            label="Run"
+                            change={{ path: gateway + '/tasks/' + t.id + '/run' }}
+                          >
+                            Queue {t.name}?
+                          </Action>
+                          <Action
+                            danger
+                            label="Disable"
+                            change={{ method: 'DELETE', path: gateway + '/tasks/' + t.id }}
+                          >
+                            Disable future runs of {t.name}?
+                          </Action>
+                        </>
+                      )}
                       <Action
                         danger
-                        label="Disable"
-                        change={{ method: 'DELETE', path: gateway + '/tasks/' + t.id }}
+                        label="Delete"
+                        change={{
+                          method: 'DELETE',
+                          path: gateway + '/tasks/' + t.id + '/permanent',
+                        }}
                       >
-                        Disable future runs of {t.name}?
+                        Permanently delete {t.name}? Completed runs will remain in history.
                       </Action>
                     </div>
                   ),
@@ -665,7 +766,16 @@ function Tasks({ models }: { models: Alias[] }) {
           )}
         </Load>
       </Card>
-      <Card title="Run history">
+    </>
+  );
+}
+function History() {
+  const [selected, view] = useState<number>();
+  const tasks = useResource<Task[]>(gateway + '/tasks'),
+    runs = useResource<Run[]>(gateway + '/runs', 10000);
+  return (
+    <>
+      <Card title="Run History">
         <Load from={runs}>
           {(rows) => (
             <DataTable

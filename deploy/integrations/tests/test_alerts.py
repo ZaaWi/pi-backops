@@ -182,6 +182,7 @@ class RecipientAndCommandTests(unittest.TestCase):
         other = str(uuid.uuid5(uuid.NAMESPACE_DNS, "authorized.invalid"))
         config = {"account": account, "allowed": [account, other, "invalid"]}
         self.assertEqual(bot.resolve_alert_recipients("self", config), [account])
+        self.assertEqual(bot.resolve_alert_recipients("authorized", config), [other])
         self.assertEqual(bot.resolve_alert_recipients("all", config), [account, other])
         self.assertEqual(bot.resolve_alert_recipients(f"{other}, {account},{other}", config), [other, account])
         with self.assertRaises(ValueError):

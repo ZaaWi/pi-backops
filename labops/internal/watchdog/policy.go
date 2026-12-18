@@ -130,7 +130,7 @@ func Validate(p Policy) error {
 	if len(p.Recipients) > 4096 {
 		return fmt.Errorf("recipients too long")
 	}
-	if p.Recipients != "all" && p.Recipients != "self" {
+	if p.Recipients != "all" && p.Recipients != "self" && p.Recipients != "authorized" {
 		for _, v := range strings.Split(p.Recipients, ",") {
 			if !signalRecipientRE.MatchString(strings.TrimSpace(v)) {
 				return fmt.Errorf("invalid recipient CSV")
