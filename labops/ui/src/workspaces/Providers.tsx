@@ -78,53 +78,23 @@ function LiveStats({ profile }: { profile?: string }) {
   );
 }
 type Review = (title: string, change: Change) => void;
-function Whitelist({ item, models, review }: { item: Item; models: Alias[]; review: Review }) {
+function Whitelist({ item, enabled, review }: { item: Item; enabled: string[]; review: Review }) {
   if (!item.free) return <>Paid</>;
-  const aliases = models.filter((m) => m.runtime === 'opencode' && m.upstream_model === item.id);
-  if (!aliases.length)
-    return (
-      <Button
-        disabled={locked()}
-        onClick={() =>
-          review('Enable ' + item.id, {
-            path: gateway + '/models',
-            body: {
-              alias: 'opencode/' + item.id,
-              provider: 'opencode',
-              runtime: 'opencode',
-              upstream_model: item.id,
-              data_class: 'B',
-              timeout_sec: 180,
-              enabled: true,
-              fallback_alias: null,
-            },
-          })
-        }
-      >
-        Enable
-      </Button>
-    );
+  const pinned = enabled.includes(item.id);
+  const label = pinned ? 'Disable' : 'Enable';
   return (
-    <>
-      {aliases.map((m) => {
-        const label = m.enabled ? 'Disable' : 'Enable';
-        return (
-          <Button
-            disabled={locked()}
-            onClick={() =>
-              review(label + ' ' + m.alias, {
-                path: gateway + '/models/' + m.alias,
-                method: 'PUT',
-                body: { ...m, enabled: !m.enabled },
-              })
-            }
-          >
-            {label}
-            {aliases.length > 1 ? ' ' + m.alias : ''}
-          </Button>
-        );
-      })}
-    </>
+    <Button
+      disabled={locked()}
+      onClick={() =>
+        review(label + ' ' + item.id, {
+          path: paths.ai + 'opencode/pins',
+          method: 'PUT',
+          body: { model: item.id, pinned: !pinned },
+        })
+      }
+    >
+      {label}
+    </Button>
   );
 }
 export type Profile = {
@@ -313,7 +283,7 @@ function Browse({ id, close }: { id: string; close: () => void }) {
         <>
           <h3>{pending.title}</h3>
           {id === 'opencode' && (
-            <small>Saving updates the whitelist and restarts the runtimes.</small>
+            <small>Saving updates the whitelist and restarts OpenCode.</small>
           )}
           <Commit
             change={pending.change}
@@ -355,7 +325,7 @@ function Browse({ id, close }: { id: string; close: () => void }) {
                     (m) =>
                       id === 'opencode' ? (
                         <Load from={models}>
-                          {(v) => <Whitelist review={review} item={m} models={v.models} />}
+                          {(v) => <Whitelist review={review} item={m} enabled={v.native_free} />}
                         </Load>
                       ) : m.free ? (
                         'Free'

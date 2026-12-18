@@ -225,6 +225,7 @@ type Run = {
   model_used: string | null;
   output_text: string | null;
   error_text: string | null;
+  opencode_session_id?: string;
 };
 
 function duration(ms: number | null) {
@@ -244,7 +245,8 @@ function RunOutput({ id, close }: { id: number; close: () => void }) {
               <span>{duration(r.duration_ms)}</span>
             </div>
             <Trace r={r} />
-            {r.fallback_reason && <p class="warn">{r.fallback_reason}</p>}
+            {r.opencode_session_id && <p>OpenCode session <code>{r.opencode_session_id}</code></p>}
+            {r.fallback_reason && <pre class="warn">{r.fallback_reason}</pre>}
             {r.error_text && <pre>{r.error_text}</pre>}
             {r.output_text && <Markdown text={r.output_text} />}
             {!r.output_text && !r.error_text && <p>No output was recorded for this run.</p>}
@@ -310,13 +312,12 @@ function ModelForm({
   const [query, search] = useState('');
   const cloud = m.runtime === 'litellm';
   const source = useResource<string[] | Item[]>(
-    paths.ai + m.provider + (cloud ? '/pins' : '/models'),
+    paths.ai + m.provider + (cloud || m.runtime === 'opencode' ? '/pins' : '/models'),
   );
   const ids = (source.data || []).map((v) => (typeof v === 'string' ? v : v.id));
-  const choices =
-    m.runtime === 'opencode'
-      ? models.filter((x) => x.enabled && x.runtime === 'opencode').map((x) => x.upstream_model)
-      : ids;
+  const choices = m.runtime === 'opencode' && initial.upstream_model
+    ? Array.from(new Set([...ids, initial.upstream_model]))
+    : ids;
   const filtered = choices.filter((v) => v.toLowerCase().includes(query.toLowerCase()));
   const fallbacks = models
     .filter(
