@@ -25,12 +25,12 @@ func TestOverviewCollectionsAreAlwaysArrays(t *testing.T) {
 	for _, reader := range []k8s.Reader{emptyReader{}, fakeReader{}} {
 		s := &server{api: reader}
 		rec := httptest.NewRecorder()
-		s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+		s.guard(s.routes(), true).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
 		var body map[string]any
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		for _, field := range []string{"nodes", "workloads", "services", "automations", "runtime", "warnings"} {
+		for _, field := range []string{"nodes", "workloads", "pods", "services", "automations", "runtime", "warnings"} {
 			if _, ok := body[field].([]any); !ok {
 				t.Errorf("%s must be an array, got %T", field, body[field])
 			}

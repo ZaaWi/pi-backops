@@ -26,7 +26,7 @@ func allowedInternal(method, path string) bool {
 		return false
 	}
 	switch path {
-	case "/healthz", "/readyz", "/api/alerts", "/api/status/summary", "/api/backups/overview":
+	case "/healthz", "/readyz", "/api/alerts", "/api/status/summary", "/api/backups/overview", "/api/overview", podLogsPath:
 		return true
 	}
 	return false
@@ -70,6 +70,9 @@ func (s *server) guard(next http.Handler, internal bool) http.Handler {
 				writeJSONError(w, 403, "internal route denied")
 				return
 			}
+		} else if canonical(r.URL.Path) == podLogsPath {
+			writeJSONError(w, http.StatusNotFound, "not found")
+			return
 		} else if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" {
 			if len(r.Header.Values("X-LabOps-User")) != 1 || strings.TrimSpace(r.Header.Get("X-LabOps-User")) == "" {
 				writeJSONError(w, 401, "authentication required")

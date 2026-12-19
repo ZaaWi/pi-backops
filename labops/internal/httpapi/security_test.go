@@ -19,6 +19,9 @@ func TestListenerBoundaries(t *testing.T) {
 		status                      int
 	}{
 		{"GET", "/api/jobs", false, "", "", "", "", 401},
+		{"GET", "/api/overview", true, "spoof", "", "", "", 204},
+		{"POST", "/api/overview", true, "spoof", "", "", "", 403},
+		{"POST", podLogsPath, true, "spoof", "", "", "", 403},
 		{"GET", "/api/alerts", true, "spoof", "", "", "", 204},
 		{"HEAD", "/api/status/summary", true, "spoof", "", "", "", 204},
 		{"GET", "/api/v2/jobs", true, "spoof", "", "", "", 403},

@@ -115,7 +115,10 @@ type DeploymentList struct {
 type PodList struct {
 	Items []struct {
 		Metadata Metadata `json:"metadata"`
-		Status   struct {
+		Spec     struct {
+			Containers []ContainerSpec `json:"containers"`
+		} `json:"spec"`
+		Status struct {
 			Phase             string `json:"phase"`
 			ContainerStatuses []struct {
 				Ready        bool `json:"ready"`
@@ -184,14 +187,27 @@ type StatusError struct {
 func (e *StatusError) Error() string { return e.message }
 
 func (k *Client) Do(ctx context.Context, method, path, contentType string, body io.Reader, out any) error {
-	req, err := http.NewRequestWithContext(ctx, method, k.BaseURL+path, body)
+	resp, err := k.request(ctx, method, path, contentType, body)
 	if err != nil {
 		return err
+	}
+	defer resp.Body.Close()
+	if out == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return nil
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
+}
+
+func (k *Client) request(ctx context.Context, method, path, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, k.BaseURL+path, body)
+	if err != nil {
+		return nil, err
 	}
 	if k.TokenPath != "" {
 		token, err := k.bearer()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -200,18 +216,13 @@ func (k *Client) Do(ctx context.Context, method, path, contentType string, body 
 	}
 	resp, err := k.HTTP.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &StatusError{resp.StatusCode, fmt.Sprintf("kubernetes %s: status=%d", method, resp.StatusCode)}
-
+		resp.Body.Close()
+		return nil, &StatusError{resp.StatusCode, fmt.Sprintf("kubernetes %s: status=%d", method, resp.StatusCode)}
 	}
-	if out == nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-		return nil
-	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
+	return resp, nil
 }
 
 type SecretDoc struct {

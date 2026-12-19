@@ -58,6 +58,9 @@ type RuntimeSummary struct {
 type WarningSummary struct {
 	Namespace string `json:"namespace"`
 	Message   string `json:"message"`
+	Reason    string `json:"reason,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Name      string `json:"name,omitempty"`
 }
 
 type Overview struct {
@@ -65,6 +68,7 @@ type Overview struct {
 	ReadOnly    bool                `json:"readOnly"`
 	Nodes       []NodeSummary       `json:"nodes"`
 	Workloads   []WorkloadSummary   `json:"workloads"`
+	Pods        []PodSummary        `json:"pods"`
 	Services    []ServiceSummary    `json:"services"`
 	Automations []AutomationSummary `json:"automations"`
 	Runtime     []RuntimeSummary    `json:"runtime"`

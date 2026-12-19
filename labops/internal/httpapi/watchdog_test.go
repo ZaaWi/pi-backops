@@ -203,9 +203,21 @@ func TestWorkloadReadsAndScopedRuntimeWrites(t *testing.T) {
 	platform := readManifest[resource](t, "../../../k8s/platform-rbac/labops-observability.yaml")
 	workloads := readManifest[resource](t, "../../../k8s/labops.yaml")
 	found := make(map[string]bool)
+	logBindings := make(map[string]bool)
+	const logRole = "backops-labops-pod-logs"
+	logRoleFound := false
 	for _, doc := range append(platform, workloads...) {
 		switch doc.Kind {
 		case "Role", "ClusterRole":
+			if doc.Metadata.Name == logRole {
+				if doc.Kind != "ClusterRole" || len(doc.Rules) != 1 ||
+					!slices.Equal(doc.Rules[0].Resources, []string{"pods/log"}) ||
+					!slices.Equal(doc.Rules[0].Verbs, []string{"get"}) {
+					t.Fatalf("unexpected pod log role: %+v", doc)
+				}
+				logRoleFound = true
+				continue
+			}
 			for _, rule := range doc.Rules {
 				if doc.Kind == "ClusterRole" {
 					if !slices.Equal(rule.Verbs, []string{"get", "list"}) {
@@ -221,7 +233,20 @@ func TestWorkloadReadsAndScopedRuntimeWrites(t *testing.T) {
 				}
 
 			}
+		case "ClusterRoleBinding":
+			if doc.RoleRef.Name == logRole {
+				t.Fatal("cluster-wide pod log binding")
+			}
 		case "RoleBinding":
+			if doc.RoleRef.Name == logRole {
+				if !slices.Contains(podLogNamespaces, doc.Metadata.Namespace) ||
+					doc.RoleRef.Kind != "ClusterRole" || len(doc.Subjects) != 1 ||
+					doc.Subjects[0].Kind != "ServiceAccount" || doc.Subjects[0].Name != "labops" ||
+					doc.Subjects[0].Namespace != "backops" {
+					t.Fatalf("unexpected pod log binding: %+v", doc)
+				}
+				logBindings[doc.Metadata.Namespace] = true
+			}
 			for _, subject := range doc.Subjects {
 				if subject.Kind != "ServiceAccount" || subject.Name != "labops" || subject.Namespace != "backops" {
 					continue
@@ -234,6 +259,9 @@ func TestWorkloadReadsAndScopedRuntimeWrites(t *testing.T) {
 				}
 			}
 		}
+	}
+	if !logRoleFound || len(logBindings) != len(podLogNamespaces) {
+		t.Fatal("pod log RBAC does not match the endpoint allowlist")
 	}
 	for _, name := range []string{"backops", "pi-mix", "database", "monitoring", "dimora", "llm-router"} {
 		if !found[name] {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -51,6 +52,7 @@ type server struct {
 	verifying         atomic.Bool
 	backups           *db.Store
 	api               k8s.Reader
+	logs              *k8s.Client
 	writer            k8s.Writer
 	st                db.RuntimeStore
 	watchdog          *watchdog
@@ -67,7 +69,7 @@ type server struct {
 func newServer(api *k8s.Client, runtime *db.Store, mutations bool) *server {
 
 	server := &server{
-		api: api, writer: api, mutations: mutations, backups: runtime, st: runtime, reg: newRegistry(),
+		api: api, logs: api, writer: api, mutations: mutations, backups: runtime, st: runtime, reg: newRegistry(),
 		http:      &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		signalURL: strings.TrimRight(os.Getenv("SIGNAL_API_URL"), "/"),
 	}
@@ -90,7 +92,7 @@ func (s *server) collect(ctx context.Context) overview {
 
 	o := overview{GeneratedAt: time.Now().UTC(), ReadOnly: !s.mutations,
 		Nodes: []compute.NodeSummary{}, Workloads: []compute.WorkloadSummary{},
-		Services: []compute.ServiceSummary{}, Automations: []compute.AutomationSummary{},
+		Pods: []compute.PodSummary{}, Services: []compute.ServiceSummary{}, Automations: []compute.AutomationSummary{},
 		Runtime: []compute.RuntimeSummary{}, Warnings: []compute.WarningSummary{}}
 	var nodes k8s.NodeList
 	if err := s.api.Get(ctx, "/api/v1/nodes", &nodes); err != nil {
@@ -109,6 +111,9 @@ func (s *server) collect(ctx context.Context) overview {
 
 	for _, namespace := range watchdogNamespaces() {
 		compute.Collect(ctx, s.api, &o, namespace)
+		if slices.Contains(podLogNamespaces, namespace) {
+			compute.CollectDiagnostics(ctx, s.api, &o, namespace)
+		}
 	}
 	compute.ConfigSummary(ctx, s.api, &o, integrationsNamespace(), "signal-bot-config")
 	sort.Slice(o.Nodes, func(i, j int) bool { return o.Nodes[i].Name < o.Nodes[j].Name })
@@ -168,6 +173,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/healthz", s.healthz)
 	mux.HandleFunc("/readyz", s.healthz)
 	mux.HandleFunc("/api/overview", s.overview)
+	mux.HandleFunc("GET "+podLogsPath, s.podLogs)
 	mux.HandleFunc("/api/status/summary", s.statusSummaryHandler)
 	mux.HandleFunc("/api/watchdog", s.watchdogHandler)
 	mux.HandleFunc("/api/watchdog/policy", s.watchdogHandler)
