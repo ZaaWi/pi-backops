@@ -237,6 +237,9 @@ export type Job = {
   size_bytes: N;
   summary: string;
   error: string;
+  tokens_in?: number;
+  tokens_out?: number;
+  opencode_session_id?: string;
   worker?: { name: string; started_at: string; duration_ms: number };
 };
 export type Queue = {
@@ -245,6 +248,7 @@ export type Queue = {
   history: Job[];
   total_pages: number;
   read_only: boolean;
+  ai_unavailable?: boolean;
 };
 export type Rule = {
   id: string;

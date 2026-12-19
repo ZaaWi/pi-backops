@@ -126,7 +126,7 @@ func prepareMutation(w http.ResponseWriter, r *http.Request) bool {
 	}
 	for key, raw := range body {
 		switch strings.ToLower(key) {
-		case "key", "prompt", "value", "client_secret", "auth_code", "secret_access_key", "access_key_id", "restic_password", "rclone_conf", "number":
+		case "key", "prompt", "system_instructions", "value", "client_secret", "auth_code", "secret_access_key", "access_key_id", "restic_password", "rclone_conf", "number":
 			var value string
 			if json.Unmarshal(raw, &value) == nil && value != "" && strings.Contains(reason, value) {
 				return false

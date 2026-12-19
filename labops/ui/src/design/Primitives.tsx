@@ -83,11 +83,11 @@ export function Status({ value }: { value?: string | null }) {
       tone={
         /^(ready|online|succeeded|healthy|connected|cleared|valid|trusted|ok|active)$/i.test(value || '')
           ? 'good'
-          : /failed|critical|offline|error|unhealthy|disconnected|unreachable|not ready/i.test(
+          : /failed|timed_out|aborted|interrupted|critical|offline|error|unhealthy|disconnected|unreachable|not ready/i.test(
                 value || '',
               )
             ? 'bad'
-            : /major|minor|partial|running|unknown/i.test(value || '')
+            : /major|minor|partial|queued|running|unknown/i.test(value || '')
               ? 'warn'
               : ''
       }

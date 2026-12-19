@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -138,6 +139,24 @@ func TestJobsLedger(t *testing.T) {
 	if p.Pages != 3 || len(p.History) != 1 || p.History[0].ID != "recent" || p.History[0].DurationMS != 60000 || p.History[0].SizeBytes == nil || *p.History[0].SizeBytes != 9876543210 || p.History[0].Summary != "" {
 		t.Fatalf("%+v", p)
 	}
+	t.Setenv("AI_CONTROL_URL", "http://control.test")
+	t.Setenv("AI_CONTROL_TOKEN", "test-token")
+	previousClient := s.http
+	s.http = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.RequestURI() != "/api/v1/runs?summary=true" {
+			t.Errorf("unexpected AI run request %s", r.URL)
+		}
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		return jsonResponse(200, fmt.Sprintf(`[{"id":5,"status":"queued","created_at":%q},{"id":6,"status":"interrupted","created_at":%q,"finished_at":%q,"tokens_in":19}]`, now, now, now)), nil
+	})}
+	p = jobsRequest(t, h, "?source=all&page_size=1", 200)
+	if p.Total != 4 || len(p.Active) != 2 || len(p.History) != 1 || p.History[0].ID != "ai:6" ||
+		p.History[0].TokensIn == nil || *p.History[0].TokensIn != 19 {
+		t.Fatalf("mixed ledger failed: %+v", p)
+	}
+	s.http = previousClient
+	t.Setenv("AI_CONTROL_URL", "")
+	t.Setenv("AI_CONTROL_TOKEN", "")
 	jobsRequest(t, h, "/"+j.ID+"/cancel", 409)
 	jobsRequest(t, h, "/current/cancel", 200)
 	jobsRequest(t, h, "/current/cancel", 409)

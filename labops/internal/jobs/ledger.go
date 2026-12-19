@@ -25,6 +25,9 @@ type Record struct {
 	SizeBytes  *int64     `json:"size_bytes"`
 	Summary    string     `json:"summary"`
 	Error      string     `json:"error"`
+	TokensIn   *int64     `json:"tokens_in,omitempty"`
+	TokensOut  *int64     `json:"tokens_out,omitempty"`
+	SessionID  string     `json:"opencode_session_id,omitempty"`
 	Worker     *Worker    `json:"worker,omitempty"`
 }
 
@@ -47,8 +50,9 @@ type Page struct {
 		Succeeded int `json:"succeeded_24h"`
 		Failed    int `json:"failed_24h"`
 	} `json:"summary"`
-	Zone     string `json:"timezone"`
-	ReadOnly bool   `json:"read_only"`
+	AIUnavailable bool   `json:"ai_unavailable,omitempty"`
+	Zone          string `json:"timezone"`
+	ReadOnly      bool   `json:"read_only"`
 }
 
 func PageNumber(q url.Values, key string, fallback int) int {
@@ -76,21 +80,25 @@ WITH jobs AS (
  WHEN verify_level='metadata' THEN 'Metadata verification'
  WHEN verify_level='data_subset' THEN 'Data subset verification'
  ELSE 'Repository verification' END END summary,
- coalesce(error_message,'') error FROM backup_runs
+ coalesce(error_message,'') error,NULL::bigint tokens_in,NULL::bigint tokens_out,NULL::text opencode_session_id,NULL::bigint duration_ms FROM backup_runs
  UNION ALL
  SELECT job_name,'backups','Test Repository','manual',CASE WHEN status='pending' THEN 'running' ELSE status END,
- created_at,ended_at,NULL,probe,'' FROM backup_tasks WHERE probe IS NOT NULL AND (ended_at IS NOT NULL OR status='pending')
+ created_at,ended_at,NULL,probe,'',NULL,NULL,NULL,NULL FROM backup_tasks WHERE probe IS NOT NULL AND (ended_at IS NOT NULL OR status='pending')
  UNION ALL
- SELECT id,'cassetto',operation,trigger,status,started_at,ended_at,size_bytes,summary,error FROM cassetto_job_runs
+ SELECT id,'cassetto',operation,trigger,status,started_at,ended_at,size_bytes,summary,error,NULL,NULL,NULL,NULL FROM cassetto_job_runs
+ UNION ALL
+ SELECT id,source,operation,trigger,status,started_at,ended_at,NULL,summary,error,tokens_in,tokens_out,opencode_session_id,duration_ms
+ FROM jsonb_to_recordset($5::jsonb) AS a(id text,source text,operation text,trigger text,status text,
+ started_at timestamptz,ended_at timestamptz,summary text,error text,tokens_in bigint,tokens_out bigint,opencode_session_id text,duration_ms bigint)
 ), filtered AS (
  SELECT * FROM jobs WHERE ($1='all' OR source=$1) AND ($2='all' OR status=$2)
-), history AS (SELECT * FROM filtered WHERE status<>'running')
+), history AS (SELECT * FROM filtered WHERE status NOT IN ('running','queued'))
 SELECT (SELECT timezone FROM backup_settings),
- (SELECT count(*) FROM jobs WHERE status='running'),
+ (SELECT count(*) FROM jobs WHERE status IN ('running','queued')),
  (SELECT count(*) FROM jobs WHERE status='succeeded' AND ended_at>=now()-interval '24 hours'),
- (SELECT count(*) FROM jobs WHERE status='failed' AND ended_at>=now()-interval '24 hours'),
+ (SELECT count(*) FROM jobs WHERE status IN ('failed','aborted','timed_out','interrupted') AND ended_at>=now()-interval '24 hours'),
  (SELECT count(*) FROM history),
- coalesce((SELECT jsonb_agg(a ORDER BY started_at DESC) FROM filtered a WHERE status='running'),'[]'),
+ coalesce((SELECT jsonb_agg(a ORDER BY started_at DESC) FROM filtered a WHERE status IN ('running','queued')),'[]'),
  coalesce((SELECT jsonb_agg(h ORDER BY started_at DESC,id DESC) FROM
  (SELECT * FROM history ORDER BY started_at DESC,id DESC LIMIT $3 OFFSET $4) h),'[]')`
 

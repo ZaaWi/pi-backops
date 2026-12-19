@@ -9,6 +9,7 @@ import { Backups, Cassetto } from '../workspaces/Storage';
 import { Jobs, Audit } from '../workspaces/Ledgers';
 import { Connectors } from '../workspaces/Connectors';
 import { Runtimes } from '../workspaces/Runtimes';
+import { AITasks } from '../workspaces/Tasks';
 import { Watchdog } from '../workspaces/Watchdog';
 import type { ComponentType } from 'preact';
 
@@ -70,6 +71,13 @@ const pages: Record<string, Workspace> = {
     Jobs,
     { active: 'Active', history: 'History' },
   ],
+  tasks: [
+    'AI Tasks',
+    'Scheduled, event-driven and manual AI tasks',
+    'M5 5h14v14H5zM8 9h8M8 13h8M8 16h4',
+    AITasks,
+    {},
+  ],
   watchdog: [
     'Watchdog',
     'Alarm response and Signal delivery',
@@ -127,10 +135,13 @@ export function AppShell() {
       removeEventListener('keydown', escape);
     };
   }, []);
-  const [, module, section, sub] = hash.split('/'),
-    id = Object.hasOwn(pages, module) ? module : 'overview';
+  const [, module, section, sub] = hash.split('/');
+  const oldGateway = module === 'runtimes' && section === 'ai-gateway';
+  const route = oldGateway && sub === 'tasks' ? 'tasks' : oldGateway && sub === 'history' ? 'jobs' : module;
+  const activeSection = oldGateway && route === 'jobs' ? 'history' : section;
+  const id = Object.hasOwn(pages, route) ? route : 'overview';
   const [title, subtitle, , Page, tabs] = pages[id],
-    tab = Object.hasOwn(tabs, section) ? section : Object.keys(tabs)[0] || '';
+    tab = Object.hasOwn(tabs, activeSection) ? activeSection : Object.keys(tabs)[0] || '';
   return (
     <div class={'shell ' + (compact ? 'compact ' : '') + (mobile ? 'opened' : '')}>
       {mobile && <Button class="veil" aria-label="Close navigation" onClick={() => open(false)} />}

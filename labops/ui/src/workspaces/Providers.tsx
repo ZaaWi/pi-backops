@@ -51,7 +51,7 @@ type Stats = {
   tokens_in: number;
   tokens_out: number;
 };
-const titles: Record<string, string> = {
+export const providerTitles: Record<string, string> = {
   openrouter: 'OpenRouter',
   nvidia: 'NVIDIA NIM',
   opencode: 'OpenCode Runtime',
@@ -83,29 +83,6 @@ function LiveStats({ profile }: { profile?: string }) {
     </Load>
   );
 }
-type Review = (title: string, change: Change) => void;
-function Whitelist({ item, enabled, review }: { item: Item; enabled: string[]; review: Review }) {
-  if (!item.free) return <>Paid</>;
-  const pinned = enabled.includes(item.id);
-  const label = pinned ? 'Disable' : 'Enable';
-  return (
-    <div class="row">
-      {item.pinnedStatus && <small>{item.pinnedStatus} · Pinned</small>}
-      <Button
-        disabled={locked()}
-        onClick={() =>
-          review(label + ' ' + item.id, {
-            path: paths.ai + 'opencode/pins',
-            method: 'PUT',
-            body: { model: item.id, pinned: !pinned },
-          })
-        }
-      >
-        {label}
-      </Button>
-    </div>
-  );
-}
 export type Profile = {
   label: string;
   is_default: boolean;
@@ -127,7 +104,7 @@ function Profiles({ id, close }: { id: string; close: () => void }) {
     name('');
   };
   return (
-    <SlideDrawer title={titles[id] + ' keys'} close={close} busy={busy}>
+    <SlideDrawer title={providerTitles[id] + ' keys'} close={close} busy={busy}>
       <Load from={profiles}>
         {(rows) => {
           const p = rows.find((v) => v.label === selected) || rows.find((v) => v.is_default);
@@ -243,137 +220,13 @@ function Profiles({ id, close }: { id: string; close: () => void }) {
     </SlideDrawer>
   );
 }
-function Pins({ id, items, review }: { id: string; items: Item[]; review: Review }) {
-  const path = paths.ai + id + '/pins',
-    pins = useResource<string[]>(path);
-  return (
-    <Load from={pins}>
-      {(list) => (
-        <DataTable
-          rows={items}
-          columns={[
-            ['Model', (m) => <code>{m.id}</code>],
-            ['Context', (m) => m.context_length?.toLocaleString() || '—'],
-            [
-              'Shortlist',
-              (m) => (
-                <Button
-                  disabled={locked()}
-                  onClick={() =>
-                    review((list.includes(m.id) ? 'Unpin ' : 'Pin ') + m.id, {
-                      method: 'PUT',
-                      path,
-                      body: { model: m.id, pinned: !list.includes(m.id) },
-                    })
-                  }
-                >
-                  {list.includes(m.id) ? 'Unpin' : 'Pin'}
-                </Button>
-              ),
-            ],
-          ]}
-        />
-      )}
-    </Load>
-  );
-}
-function Browse({ id, close }: { id: string; close: () => void }) {
-  const list = useResource<Item[]>(paths.ai + id + '/models'),
-    models = useResource<Models>(gateway + '/models');
-  const items = list.data ?? [];
-  const missingPins: Item[] =
-    id === 'opencode' && (list.data != null || list.error)
-      ? (models.data?.native_free ?? [])
-          .filter((pin) => !items.some((item) => item.id === pin))
-          .map((id) => ({
-            id,
-            context_length: 0,
-            free: true,
-            runnable: false,
-            pinnedStatus: list.error ? 'Unavailable' : 'Deprecated',
-          }))
-      : [];
-  const browse = missingPins.length ? { ...list, data: [...items, ...missingPins] } : list;
-  const [filter, set] = useState('All'),
-    [pending, confirm] = useState<{ title: string; change: Change }>(),
-    [busy, wait] = useState(false);
-  const review: Review = (title, change) => confirm({ title, change });
-  const reset = () => confirm(undefined);
-
-  return (
-    <SlideDrawer title={titles[id] + ' models'} close={close} busy={busy}>
-      {pending && (
-        <>
-          <h3>{pending.title}</h3>
-          {id === 'opencode' && (
-            <small>Saving updates the whitelist and restarts OpenCode.</small>
-          )}
-          <Commit
-            change={pending.change}
-            discard={busy ? undefined : reset}
-            done={reset}
-            onBusy={wait}
-          />
-        </>
-      )}
-      <div hidden={!!pending}>
-        {id === 'opencode' && (
-          <p>{models.data?.native_free.length || 0} enabled · free models only</p>
-        )}
-        {['openrouter', 'opencode'].includes(id) && (
-          <Field
-            label="Price"
-            disabled={false}
-            value={filter}
-            set={set}
-            options={['All', 'Free', 'Paid']}
-          />
-        )}
-        <Load from={browse}>
-          {(items) =>
-            ['openrouter', 'nvidia'].includes(id) ? (
-              <Pins
-                review={review}
-                id={id}
-                items={items.filter((m) => filter === 'All' || m.free === (filter === 'Free'))}
-              />
-            ) : (
-              <DataTable
-                rows={items.filter((m) => filter === 'All' || m.free === (filter === 'Free'))}
-                columns={[
-                  ['Model', (m) => <code>{m.id}</code>],
-                  ['Context', (m) => m.context_length?.toLocaleString() || '—'],
-                  [
-                    'Access',
-                    (m) =>
-                      id === 'opencode' ? (
-                        <Load from={models}>
-                          {(v) => <Whitelist review={review} item={m} enabled={v.native_free} />}
-                        </Load>
-                      ) : m.free ? (
-                        'Free'
-                      ) : id === 'openrouter' ? (
-                        'Paid'
-                      ) : (
-                        'Provider'
-                      ),
-                  ],
-                ]}
-              />
-            )
-          }
-        </Load>
-      </div>
-    </SlideDrawer>
-  );
-}
 function ProviderCard({ p }: { p: Provider }) {
   const [drawer, show] = useState('');
   const close = () => show('');
   const path = paths.ai + p.id,
     cloud = ['openrouter', 'nvidia'].includes(p.id);
   return (
-    <Card title={titles[p.id]} action={<Pill>{p.configured ? 'Configured' : 'Missing'}</Pill>}>
+    <Card title={providerTitles[p.id]} action={<Pill>{p.configured ? 'Configured' : 'Missing'}</Pill>}>
       <p>
         {p.health} {p.version} <code>{p.fingerprint}</code>
       </p>
@@ -388,14 +241,11 @@ function ProviderCard({ p }: { p: Provider }) {
           </Button>
         )}
         <Action label="Test Connection" disabled={!p.configured} change={{ path: path + '/check' }}>
-          Verify {titles[p.id]} access?
+          Verify {providerTitles[p.id]} access?
         </Action>
-        <Button onClick={() => show('models')}>
-          {p.id === 'opencode' ? 'Browse Models & Edit Whitelist' : 'Browse Models'}
-        </Button>
+
       </div>
       {drawer === 'key' && <Profiles id={p.id} close={close} />}
-      {drawer === 'models' && <Browse id={p.id} close={close} />}
     </Card>
   );
 }

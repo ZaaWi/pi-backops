@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -26,6 +28,9 @@ func (s *server) aiRoutes(m *http.ServeMux) {
 		"POST /api/ai/models", "PUT /api/ai/models/{alias...}", "DELETE /api/ai/models/{alias...}", "PUT /api/ai/tasks/{id}", "GET /api/ai/context-sources",
 		"GET /api/ai/models", "GET /api/ai/tasks", "POST /api/ai/tasks",
 		"DELETE /api/ai/tasks/{id}", "POST /api/ai/tasks/{id}/run",
+		"GET /api/ai/profiles/{kind}", "POST /api/ai/profiles/{kind}",
+		"GET /api/ai/profiles/{kind}/{id}", "PUT /api/ai/profiles/{kind}/{id}", "DELETE /api/ai/profiles/{kind}/{id}",
+		"GET /api/ai/profiles/mcp/tools",
 		"GET /api/ai/runs", "GET /api/ai/runs/{id}", "POST /api/ai/runs/{id}/cancel",
 	} {
 		m.HandleFunc(pattern, s.aiControl)
@@ -49,12 +54,14 @@ func (s *server) aiControl(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	path := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/api"), "/ai")
-	token := os.Getenv("AI_CONTROL_TOKEN")
-	base := strings.TrimSuffix(os.Getenv("AI_CONTROL_URL"), "/")
-	if token == "" || base == "" {
-		writeJSONError(w, 503, "AI control unavailable")
+	if kind := r.PathValue("kind"); kind != "" && kind != "mcp" && kind != "context" {
+		http.NotFound(w, r)
 		return
 	}
+	s.proxyAI(w, r, path)
+}
+
+func (s *server) proxyAI(w http.ResponseWriter, r *http.Request, path string) {
 	var body io.Reader
 	if r.Method != "GET" {
 		if r.ContentLength > 65536 {
@@ -69,37 +76,33 @@ func (s *server) aiControl(w http.ResponseWriter, r *http.Request) {
 		}
 		body = r.Body
 	}
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, base+"/api/v1"+path, body)
-	if err != nil {
-		writeJSONError(w, 503, "AI control unavailable")
-		return
-	}
-	if strings.HasSuffix(path, "/models") {
-		if filter := r.URL.Query().Get("filter"); filter == "free" || filter == "paid" {
-			req.URL.RawQuery = "filter=" + filter
-		}
-	}
-	if path == "/tasks" && r.Method == "GET" {
-		req.URL.RawQuery = "scope=all"
-	}
-	if strings.HasSuffix(path, "/stats") || strings.HasSuffix(path, "/check") {
-		q := req.URL.Query()
-		if label := r.URL.Query().Get("profile"); label != "" {
+	q := r.URL.Query()
+	query := ""
+	switch {
+	case strings.HasSuffix(path, "/models") && (q.Get("filter") == "free" || q.Get("filter") == "paid"):
+		query = "filter=" + q.Get("filter")
+	case path == "/tasks" && r.Method == "GET":
+		query = "scope=all"
+	case path == "/runs" && r.Method == "GET":
+		query = "summary=true"
+	case strings.HasSuffix(path, "/stats") || strings.HasSuffix(path, "/check"):
+		if label := q.Get("profile"); label != "" {
 			q.Set("profile", label)
-			req.URL.RawQuery = q.Encode()
+			for key := range q {
+				if key != "profile" {
+					q.Del(key)
+				}
+			}
+			query = q.Encode()
 		}
 	}
-	if path == "/runs" && r.Method == "GET" {
-		// Poll metadata only. Fetch the bounded text when the operator opens a run.
-		req.URL.RawQuery = "summary=true"
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	client := *s.httpClient()
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
+	resp, err := s.aiRequest(r.Context(), r.Method, path, query, body)
 	if err != nil {
-		writeJSONError(w, 502, "AI control unavailable")
+		code := http.StatusBadGateway
+		if errors.Is(err, errAIConfig) {
+			code = http.StatusServiceUnavailable
+		}
+		writeJSONError(w, code, "AI control unavailable")
 		return
 	}
 	defer resp.Body.Close()
@@ -110,13 +113,13 @@ func (s *server) aiControl(w http.ResponseWriter, r *http.Request) {
 		}
 		msg := "AI control rejected the request"
 		var detail struct{ Error string }
-		if !strings.HasSuffix(path, "/key") && json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&detail) == nil && len(detail.Error) > 0 && !strings.Contains(detail.Error, token) {
+		if !strings.HasSuffix(path, "/key") && json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&detail) == nil && len(detail.Error) > 0 && !strings.Contains(detail.Error, os.Getenv("AI_CONTROL_TOKEN")) {
 			msg = detail.Error
 		}
 		writeJSONError(w, code, msg)
 		return
 	}
-	if r.Method != "GET" {
+	if r.Method != "GET" && !strings.HasPrefix(path, "/profiles/") {
 		message := "Request completed"
 		if strings.HasSuffix(path, "/key") {
 			message = "Key saved. Test connection to verify."
@@ -132,7 +135,27 @@ func (s *server) aiControl(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, 502, "invalid AI control response")
 		return
 	}
-	writeJSON(w, 200, json.RawMessage(data))
+	writeJSON(w, resp.StatusCode, json.RawMessage(data))
+}
+
+var errAIConfig = errors.New("AI control not configured")
+
+func (s *server) aiRequest(ctx context.Context, method, path, query string, body io.Reader) (*http.Response, error) {
+	token := os.Getenv("AI_CONTROL_TOKEN")
+	base := strings.TrimRight(os.Getenv("AI_CONTROL_URL"), "/")
+	if token == "" || base == "" {
+		return nil, errAIConfig
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+"/api/v1"+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.URL.RawQuery = query
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	client := *s.httpClient()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client.Do(req)
 }
 
 var aiAlias = regexp.MustCompile(`^(opencode/)?[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)

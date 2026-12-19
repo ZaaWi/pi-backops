@@ -166,6 +166,7 @@ func (s *server) routes() http.Handler {
 	s.domains(mux)
 	backupRoutes(mux, s)
 	mux.HandleFunc("GET /api/jobs", s.jobsHandler)
+	mux.HandleFunc("GET /api/jobs/{id}", s.jobDetails)
 	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.cancelJobHandler)
 	for _, route := range []string{"GET /api/cassetto/status", "POST /api/cassetto/connect", "PUT /api/cassetto/policy", "POST /api/cassetto/actions", "POST /api/cassetto/verify"} {
 		mux.HandleFunc(route, s.cassettoHandler)

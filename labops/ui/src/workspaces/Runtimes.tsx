@@ -1,5 +1,6 @@
 import { gateway, type Alias, type Models, type Item, type Profile } from './Providers';
-import { Markdown } from './Markdown';
+import { CatalogButton } from './ModelCatalog';
+import { ReusableProfiles } from './TaskProfiles';
 import { useState } from 'preact/hooks';
 import { catalog, locked, paths, useResource } from '../api';
 import type { Sender, State } from '../types';
@@ -105,7 +106,7 @@ const signalTabs = {
   assistant: 'Assistant & Model',
   agent: 'Agent & Delivery',
 };
-const gatewayTabs = { models: 'Models & Routing', tasks: 'AI Tasks', history: 'Run History' };
+const gatewayTabs = { models: 'Models & Routing', profiles: 'Profiles' };
 function group(name: string) {
   if (
     ['mode', 'audit-content', 'self-talk', 'history-ttl-seconds', 'idle-nap-seconds'].includes(name)
@@ -185,75 +186,12 @@ export function Runtimes({ tab, sub }: { tab: string; sub: string }) {
       <TabBar base={'runtimes/' + tab} active={active} tabs={tabs} />
       {bot ? (
         <Signal sub={active} />
-      ) : active === 'history' ? (
-        <History />
+      ) : active === 'profiles' ? (
+        <ReusableProfiles />
       ) : (
-        <Routing sub={active} />
+        <Routing />
       )}
     </>
-  );
-}
-
-type Task = {
-  enabled?: boolean;
-  id: number;
-  name: string;
-  runner?: string;
-  execution_mode: string;
-  delivery: string;
-  prompt: string;
-  context_sources: string[];
-  model: string;
-  class: string;
-  cron?: string;
-  event?: string;
-  timeout_seconds: number;
-};
-type Run = {
-  requested_model: string;
-  fallback_triggered: boolean;
-  fallback_reason: string;
-  context_sources_used: string[];
-  tokens_in: number | null;
-  tokens_out: number | null;
-  id: number;
-  task_id: number;
-  status: string;
-  trigger: string;
-  created_at: string;
-  duration_ms: number | null;
-  model_used: string | null;
-  output_text: string | null;
-  error_text: string | null;
-  opencode_session_id?: string;
-};
-
-function duration(ms: number | null) {
-  if (ms == null) return '—';
-  return ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s';
-}
-
-function RunOutput({ id, close }: { id: number; close: () => void }) {
-  const run = useResource<Run>(gateway + '/runs/' + id);
-  return (
-    <SlideDrawer title={'Run #' + id + ' output'} close={close}>
-      <Load from={run}>
-        {(r) => (
-          <>
-            <div class="row">
-              <Pill>{r.status}</Pill>
-              <span>{duration(r.duration_ms)}</span>
-            </div>
-            <Trace r={r} />
-            {r.opencode_session_id && <p>OpenCode session <code>{r.opencode_session_id}</code></p>}
-            {r.fallback_reason && <pre class="warn">{r.fallback_reason}</pre>}
-            {r.error_text && <pre>{r.error_text}</pre>}
-            {r.output_text && <Markdown text={r.output_text} />}
-            {!r.output_text && !r.error_text && <p>No output was recorded for this run.</p>}
-          </>
-        )}
-      </Load>
-    </SlideDrawer>
   );
 }
 
@@ -441,21 +379,21 @@ function ModelForm({
     </ConfirmModal>
   );
 }
-function Routing({ sub }: { sub: string }) {
+function Routing() {
   const source = useResource<Models>(gateway + '/models');
   const [draft, edit] = useState<Alias>();
   return (
     <Load from={source}>
-      {({ models }) =>
-        sub === 'tasks' ? (
-          <Tasks models={models} />
-        ) : (
+      {({ models }) => (
           <Card
             title="Models & Routing"
             action={
-              <Button disabled={locked()} onClick={() => edit(blank)}>
-                Create Alias
-              </Button>
+              <div class="row">
+                <CatalogButton />
+                <Button disabled={locked()} onClick={() => edit(blank)}>
+                  Create Alias
+                </Button>
+              </div>
             }
           >
             <DataTable
@@ -500,324 +438,7 @@ function Routing({ sub }: { sub: string }) {
             />
             {draft && <ModelForm initial={draft} models={models} close={() => edit(undefined)} />}
           </Card>
-        )
-      }
-    </Load>
-  );
-}
-type Source = { id: string; name: string; description: string; data_class: string };
-const newTask: Task = {
-  id: 0,
-  name: '',
-  model: '',
-  execution_mode: 'chat',
-  class: 'B',
-  prompt: '',
-  timeout_seconds: 120,
-  delivery: 'history',
-  context_sources: [],
-};
-const modes: Record<string, string> = {
-  chat: 'Chat (LiteLLM / Ollama)',
-  agent: 'Agent (OpenCode)',
-};
-const delivery: Record<string, string> = {
-  history: 'Save only',
-  signal: 'Signal only',
-  both: 'Save + Signal',
-};
-function TaskForm({
-  initial,
-  models,
-  close,
-}: {
-  initial: Task;
-  models: Alias[];
-  close: () => void;
-}) {
-  const [t, set] = useState(initial),
-    edit = t.id !== 0;
-  const update = (v: Partial<Task>) => set({ ...t, ...v });
-  const sources = useResource<Source[]>(gateway + '/context-sources');
-  const allowed = models.filter(
-    (m) =>
-      m.enabled &&
-      m.data_class <= t.class &&
-      (t.execution_mode === 'agent' || m.runtime !== 'opencode') &&
-      (t.class !== 'A' || m.runtime === 'ollama'),
-  );
-  const { runner, ...body } = t;
-  return (
-    <ConfirmModal
-      title={edit ? 'Edit Task' : 'Create Task'}
-      close={close}
-      disabled={
-        !t.name.trim() ||
-        !t.prompt.trim() ||
-        !allowed.some((m) => m.alias === t.model) ||
-        !Number.isInteger(t.timeout_seconds) ||
-        t.timeout_seconds < 1 ||
-        t.timeout_seconds > 900
-      }
-      change={{
-        path: gateway + '/tasks' + (edit ? '/' + t.id : ''),
-        method: edit ? 'PUT' : 'POST',
-        body,
-      }}
-    >
-      <Field label="Task name" value={t.name} set={(name) => update({ name })} />
-      <Field
-        label="Data Class"
-        value={t.class}
-        options={['A', 'B', 'C']}
-        set={(v) =>
-          update({
-            class: v,
-            context_sources: [],
-            model: '',
-            ...(v === 'A' ? { execution_mode: 'chat', delivery: 'history' } : {}),
-          })
-        }
-      />
-      <label>
-        Execution Mode
-        <select
-          value={t.execution_mode}
-          onChange={(e) => update({ execution_mode: e.currentTarget.value, model: '' })}
-        >
-          {Object.keys(modes)
-            .filter((k) => t.class !== 'A' || k === 'chat')
-            .map((k) => (
-              <option value={k}>{modes[k]}</option>
-            ))}
-        </select>
-      </label>
-      <label>
-        Model
-        <select value={t.model} onChange={(e) => update({ model: e.currentTarget.value })}>
-          <option value="">Choose approved model</option>
-          {allowed.map((m) => (
-            <option value={m.alias}>
-              {m.alias} · {m.upstream_model}
-            </option>
-          ))}
-        </select>
-      </label>
-      <fieldset>
-        <legend>Context Sources</legend>
-        <Load from={sources}>
-          {(rows) =>
-            rows
-              .filter((s) => s.data_class >= t.class)
-              .map((s) => (
-                <label class="row">
-                  <input
-                    type="checkbox"
-                    checked={t.context_sources.includes(s.id)}
-                    onChange={(e) =>
-                      update({
-                        context_sources: e.currentTarget.checked
-                          ? [...t.context_sources, s.id]
-                          : t.context_sources.filter((id) => id !== s.id),
-                      })
-                    }
-                  />
-                  {s.name} · {s.description}
-                </label>
-              ))
-          }
-        </Load>
-        {t.class !== 'A' && <small>Selected telemetry may be sent to a cloud provider.</small>}
-      </fieldset>
-      <label>
-        Delivery
-        <select value={t.delivery} onChange={(e) => update({ delivery: e.currentTarget.value })}>
-          {Object.keys(delivery)
-            .filter((k) => t.class !== 'A' || k === 'history')
-            .map((k) => (
-              <option value={k}>{delivery[k]}</option>
-            ))}
-        </select>
-      </label>
-      {t.delivery !== 'history' && (
-        <small>Signal uses the recipients configured in Watchdog.</small>
       )}
-      <Field label="Prompt" type="longtext" value={t.prompt} set={(prompt) => update({ prompt })} />
-      <Field
-        label="Timeout (s)"
-        type="number"
-        value={t.timeout_seconds}
-        set={(v) => update({ timeout_seconds: +v })}
-      />
-      <Field label="Cron (UTC)" value={t.cron} set={(cron) => update({ cron })} />
-      <Field label="Event" value={t.event} set={(event) => update({ event })} />
-    </ConfirmModal>
-  );
-}
-function Trace({ r }: { r: Run }) {
-  return (
-    <div>
-      <code>
-        {r.requested_model || '—'} → {r.model_used || '—'}
-      </code>{' '}
-      {r.fallback_triggered && <Pill tone="warn">Fallback</Pill>}
-      <div>
-        <small>
-          {r.tokens_in ?? '—'} in · {r.tokens_out ?? '—'} out ·{' '}
-          {r.context_sources_used?.join(', ') || 'No context'}
-        </small>
-      </div>
-    </div>
-  );
-}
-function Tasks({ models }: { models: Alias[] }) {
-  const [draft, edit] = useState<Task>();
-  const [status, filter] = useState('Enabled');
-  const tasks = useResource<Task[]>(gateway + '/tasks');
-  return (
-    <>
-      <Card
-        title="AI Tasks"
-        action={
-          <Button disabled={locked()} onClick={() => edit(newTask)}>
-            Create Task
-          </Button>
-        }
-      >
-        {draft && <TaskForm models={models} initial={draft} close={() => edit(undefined)} />}
-        <Filters values={['Enabled', 'Disabled', 'All']} selected={status} onSelect={filter} />
-        <Load from={tasks}>
-          {(rows) => (
-            <DataTable
-              rows={rows.filter(
-                (t) => status === 'All' || (t.enabled !== false) === (status === 'Enabled'),
-              )}
-              columns={[
-                [
-                  'Task',
-                  (t) => (
-                    <>
-                      #{t.id} {t.name} {t.enabled === false && <Pill>Disabled</Pill>}
-                    </>
-                  ),
-                ],
-                [
-                  'Model',
-                  (t) =>
-                    t.model +
-                    ' · ' +
-                    t.execution_mode +
-                    ' · ' +
-                    t.class +
-                    ' · ' +
-                    delivery[t.delivery],
-                ],
-                [
-                  'Triggers',
-                  (t) =>
-                    [t.cron && t.cron + ' UTC', t.event].filter(Boolean).join(' · ') || 'Manual',
-                ],
-                [
-                  'Manage',
-                  (t) => (
-                    <div class="row">
-                      <Button disabled={locked()} onClick={() => edit(t)}>
-                        Edit
-                      </Button>
-                      {t.enabled === false ? (
-                        <Action
-                          label="Enable"
-                          change={{ path: gateway + '/tasks/' + t.id + '/enable' }}
-                        >
-                          Enable {t.name}?
-                        </Action>
-                      ) : (
-                        <>
-                          {' '}
-                          <Action
-                            label="Run"
-                            change={{ path: gateway + '/tasks/' + t.id + '/run' }}
-                          >
-                            Queue {t.name}?
-                          </Action>
-                          <Action
-                            danger
-                            label="Disable"
-                            change={{ method: 'DELETE', path: gateway + '/tasks/' + t.id }}
-                          >
-                            Disable future runs of {t.name}?
-                          </Action>
-                        </>
-                      )}
-                      <Action
-                        danger
-                        label="Delete"
-                        change={{
-                          method: 'DELETE',
-                          path: gateway + '/tasks/' + t.id + '/permanent',
-                        }}
-                      >
-                        Permanently delete {t.name}? Completed runs will remain in history.
-                      </Action>
-                    </div>
-                  ),
-                ],
-              ]}
-            />
-          )}
-        </Load>
-      </Card>
-    </>
-  );
-}
-function History() {
-  const [selected, view] = useState<number>();
-  const tasks = useResource<Task[]>(gateway + '/tasks'),
-    runs = useResource<Run[]>(gateway + '/runs', 10000);
-  return (
-    <>
-      <Card title="Run History">
-        <Load from={runs}>
-          {(rows) => (
-            <DataTable
-              rows={rows}
-              columns={[
-                ['Run', (r) => '#' + r.id],
-                [
-                  'Task',
-                  (r) => tasks.data?.find((t) => t.id === r.task_id)?.name || '#' + r.task_id,
-                ],
-                ['Created', (r) => new Date(r.created_at).toLocaleString()],
-                ['Trigger', (r) => r.trigger],
-                ['Routing', (r) => <Trace r={r} />],
-                ['Duration', (r) => duration(r.duration_ms)],
-                ['Status', (r) => <Pill>{r.status}</Pill>],
-                [
-                  'Manage',
-                  (r) =>
-                    ['queued', 'running'].includes(r.status) ? (
-                      <Action
-                        danger
-                        label="Cancel"
-                        change={{ path: gateway + '/runs/' + r.id + '/cancel' }}
-                      >
-                        Cancel run #{r.id}?
-                      </Action>
-                    ) : (
-                      <Button
-                        aria-label={'View output for run #' + r.id}
-                        onClick={() => view(r.id)}
-                      >
-                        View
-                      </Button>
-                    ),
-                ],
-              ]}
-            />
-          )}
-        </Load>
-      </Card>
-      {selected != null && <RunOutput id={selected} close={() => view(undefined)} />}
-    </>
+    </Load>
   );
 }

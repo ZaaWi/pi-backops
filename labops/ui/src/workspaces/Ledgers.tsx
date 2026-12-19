@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { Markdown } from './Markdown';
 import { paths, useResource } from '../api';
 import type { AuditRow, Job, Queue } from '../types';
 import {
@@ -39,33 +40,34 @@ export function Jobs({ tab }: { tab: string }) {
     [filter, set] = useState('All'),
     [page, go] = useState(1),
     [job, show] = useState<Job>();
-  const query = filter === 'Failed' ? 'status=failed' : 'source=' + filter.toLowerCase();
+  const query =
+    filter === 'Failed' ? 'status=failed' : 'source=' + (filter === 'AI Runs' ? 'ai' : filter.toLowerCase());
   const result = useResource<Queue>(
     paths.jobs + '?page_size=8&page=' + page + '&' + query,
     active ? 10000 : 0,
   );
   return (
-    <Card
-      title={active ? 'Running queue' : 'Job history'}
-      action={<small>{result.data?.timezone}</small>}
-    >
-      {!active && (
-        <Filters
-          values={['All', 'Backups', 'Cassetto', 'Failed']}
-          selected={filter}
-          onSelect={(v) => {
-            set(v);
-            go(1);
-          }}
-        />
-      )}
+    <Card title={active ? 'Active jobs' : 'Job history'} action={<small>{result.data?.timezone}</small>}>
+      <Filters
+        values={
+          active
+            ? ['All', 'Backups', 'Cassetto', 'AI Runs']
+            : ['All', 'Backups', 'Cassetto', 'AI Runs', 'Failed']
+        }
+        selected={filter}
+        onSelect={(v) => {
+          set(v);
+          go(1);
+        }}
+      />
+      {result.data?.ai_unavailable && <p role="status">AI runs are temporarily unavailable.</p>}
       <Load from={result}>
         {(q) => (
           <>
             <DataTable
               rows={active ? q.active : q.history}
               search={false}
-              empty={active ? 'No jobs running' : 'No jobs found'}
+              empty={active ? 'No active jobs' : 'No jobs found'}
               columns={[
                 [
                   'Operation',
@@ -73,7 +75,7 @@ export function Jobs({ tab }: { tab: string }) {
                     <>
                       <b>{j.operation}</b>
                       <small>
-                        {j.source} · {j.trigger}
+                        {j.source === 'ai' ? 'AI' : j.source} · {j.trigger}
                       </small>
                     </>
                   ),
@@ -89,16 +91,34 @@ export function Jobs({ tab }: { tab: string }) {
                 [
                   'Duration',
                   (j) =>
-                    active ? <Timer start={j.started_at} /> : <code>{duration(j.duration_ms)}</code>,
+                    j.status === 'queued' ? (
+                      '—'
+                    ) : active ? (
+                      <Timer start={j.started_at} />
+                    ) : (
+                      <code>{duration(j.duration_ms)}</code>
+                    ),
                   (j) => j.duration_ms,
                 ],
-                ['Size', (j) => <code>{bytes(j.size_bytes)}</code>, (j) => j.size_bytes ?? 0],
+                [
+                  'Size / Tokens',
+                  (j) => (
+                    <code>
+                      {j.source === 'ai'
+                        ? j.tokens_in == null && j.tokens_out == null
+                          ? '—'
+                          : `${j.tokens_in ?? '—'} in / ${j.tokens_out ?? '—'} out`
+                        : bytes(j.size_bytes)}
+                    </code>
+                  ),
+                  (j) => j.size_bytes ?? (j.tokens_in ?? 0) + (j.tokens_out ?? 0),
+                ],
                 [
                   'Actions',
                   (j) => (
                     <div class="row">
                       <Button onClick={() => show(j)}>Details</Button>
-                      {active && j.source === 'backups' && (
+                      {active && (j.source === 'backups' || j.source === 'ai') && (
                         <Action
                           danger
                           disabled={q.read_only}
@@ -117,7 +137,8 @@ export function Jobs({ tab }: { tab: string }) {
           </>
         )}
       </Load>
-      {job && (
+      {job?.source === 'ai' && <AIRunOutput job={job} close={() => show(undefined)} />}
+      {job && job.source !== 'ai' && (
         <SlideDrawer title={job.operation} close={() => show(undefined)}>
           <code>{job.id}</code>
           <Status value={job.status} />
@@ -136,6 +157,86 @@ export function Jobs({ tab }: { tab: string }) {
     </Card>
   );
 }
+type AIRun = {
+  id: number;
+  status: string;
+  duration_ms: number | null;
+  requested_model: string | null;
+  model_used: string | null;
+  fallback_reason: string | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  opencode_session_id?: string;
+  mcp_profile_name?: string;
+  mcp_tools_used: string[];
+  context_sources_used: string[];
+  output_text: string | null;
+  error_text: string | null;
+};
+
+function AIRunOutput({ job, close }: { job: Job; close: () => void }) {
+  const run = useResource<AIRun>(
+    paths.jobs + '/' + job.id,
+    ['queued', 'running'].includes(job.status) ? 5000 : 0,
+  );
+  return (
+    <SlideDrawer title={'AI run #' + job.id.slice(3)} close={close}>
+      <Load from={run}>
+        {(r) => (
+          <>
+            <div class="row">
+              <Status value={r.status} />
+              <span>{job.operation}</span>
+              <code>{r.duration_ms == null ? '—' : duration(r.duration_ms)}</code>
+            </div>
+            <p>
+              Model{' '}
+              <code>
+                {r.requested_model ?? '—'}
+                {r.model_used && r.model_used !== r.requested_model ? ' → ' + r.model_used : ''}
+              </code>
+            </p>
+            <p>
+              Tokens{' '}
+              <code>
+                {r.tokens_in ?? '—'} in / {r.tokens_out ?? '—'} out
+              </code>
+            </p>
+            {r.opencode_session_id && (
+              <p>
+                OpenCode session <code>{r.opencode_session_id}</code>
+              </p>
+            )}
+            {r.mcp_profile_name && (
+              <p>
+                Tool profile <code>{r.mcp_profile_name}</code>
+              </p>
+            )}
+            {!!r.mcp_tools_used?.length && (
+              <p>
+                Tools used <code>{r.mcp_tools_used.join(', ')}</code>
+              </p>
+            )}
+            {!!r.context_sources_used?.length && (
+              <p>
+                Context <code>{r.context_sources_used.join(', ')}</code>
+              </p>
+            )}
+            {r.fallback_reason && <pre class="warn">{r.fallback_reason}</pre>}
+            {r.error_text && <pre role="alert">{r.error_text}</pre>}
+            {r.output_text && <Markdown text={r.output_text} />}
+            {!r.error_text && !r.output_text && (
+              <p>
+                {['queued', 'running'].includes(r.status) ? 'Waiting for output.' : 'No output recorded.'}
+              </p>
+            )}
+          </>
+        )}
+      </Load>
+    </SlideDrawer>
+  );
+}
+
 export function formatAuditValue(value: unknown) {
   return JSON.stringify(value, null, 2) ?? '—';
 }
