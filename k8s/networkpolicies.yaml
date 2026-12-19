@@ -207,6 +207,10 @@ spec:
             matchLabels: {kubernetes.io/metadata.name: llm-router}
           podSelector:
             matchLabels: {app: ai-control}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: llm-router}
+          podSelector:
+            matchLabels: {app: mcp-readonly}
       ports: [{protocol: TCP, port: 8080}]
     - from:
         - podSelector:
