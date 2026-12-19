@@ -25,7 +25,13 @@ export type Alias = {
   enabled: boolean;
 };
 export type Models = { models: Alias[]; aliases: string[]; native_free: string[] };
-export type Item = { id: string; context_length: number; free: boolean };
+export type Item = {
+  id: string;
+  context_length: number;
+  free: boolean;
+  runnable: boolean;
+  pinnedStatus?: string;
+};
 type Provider = {
   id: string;
   configured: boolean;
@@ -83,18 +89,21 @@ function Whitelist({ item, enabled, review }: { item: Item; enabled: string[]; r
   const pinned = enabled.includes(item.id);
   const label = pinned ? 'Disable' : 'Enable';
   return (
-    <Button
-      disabled={locked()}
-      onClick={() =>
-        review(label + ' ' + item.id, {
-          path: paths.ai + 'opencode/pins',
-          method: 'PUT',
-          body: { model: item.id, pinned: !pinned },
-        })
-      }
-    >
-      {label}
-    </Button>
+    <div class="row">
+      {item.pinnedStatus && <small>{item.pinnedStatus} · Pinned</small>}
+      <Button
+        disabled={locked()}
+        onClick={() =>
+          review(label + ' ' + item.id, {
+            path: paths.ai + 'opencode/pins',
+            method: 'PUT',
+            body: { model: item.id, pinned: !pinned },
+          })
+        }
+      >
+        {label}
+      </Button>
+    </div>
   );
 }
 export type Profile = {
@@ -271,6 +280,20 @@ function Pins({ id, items, review }: { id: string; items: Item[]; review: Review
 function Browse({ id, close }: { id: string; close: () => void }) {
   const list = useResource<Item[]>(paths.ai + id + '/models'),
     models = useResource<Models>(gateway + '/models');
+  const items = list.data ?? [];
+  const missingPins: Item[] =
+    id === 'opencode' && (list.data != null || list.error)
+      ? (models.data?.native_free ?? [])
+          .filter((pin) => !items.some((item) => item.id === pin))
+          .map((id) => ({
+            id,
+            context_length: 0,
+            free: true,
+            runnable: false,
+            pinnedStatus: list.error ? 'Unavailable' : 'Deprecated',
+          }))
+      : [];
+  const browse = missingPins.length ? { ...list, data: [...items, ...missingPins] } : list;
   const [filter, set] = useState('All'),
     [pending, confirm] = useState<{ title: string; change: Change }>(),
     [busy, wait] = useState(false);
@@ -306,7 +329,7 @@ function Browse({ id, close }: { id: string; close: () => void }) {
             options={['All', 'Free', 'Paid']}
           />
         )}
-        <Load from={list}>
+        <Load from={browse}>
           {(items) =>
             ['openrouter', 'nvidia'].includes(id) ? (
               <Pins
