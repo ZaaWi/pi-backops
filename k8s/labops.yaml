@@ -45,7 +45,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: labops
-          image: ghcr.io/zaawi/pi-backops-labops:a71aedd8ef39fde7b6484c3a94d758f865c89063
+          image: ghcr.io/zaawi/pi-backops-labops:d1b34083c7f23e9a688bb07f8fe24efdc2be2538
           imagePullPolicy: IfNotPresent
           ports:
             - name: ingress
