@@ -158,6 +158,8 @@ func (s *server) jobDetails(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// Forward the full run trace so the drawer receives current OpenCode progress and routing details.
+	w.Header().Set("Cache-Control", "no-store")
 	s.proxyAI(w, r, "/runs/"+id)
 }
 

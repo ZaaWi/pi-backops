@@ -95,6 +95,11 @@ textarea {
   color: var(--ink);
   font: inherit;
   font-weight: 400;
+}
+button,
+input:not([type='checkbox']):not([type='radio']),
+select,
+textarea {
   padding: 9px 11px;
   width: 100%;
   max-width: 100%;
@@ -311,4 +316,61 @@ dialog img {
   .mutation .commit input {
     order: -1;
   }
+}
+
+.profile-members {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+.profile-member-list {
+  max-height: 280px;
+  overflow: auto;
+  border-block: 1px solid var(--line);
+  padding-right: 6px;
+}
+.profile-member-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 0;
+}
+.profile-member-group strong {
+  flex: 1;
+  text-transform: capitalize;
+}
+.profile-member-group button {
+  min-height: 28px;
+  padding: 3px 8px;
+}
+.profile-members .profile-member {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  padding: 8px 4px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+.profile-member code {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.profile-member small {
+  display: block;
+  font-weight: 400;
+}
+.ai-run-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+}
+.ai-run-details dt {
+  font-weight: 600;
+}
+.ai-run-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }

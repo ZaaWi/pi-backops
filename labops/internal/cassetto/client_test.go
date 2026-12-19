@@ -40,3 +40,22 @@ func TestVerificationAnalysis(t *testing.T) {
 		t.Fatal("incomplete result passed")
 	}
 }
+
+func TestRunMetrics(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload string
+		items, bytes  int64
+	}{
+		{"current", `{"items_synced":279,"bytes_synced":786945726}`, 279, 786945726},
+		{"legacy", `{"items_count":13,"size_bytes":9876543210}`, 13, 9876543210},
+		{"current zero wins", `{"items_synced":0,"bytes_synced":0,"items_count":13,"size_bytes":42}`, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var run Run
+			if err := json.Unmarshal([]byte(tc.payload), &run); err != nil ||
+				run.Items == nil || *run.Items != tc.items || run.Size == nil || *run.Size != tc.bytes {
+				t.Fatalf("unexpected run metrics: %+v, %v", run, err)
+			}
+		})
+	}
+}

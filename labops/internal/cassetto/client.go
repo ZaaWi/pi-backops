@@ -33,9 +33,29 @@ type Run struct {
 	Ended    *time.Time `json:"ended_at"`
 	Finished *time.Time `json:"finished_at"`
 	Status   string     `json:"status"`
-	Items    *int64     `json:"items_count"`
-	Size     *int64     `json:"size_bytes"`
+	Items    *int64     `json:"items_synced"`
+	Size     *int64     `json:"bytes_synced"`
 	Error    string     `json:"error_message"`
+}
+
+func (r *Run) UnmarshalJSON(data []byte) error {
+	type run Run
+	var wire struct {
+		run
+		LegacyItems *int64 `json:"items_count"`
+		LegacySize  *int64 `json:"size_bytes"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*r = Run(wire.run)
+	if r.Items == nil {
+		r.Items = wire.LegacyItems
+	}
+	if r.Size == nil {
+		r.Size = wire.LegacySize
+	}
+	return nil
 }
 
 type Verification struct {

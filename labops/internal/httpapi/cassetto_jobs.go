@@ -233,11 +233,7 @@ func recordSync(ctx context.Context, tx pgx.Tx, run cassetto.Run) error {
 			return nil
 		}
 		if run.Items != nil {
-			noun := "items"
-			if *run.Items == 1 {
-				noun = "item"
-			}
-			summary = fmt.Sprintf("%d %s synced", *run.Items, noun)
+			summary = fmt.Sprintf("%d items synced", *run.Items)
 		}
 	}
 	_, err := tx.Exec(ctx, `UPDATE cassetto_job_runs SET sync_start=$1,started_at=$1 WHERE id=(
@@ -253,10 +249,12 @@ func recordSync(ctx context.Context, tx pgx.Tx, run cassetto.Run) error {
  VALUES($1,$2,CASE WHEN EXISTS(SELECT FROM audit_log WHERE scope='cassetto' AND field='sync_now'
  AND ts BETWEEN $3::timestamptz-interval '30 seconds' AND $3) THEN 'manual' ELSE 'scheduled' END,
  $3,$3,$4,$5,$6,$7,$8,$9)
- ON CONFLICT(sync_start) DO UPDATE SET started_at=$3,status=$4,ended_at=$5,items_count=$6,size_bytes=$7,summary=$8,error=$9
+ ON CONFLICT(sync_start) DO UPDATE SET started_at=$3,status=$4,ended_at=$5,items_count=COALESCE($6,j.items_count),size_bytes=COALESCE($7,j.size_bytes),
+ summary=CASE WHEN $6::bigint IS NULL AND j.items_count IS NOT NULL THEN j.items_count || ' items synced' ELSE $8 END,error=$9
  WHERE (j.status='running' OR j.error='Completion could not be confirmed' OR $4 <> 'running')
  AND (j.started_at,j.status,j.ended_at,j.items_count,j.size_bytes,j.summary,j.error)
- IS DISTINCT FROM ($3,$4,$5,$6,$7,$8,$9)`,
+ IS DISTINCT FROM ($3,$4,$5,COALESCE($6,j.items_count),COALESCE($7,j.size_bytes),
+ CASE WHEN $6::bigint IS NULL AND j.items_count IS NOT NULL THEN j.items_count || ' items synced' ELSE $8 END,$9)`,
 		"cassetto-"+rand.Text(), cloudSync, run.Started, status, end, run.Items, run.Size, summary, run.Error)
 	return err
 }

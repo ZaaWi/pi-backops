@@ -254,8 +254,13 @@ func TestJobsLedger(t *testing.T) {
 	remote.RecentRuns = []cassetto.Run{{Started: older, Status: "paused", Ended: &start, Items: new(int64(1)), Size: new(int64(0))}}
 	observe()
 	p = jobsRequest(t, h, "?source=cassetto&status=partial", 200)
-	if p.Total != 1 || p.History[0].ID != id || p.History[0].Error != "" || p.History[0].Summary != "1 item synced" || *p.History[0].SizeBytes != 0 {
+	if p.Total != 1 || p.History[0].ID != id || p.History[0].Error != "" || p.History[0].Summary != "1 items synced" || *p.History[0].SizeBytes != 0 {
 		t.Fatal(p)
+	}
+	remote.RecentRuns[0].Items, remote.RecentRuns[0].Size = nil, nil
+	observe()
+	if err := c.QueryRow(ctx, `SELECT items_count=1 AND size_bytes=0 AND summary='1 items synced' FROM cassetto_job_runs WHERE id=$1`, id).Scan(&ok); err != nil || !ok {
+		t.Fatal("reconciliation erased verified metrics", err)
 	}
 	for _, tc := range []struct{ result, Status, summary string }{
 		{`{"status":"ok","checked_items":140,"matched_items":140,"checked_bytes":6740187713,"missing_items":0,"corrupt_items":0}`, "succeeded", "140/140 items verified · 0 missing · 0 corrupt"},

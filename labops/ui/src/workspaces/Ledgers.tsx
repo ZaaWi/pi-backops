@@ -157,16 +157,33 @@ export function Jobs({ tab }: { tab: string }) {
     </Card>
   );
 }
+type OpenCodeEvent = {
+  type: string;
+  status?: string;
+  tool?: string;
+  permission?: string;
+  target?: string;
+  message?: string;
+  error_name?: string;
+  status_code?: number;
+  attempt?: number;
+  next?: number;
+  action?: { reason?: string; provider?: string; title?: string; message?: string; label?: string };
+};
+
 type AIRun = {
   id: number;
   status: string;
   duration_ms: number | null;
   requested_model: string | null;
   model_used: string | null;
+  provider?: string;
+  fallback_triggered?: boolean;
   fallback_reason: string | null;
   tokens_in: number | null;
   tokens_out: number | null;
   opencode_session_id?: string;
+  opencode_last_event?: OpenCodeEvent;
   mcp_profile_name?: string;
   mcp_tools_used: string[];
   context_sources_used: string[];
@@ -189,39 +206,36 @@ function AIRunOutput({ job, close }: { job: Job; close: () => void }) {
               <span>{job.operation}</span>
               <code>{r.duration_ms == null ? '—' : duration(r.duration_ms)}</code>
             </div>
-            <p>
-              Model{' '}
-              <code>
-                {r.requested_model ?? '—'}
-                {r.model_used && r.model_used !== r.requested_model ? ' → ' + r.model_used : ''}
-              </code>
-            </p>
-            <p>
-              Tokens{' '}
-              <code>
-                {r.tokens_in ?? '—'} in / {r.tokens_out ?? '—'} out
-              </code>
-            </p>
-            {r.opencode_session_id && (
-              <p>
-                OpenCode session <code>{r.opencode_session_id}</code>
-              </p>
-            )}
-            {r.mcp_profile_name && (
-              <p>
-                Tool profile <code>{r.mcp_profile_name}</code>
-              </p>
-            )}
-            {!!r.mcp_tools_used?.length && (
-              <p>
-                Tools used <code>{r.mcp_tools_used.join(', ')}</code>
-              </p>
-            )}
-            {!!r.context_sources_used?.length && (
-              <p>
-                Context <code>{r.context_sources_used.join(', ')}</code>
-              </p>
-            )}
+            <dl class="ai-run-details">
+              <dt>Model used</dt>
+              <dd><code>{r.model_used ?? '—'}</code></dd>
+              {r.requested_model && r.model_used !== r.requested_model && (
+                <><dt>Requested model</dt><dd><code>{r.requested_model}</code></dd></>
+              )}
+              <dt>Provider</dt>
+              <dd><code>{r.provider || '—'}</code></dd>
+              <dt>Tokens</dt>
+              <dd><code>{r.tokens_in ?? '—'} in / {r.tokens_out ?? '—'} out</code></dd>
+              {r.opencode_session_id && (
+                <><dt>OpenCode session</dt><dd><code>{r.opencode_session_id}</code></dd></>
+              )}
+              {(r.opencode_session_id || r.mcp_profile_name) && (
+                <><dt>Tool profile</dt><dd>{r.mcp_profile_name ? <code>{r.mcp_profile_name}</code> : 'None'}</dd></>
+              )}
+              {r.opencode_session_id && (
+                <>
+                  <dt>Tools used</dt>
+                  <dd>{r.mcp_tools_used?.length ? <code>{r.mcp_tools_used.join(', ')}</code> : 'None'}</dd>
+                </>
+              )}
+              <dt>Context sources</dt>
+              <dd>{r.context_sources_used?.length ? <code>{r.context_sources_used.join(', ')}</code> : 'None'}</dd>
+              <dt>Fallback</dt>
+              <dd>{r.fallback_triggered ? 'Triggered' : 'Not triggered'}</dd>
+              {r.opencode_last_event && (
+                <><dt>OpenCode event</dt><dd><OpenCodeRunEvent event={r.opencode_last_event} /></dd></>
+              )}
+            </dl>
             {r.fallback_reason && <pre class="warn">{r.fallback_reason}</pre>}
             {r.error_text && <pre role="alert">{r.error_text}</pre>}
             {r.output_text && <Markdown text={r.output_text} />}
@@ -234,6 +248,30 @@ function AIRunOutput({ job, close }: { job: Job; close: () => void }) {
         )}
       </Load>
     </SlideDrawer>
+  );
+}
+
+function OpenCodeRunEvent({ event }: { event: OpenCodeEvent }) {
+  const { type, status, tool, permission, target, message, error_name, status_code, attempt, next, action } = event;
+  const details = [
+    error_name,
+    status_code ? 'HTTP ' + status_code : '',
+    attempt == null ? '' : 'Attempt ' + attempt,
+    next == null ? '' : 'Retry at ' + new Date(next).toLocaleString(),
+  ].filter(Boolean);
+  return (
+    <>
+      <code>{[type, status, tool, permission, target].filter(Boolean).join(' · ')}</code>
+      {details.length > 0 && <div>{details.join(' · ')}</div>}
+      {message && <div>{message}</div>}
+      {action && (
+        <div>
+          {[action.provider, action.title || action.label || action.reason, action.message]
+            .filter((value) => value && value !== message)
+            .join(' · ')}
+        </div>
+      )}
+    </>
   );
 }
 

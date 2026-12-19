@@ -69,7 +69,7 @@ func TestCassettoAPI(t *testing.T) {
 		case "GET /api/internal/cassetto/status":
 			response = map[string]any{"has_saved_remote": saved, "cloud_connected": connected, "staged": 2, "errors": 1, "pvc_total_bytes": 100, "pvc_free_bytes": 15, "last_sync_status": "error", "last_sync_error": private, "filename": private,
 				"last_verify_at": "2026-12-15T15:27:18Z", "last_verify_status": "ok", "last_verify_summary": map[string]any{"checked_items": 140, "checked_bytes": 6740187713, "issues": []string{private}},
-				"recent_runs": []any{map[string]any{"started_at": "2026-01-01T01:00:00Z", "ended_at": "2026-01-01T01:00:05Z", "status": "error", "error_message": private, "items_count": 13, "size_bytes": 9876543210}}}
+				"recent_runs": []any{map[string]any{"started_at": "2026-01-01T01:00:00Z", "ended_at": "2026-01-01T01:00:05Z", "status": "error", "error_message": private, "items_synced": 13, "bytes_synced": 9876543210}}}
 		case "PUT /api/internal/cassetto/config", "POST /api/internal/cassetto/actions":
 			var body map[string]any
 			if json.NewDecoder(r.Body).Decode(&body) != nil {

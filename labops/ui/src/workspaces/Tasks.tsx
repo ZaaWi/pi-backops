@@ -27,6 +27,7 @@ type Task = {
   execution_mode: string;
   delivery: string;
   prompt: string;
+  system_instructions?: string;
   context_sources: string[] | null;
   mcp_profile_id: number | null;
   context_profile_id: number | null;
@@ -103,6 +104,7 @@ function TaskForm({ initial, models, close }: { initial: Task; models: Alias[]; 
       (t.class !== 'A' || m.runtime === 'ollama'),
   );
   const { runner, ...body } = t;
+  const instructionLength = Array.from(t.system_instructions ?? '').length;
   return (
     <ConfirmModal
       title={edit ? 'Edit Task' : 'Create Task'}
@@ -110,6 +112,7 @@ function TaskForm({ initial, models, close }: { initial: Task; models: Alias[]; 
       disabled={
         !t.name.trim() ||
         !t.prompt.trim() ||
+        instructionLength > 512 ||
         !allowed.some((m) => m.alias === t.model) ||
         !Number.isInteger(t.timeout_seconds) ||
         t.timeout_seconds < 1 ||
@@ -201,6 +204,19 @@ function TaskForm({ initial, models, close }: { initial: Task; models: Alias[]; 
         </select>
       </label>
       {t.delivery !== 'history' && <small>Signal uses the recipients configured in Watchdog.</small>}
+      <details>
+        <summary>System Instructions</summary>
+        <label>
+          <small>Optional operating rules. Limit 512 characters.</small>
+          <textarea
+            aria-label="System Instructions"
+            rows={3}
+            value={t.system_instructions ?? ''}
+            onInput={(e) => update({ system_instructions: e.currentTarget.value })}
+          />
+        </label>
+        {instructionLength > 512 && <small role="alert">System instructions exceed 512 characters.</small>}
+      </details>
       <Field label="Prompt" type="longtext" value={t.prompt} set={(prompt) => update({ prompt })} />
       <Field
         label="Timeout (s)"

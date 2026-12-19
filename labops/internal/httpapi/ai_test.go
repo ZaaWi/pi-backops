@@ -142,7 +142,7 @@ func TestAIJobsAndProfiles(t *testing.T) {
     {"id":3,"task_id":2,"task_name":"Timed out","status":"timed_out","created_at":"2026-01-01T00:00:00Z","tokens_in":20,"opencode_session_id":"ses_demo"}
    ]`), nil
 		case "GET /api/v1/runs/3":
-			return jsonResponse(200, `{"output_text":"**Markdown**"}`), nil
+			return jsonResponse(200, `{"output_text":"**Markdown**","provider":"ollama","model_used":"local-fast","fallback_triggered":true,"fallback_reason":"Primary refused","mcp_profile_name":"observability","mcp_tools_used":["get_cluster_summary"],"context_sources_used":["labops.cluster_summary"],"opencode_last_event":{"type":"session.status","status":"retry","message":"Free usage limit reached"}}`), nil
 		case "POST /api/v1/runs/4/cancel":
 			return jsonResponse(200, `true`), nil
 		case "POST /api/v1/profiles/context":
@@ -179,8 +179,12 @@ func TestAIJobsAndProfiles(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &page); err != nil || len(page.Active) != 0 || page.Total != 1 {
 		t.Fatal(raw, err)
 	}
-	if raw := request("GET", "/api/v2/jobs/ai:3", "", 200); !strings.Contains(raw, "**Markdown**") {
-		t.Fatal(raw)
+	raw = request("GET", "/api/v2/jobs/ai:3", "", 200)
+	for _, value := range []string{"**Markdown**", "ollama", "local-fast", "fallback_triggered", "Primary refused",
+		"observability", "get_cluster_summary", "labops.cluster_summary", "Free usage limit reached"} {
+		if !strings.Contains(raw, value) {
+			t.Fatalf("missing %q in AI run details: %s", value, raw)
+		}
 	}
 	request("POST", "/api/v2/jobs/ai:4/cancel", `{"reason":"cancel run"}`, 200)
 	if raw := request("POST", "/api/v2/runtimes/ai-gateway/profiles/context", `{"name":"sample","sources":[],"reason":"create profile"}`, 201); !strings.Contains(raw, `"id":2`) {
