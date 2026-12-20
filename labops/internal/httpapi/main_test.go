@@ -38,6 +38,37 @@ func TestOverviewCollectionsAreAlwaysArrays(t *testing.T) {
 	}
 }
 
+func TestOverviewPodRestarts(t *testing.T) {
+	t.Setenv("WATCHDOG_NAMESPACES", "backops")
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/namespaces/backops/pods" {
+			_, _ = io.WriteString(w, `{"items":[{"metadata":{"name":"worker"},"status":{"containerStatuses":[{"restartCount":2},{"restartCount":3}],"initContainerStatuses":[{"restartCount":8}]}},{"metadata":{"name":"pending"}}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer api.Close()
+	s := &server{api: &k8s.Client{BaseURL: api.URL, HTTP: api.Client()}}
+	rec := httptest.NewRecorder()
+	s.guard(s.routes(), true).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	var body struct {
+		Pods []struct {
+			Name     string
+			Restarts *int
+		}
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || len(body.Pods) != 2 {
+		t.Fatalf("unexpected overview status or pod count: %d, %d", rec.Code, len(body.Pods))
+	}
+	want := map[string]int{"worker": 5, "pending": 0}
+	for _, pod := range body.Pods {
+		if count, ok := want[pod.Name]; !ok || pod.Restarts == nil || *pod.Restarts != count {
+			t.Errorf("incorrect or missing restart count for %q", pod.Name)
+		}
+		delete(want, pod.Name)
+	}
+}
+
 func (fakeReader) Get(_ context.Context, path string, out any) error {
 	return errors.New("not configured: " + path)
 }

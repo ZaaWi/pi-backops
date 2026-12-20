@@ -70,7 +70,11 @@ func (s *server) podLogs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var status *k8s.StatusError
 		if errors.As(err, &status) && (status.Code == http.StatusNotFound || status.Code == http.StatusBadRequest) {
-			writeJSONError(w, status.Code, "pod or container logs unavailable")
+			message := "pod or container logs unavailable"
+			if previous && status.Code == http.StatusBadRequest {
+				message = "no previous terminated container logs available"
+			}
+			writeJSONError(w, status.Code, message)
 		} else {
 			writeJSONError(w, http.StatusBadGateway, "pod logs unavailable")
 		}

@@ -12,6 +12,7 @@ type PodSummary struct {
 	Name       string   `json:"name"`
 	Phase      string   `json:"phase"`
 	Containers []string `json:"containers"`
+	Restarts   int      `json:"restarts"`
 }
 
 func CollectDiagnostics(ctx context.Context, api k8s.Reader, o *Overview, namespace string) {
@@ -24,6 +25,9 @@ func CollectDiagnostics(ctx context.Context, api k8s.Reader, o *Overview, namesp
 		summary := PodSummary{Namespace: namespace, Name: pod.Metadata.Name, Phase: pod.Status.Phase}
 		for _, container := range pod.Spec.Containers {
 			summary.Containers = append(summary.Containers, container.Name)
+		}
+		for _, status := range pod.Status.ContainerStatuses {
+			summary.Restarts += status.RestartCount
 		}
 		o.Pods = append(o.Pods, summary)
 	}

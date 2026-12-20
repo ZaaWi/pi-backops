@@ -79,3 +79,34 @@ func TestInternalPodLogs(t *testing.T) {
 		t.Fatalf("ingress alias returned %d", rec.Code)
 	}
 }
+
+func TestInternalPodLogsUnavailable(t *testing.T) {
+	const previousMessage = "no previous terminated container logs available"
+	const genericMessage = "pod or container logs unavailable"
+	for _, tt := range []struct {
+		pod, previous, message string
+		status                 int
+	}{
+		{"worker", "true", previousMessage, http.StatusBadRequest},
+		{"worker", "false", genericMessage, http.StatusBadRequest},
+		{"missing", "true", genericMessage, http.StatusNotFound},
+	} {
+		t.Run(tt.pod+"/"+tt.previous, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("previous") != tt.previous {
+					t.Error("incorrect previous query parameter")
+				}
+				http.Error(w, "untrusted upstream detail", tt.status)
+			}))
+			defer api.Close()
+			s := &server{logs: &k8s.Client{BaseURL: api.URL, HTTP: api.Client()}}
+			rec := httptest.NewRecorder()
+			path := podLogsPath + "?namespace=backops&pod=" + tt.pod + "&previous=" + tt.previous
+			s.guard(s.routes(), true).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			var body map[string]string
+			if rec.Code != tt.status || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body["error"] != tt.message {
+				t.Fatalf("unexpected pod logs error response for status %d", rec.Code)
+			}
+		})
+	}
+}
