@@ -46,7 +46,7 @@ function Pins({ id, items, review }: { id: string; items: Item[]; review: Review
           rows={items}
           columns={[
             ['Model', (m) => <code>{m.id}</code>],
-            ['Context', (m) => m.context_length?.toLocaleString() || '—'],
+            ['Context', (m) => m.context_length ? m.context_length.toLocaleString() : '—'],
             [
               'Shortlist',
               (m) => (
@@ -138,7 +138,7 @@ function Browse({ close }: { close: () => void }) {
                 rows={items.filter((m) => filter === 'All' || m.free === (filter === 'Free'))}
                 columns={[
                   ['Model', (m) => <code>{m.id}</code>],
-                  ['Context', (m) => m.context_length?.toLocaleString() || '—'],
+                  ['Context', (m) => m.context_length ? m.context_length.toLocaleString() : '—'],
                   [
                     'Access',
                     (m) =>

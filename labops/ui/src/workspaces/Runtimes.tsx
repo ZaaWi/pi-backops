@@ -257,12 +257,15 @@ function ModelForm({
     ? Array.from(new Set([...ids, initial.upstream_model]))
     : ids;
   const filtered = choices.filter((v) => v.toLowerCase().includes(query.toLowerCase()));
+  const alias = m.alias.trim();
+  const timeout = Number(m.timeout_sec);
+  const fallback = m.fallback_alias?.trim() ? m.fallback_alias : null;
   const fallbacks = models
     .filter(
       (x) =>
         x.enabled &&
         !x.fallback_alias &&
-        x.alias !== m.alias &&
+        x.alias !== alias &&
         x.data_class <= m.data_class &&
         (m.runtime === 'opencode' || x.runtime !== 'opencode'),
     )
@@ -272,17 +275,18 @@ function ModelForm({
       title={edit ? 'Edit Alias' : 'Create Alias'}
       close={close}
       disabled={
-        !m.alias ||
+        !alias ||
         !m.upstream_model ||
-        m.timeout_sec < 1 ||
-        m.timeout_sec > 900 ||
+        !Number.isInteger(timeout) ||
+        timeout < 1 ||
+        timeout > 900 ||
         m.daily_budget_usd < 0 ||
-        (!!m.fallback_alias && !fallbacks.includes(m.fallback_alias))
+        (!!fallback && !fallbacks.includes(fallback))
       }
       change={{
         path: gateway + '/models' + (edit ? '/' + initial.alias : ''),
         method: edit ? 'PUT' : 'POST',
-        body: m,
+        body: { ...m, alias, timeout_sec: timeout, fallback_alias: fallback },
       }}
     >
       <Field
@@ -357,7 +361,7 @@ function ModelForm({
         min={1}
         max={900}
         value={m.timeout_sec}
-        set={(v) => patch({ timeout_sec: +v })}
+        set={(v) => patch({ timeout_sec: Number(v) })}
       />
       <Field
         label="Daily Budget (USD)"
@@ -371,7 +375,7 @@ function ModelForm({
       <Field
         label="Explicit Fallback"
         options={[none, ...fallbacks]}
-        value={m.fallback_alias || none}
+        value={fallback || none}
         set={(v) => patch({ fallback_alias: v === none ? null : v })}
       />
       <Toggle label="Enabled" value={m.enabled} set={(enabled) => patch({ enabled })} />
