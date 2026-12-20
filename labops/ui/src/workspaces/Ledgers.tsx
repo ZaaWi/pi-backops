@@ -178,6 +178,7 @@ type AIRun = {
   requested_model: string | null;
   model_used: string | null;
   provider?: string;
+  execution_mode?: string | null;
   fallback_triggered?: boolean;
   fallback_reason: string | null;
   tokens_in: number | null;
@@ -214,6 +215,9 @@ function AIRunOutput({ job, close }: { job: Job; close: () => void }) {
               )}
               <dt>Provider</dt>
               <dd><code>{r.provider || '—'}</code></dd>
+              {(r.execution_mode || job.execution_mode) && (
+                <><dt>Execution mode</dt><dd><code>{r.execution_mode || job.execution_mode}</code></dd></>
+              )}
               <dt>Tokens</dt>
               <dd><code>{r.tokens_in ?? '—'} in / {r.tokens_out ?? '—'} out</code></dd>
               {r.opencode_session_id && (

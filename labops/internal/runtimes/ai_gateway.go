@@ -32,6 +32,7 @@ const (
 var ProviderEnv = map[string]string{
 	"openrouter": "OPENROUTER_API_KEY",
 	"nvidia":     "NVIDIA_NIM_API_KEY",
+	"gemini":     "GEMINI_API_KEY",
 }
 
 var ProviderCredential = map[string]string{

@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import { locked, paths, useResource, type Change } from '../api';
 import { Button, Commit, DataTable, Field, Load, SlideDrawer } from '../design/Primitives';
-import { gateway, providerTitles, type Item, type Models } from './Providers';
+import { cloudProviders, gateway, providerTitles, type Item, type Models } from './Providers';
 
 export function CatalogButton() {
   const [open, show] = useState(false);
@@ -127,7 +127,7 @@ function Browse({ close }: { close: () => void }) {
         )}
         <Load from={browse}>
           {(items) =>
-            ['openrouter', 'nvidia'].includes(id) ? (
+            cloudProviders.includes(id) ? (
               <Pins
                 review={review}
                 id={id}

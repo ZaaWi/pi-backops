@@ -240,6 +240,7 @@ export type Job = {
   tokens_in?: number;
   tokens_out?: number;
   opencode_session_id?: string;
+  execution_mode?: string;
   worker?: { name: string; started_at: string; duration_ms: number };
 };
 export type Queue = {

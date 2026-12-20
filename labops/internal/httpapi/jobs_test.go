@@ -147,11 +147,11 @@ func TestJobsLedger(t *testing.T) {
 			t.Errorf("unexpected AI run request %s", r.URL)
 		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
-		return jsonResponse(200, fmt.Sprintf(`[{"id":5,"status":"queued","created_at":%q},{"id":6,"status":"interrupted","created_at":%q,"finished_at":%q,"tokens_in":19}]`, now, now, now)), nil
+		return jsonResponse(200, fmt.Sprintf(`[{"id":5,"status":"queued","created_at":%q},{"id":6,"status":"interrupted","created_at":%q,"finished_at":%q,"tokens_in":19,"execution_mode":"chat"}]`, now, now, now)), nil
 	})}
 	p = jobsRequest(t, h, "?source=all&page_size=1", 200)
 	if p.Total != 4 || len(p.Active) != 2 || len(p.History) != 1 || p.History[0].ID != "ai:6" ||
-		p.History[0].TokensIn == nil || *p.History[0].TokensIn != 19 {
+		p.History[0].TokensIn == nil || *p.History[0].TokensIn != 19 || p.History[0].ExecutionMode != "chat" {
 		t.Fatalf("mixed ledger failed: %+v", p)
 	}
 	s.http = previousClient

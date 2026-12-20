@@ -42,7 +42,7 @@ func (s *server) aiControl(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, 400, "invalid alias")
 		return
 	}
-	if p := r.PathValue("provider"); p != "" && p != "openrouter" && p != "nvidia" && p != "opencode" && p != "ollama" {
+	if p := r.PathValue("provider"); p != "" && p != "opencode" && p != "ollama" && runtimes.ProviderEnv[p] == "" {
 		writeJSONError(w, 400, "invalid provider")
 		return
 	}

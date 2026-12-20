@@ -51,9 +51,11 @@ type Stats = {
   tokens_in: number;
   tokens_out: number;
 };
+export const cloudProviders = ['openrouter', 'nvidia', 'gemini'];
 export const providerTitles: Record<string, string> = {
   openrouter: 'OpenRouter',
   nvidia: 'NVIDIA NIM',
+  gemini: 'Gemini',
   opencode: 'OpenCode Runtime',
   ollama: 'Ollama',
 };
@@ -224,7 +226,7 @@ function ProviderCard({ p }: { p: Provider }) {
   const [drawer, show] = useState('');
   const close = () => show('');
   const path = paths.ai + p.id,
-    cloud = ['openrouter', 'nvidia'].includes(p.id);
+    cloud = cloudProviders.includes(p.id);
   return (
     <Card title={providerTitles[p.id]} action={<Pill>{p.configured ? 'Configured' : 'Missing'}</Pill>}>
       <p>

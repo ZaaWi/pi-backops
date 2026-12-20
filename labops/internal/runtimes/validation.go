@@ -188,7 +188,7 @@ func ValidateAlias(name string, a map[string]any) error {
 		return nil
 	}
 	provider := Str(a["provider"], "")
-	if _, ok := map[string]bool{"ollama": true, "openrouter": true, "nvidia": true}[provider]; !ok {
+	if provider != "ollama" && ProviderEnv[provider] == "" {
 		return fmt.Errorf("alias %q: unknown provider %q", name, provider)
 	}
 	model := Str(a["model"], "")

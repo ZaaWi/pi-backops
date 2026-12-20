@@ -1,4 +1,4 @@
-import { gateway, type Alias, type Models, type Item, type Profile } from './Providers';
+import { cloudProviders, gateway, type Alias, type Models, type Item, type Profile } from './Providers';
 import { CatalogButton } from './ModelCatalog';
 import { ReusableProfiles } from './TaskProfiles';
 import { useState } from 'preact/hooks';
@@ -308,7 +308,7 @@ function ModelForm({
       />
       <Field
         label="Provider"
-        options={m.runtime === 'litellm' ? ['openrouter', 'nvidia'] : [m.runtime]}
+        options={cloud ? cloudProviders : [m.runtime]}
         value={m.provider}
         set={(provider) => patch({ provider, key_profile: '', upstream_model: '' })}
       />

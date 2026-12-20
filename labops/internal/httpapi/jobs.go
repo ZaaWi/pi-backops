@@ -172,21 +172,22 @@ func (s *server) aiJobs(ctx context.Context) ([]jobs.Record, error) {
 	}
 	defer res.Body.Close()
 	var runs []struct {
-		ID        int64      `json:"id"`
-		TaskID    int64      `json:"task_id"`
-		TaskName  string     `json:"task_name"`
-		Trigger   string     `json:"trigger"`
-		Status    string     `json:"status"`
-		Created   time.Time  `json:"created_at"`
-		Started   *time.Time `json:"started_at"`
-		Finished  *time.Time `json:"finished_at"`
-		Duration  *int64     `json:"duration_ms"`
-		Model     *string    `json:"model_used"`
-		Requested string     `json:"requested_model"`
-		Error     *string    `json:"error_text"`
-		TokensIn  *int64     `json:"tokens_in"`
-		TokensOut *int64     `json:"tokens_out"`
-		SessionID string     `json:"opencode_session_id"`
+		ID            int64      `json:"id"`
+		TaskID        int64      `json:"task_id"`
+		TaskName      string     `json:"task_name"`
+		Trigger       string     `json:"trigger"`
+		Status        string     `json:"status"`
+		Created       time.Time  `json:"created_at"`
+		Started       *time.Time `json:"started_at"`
+		Finished      *time.Time `json:"finished_at"`
+		Duration      *int64     `json:"duration_ms"`
+		Model         *string    `json:"model_used"`
+		Requested     string     `json:"requested_model"`
+		Error         *string    `json:"error_text"`
+		TokensIn      *int64     `json:"tokens_in"`
+		TokensOut     *int64     `json:"tokens_out"`
+		SessionID     string     `json:"opencode_session_id"`
+		ExecutionMode string     `json:"execution_mode"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 2<<20))
 	if res.StatusCode != http.StatusOK || err != nil || json.Unmarshal(raw, &runs) != nil {
@@ -200,7 +201,7 @@ func (s *server) aiJobs(ctx context.Context) ([]jobs.Record, error) {
 		j := jobs.Record{
 			ID: fmt.Sprintf("ai:%d", r.ID), Source: "ai", Operation: fmt.Sprintf("AI task #%d", r.TaskID),
 			Trigger: r.Trigger, Status: r.Status, StartedAt: r.Created, EndedAt: r.Finished, Summary: r.Requested,
-			TokensIn: r.TokensIn, TokensOut: r.TokensOut, SessionID: r.SessionID,
+			TokensIn: r.TokensIn, TokensOut: r.TokensOut, SessionID: r.SessionID, ExecutionMode: r.ExecutionMode,
 		}
 		if r.TaskName != "" {
 			j.Operation = r.TaskName

@@ -47,6 +47,8 @@ func TestAIControlBoundary(t *testing.T) {
 			return jsonResponse(200, `{"output_text":"done","error_text":null,"duration_ms":120,"model_used":"demo"}`), nil
 		case "/api/v1/models":
 			return jsonResponse(200, `{"aliases":[]}`), nil
+		case "/api/v1/providers/gemini/profiles":
+			return jsonResponse(200, "[]"), nil
 		case "/api/v1/providers/nvidia/key":
 			b, _ := io.ReadAll(r.Body)
 			if string(b) != `{"key":"`+key+`"}` {
@@ -67,6 +69,8 @@ func TestAIControlBoundary(t *testing.T) {
 		{"GET", "/api/v2/runtimes/ai-gateway/runs", "", 200},
 		{"GET", "/api/v2/runtimes/ai-gateway/runs/2", "", 200},
 		{"GET", "/api/v2/runtimes/ai-gateway/models", "", 200},
+		{"GET", "/api/v2/connectors/ai/gemini/profiles", "", 200},
+		{"GET", "/api/v2/connectors/ai/unknown/profiles", "", 400},
 		{"PUT", "/api/v2/connectors/ai/nvidia/key", `{"key":"` + key + `","reason":"check access"}`, 422},
 		{"POST", "/api/v2/runtimes/ai-gateway/tasks/1/run", `{"reason":"manual launch"}`, 202},
 		{"POST", "/api/v2/runtimes/ai-gateway/tasks/0/run", `{"reason":"manual launch"}`, 400},
@@ -85,7 +89,7 @@ func TestAIControlBoundary(t *testing.T) {
 		}
 	}
 	rows, _ := json.Marshal(store.rows)
-	if calls != 5 || len(store.rows) != 2 || strings.Contains(string(rows), key) {
+	if calls != 6 || len(store.rows) != 2 || strings.Contains(string(rows), key) {
 		t.Fatal("unexpected forwarding or audit")
 	}
 }
@@ -139,7 +143,7 @@ func TestAIJobsAndProfiles(t *testing.T) {
 		case "GET /api/v1/runs?summary=true":
 			return jsonResponse(200, `[
     {"id":4,"task_id":1,"task_name":"Queued","status":"queued","created_at":"2026-01-01T01:00:00Z"},
-    {"id":3,"task_id":2,"task_name":"Timed out","status":"timed_out","created_at":"2026-01-01T00:00:00Z","tokens_in":20,"opencode_session_id":"ses_demo"}
+    {"id":3,"task_id":2,"task_name":"Timed out","status":"timed_out","created_at":"2026-01-01T00:00:00Z","tokens_in":20,"opencode_session_id":"ses_demo","execution_mode":"agent"}
    ]`), nil
 		case "GET /api/v1/runs/3":
 			return jsonResponse(200, `{"output_text":"**Markdown**","provider":"ollama","model_used":"local-fast","fallback_triggered":true,"fallback_reason":"Primary refused","mcp_profile_name":"observability","mcp_tools_used":["get_cluster_summary"],"context_sources_used":["labops.cluster_summary"],"opencode_last_event":{"type":"session.status","status":"retry","message":"Free usage limit reached"}}`), nil
@@ -172,7 +176,8 @@ func TestAIJobsAndProfiles(t *testing.T) {
 	var page jobs.Page
 	raw := request("GET", "/api/v2/jobs?source=ai", "", 200)
 	if err := json.Unmarshal([]byte(raw), &page); err != nil || len(page.Active) != 1 || len(page.History) != 1 ||
-		page.Active[0].ID != "ai:4" || page.History[0].Status != "timed_out" || page.History[0].SessionID != "ses_demo" {
+		page.Active[0].ID != "ai:4" || page.Active[0].ExecutionMode != "" || page.History[0].Status != "timed_out" ||
+		page.History[0].SessionID != "ses_demo" || page.History[0].ExecutionMode != "agent" {
 		t.Fatal(raw, err)
 	}
 	raw = request("GET", "/api/v2/jobs?source=ai&status=timed_out", "", 200)
