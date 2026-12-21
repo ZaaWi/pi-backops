@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"labops/internal/k8s"
 )
 
 type credentialTransport func(*http.Request) (*http.Response, error)
@@ -44,6 +46,26 @@ func TestDriveExchange(t *testing.T) {
 	if err != nil || !ValidCustom(conf, remote) || !strings.Contains(conf, access) || !strings.Contains(conf, refresh) || !strings.Contains(conf, `"expiry":`) || strings.Contains(conf, req.Code) || !strings.Contains(conf, "client_secret = "+req.ClientSecret) || !strings.Contains(conf, "remote = primary-base:backops-restic") {
 		t.Fatal("bad Drive configuration")
 	}
+	original := strings.Replace(conf, "remote = primary-base:backops-restic", "remote = primary-base:pi-backup-v2", 1)
+	original = strings.Replace(original, "scope = drive.file", "scope = drive.file\nroot_folder_id = existing-root", 1)
+	original = strings.Replace(original, access, "old-access-token", 1)
+	doc := &k8s.BackupSecret{Data: map[string][]byte{"rclone.conf": []byte(original), "RESTIC_PASSWORD": data["RESTIC_PASSWORD"]}}
+	reconnected, err := req.RefreshDrive(t.Context(), client, verifier, doc, remote)
+	updated := string(reconnected["rclone.conf"])
+	if err != nil || !bytes.Equal(reconnected["RESTIC_PASSWORD"], data["RESTIC_PASSWORD"]) ||
+		strings.Contains(updated, "old-access-token") || !strings.Contains(updated, access) ||
+		!strings.Contains(updated, "root_folder_id = existing-root") ||
+		strings.Split(updated, "[primary-crypt]")[1] != strings.Split(original, "[primary-crypt]")[1] {
+		t.Fatal("reconnect did not preserve the repository configuration")
+	}
+	req.Folder = VaultFolder
+	if _, err := req.RefreshDrive(t.Context(), client, verifier, doc, remote); err == nil {
+		t.Fatal("reconnect accepted a vault destination")
+	}
+	if _, _, err := req.Build(t.Context(), client, verifier); err == nil {
+		t.Fatal("onboarding accepted a vault destination")
+	}
+	req.Folder = ""
 	client.Transport = credentialTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(refresh))}, nil
 	})

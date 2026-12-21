@@ -143,7 +143,8 @@ func DriveURL(clientID, verifier string) string {
 }
 
 func (req Credentials) ValidDriveClient() bool {
-	return clientIDPattern.MatchString(req.ClientID) && strings.TrimSpace(req.ClientSecret) != ""
+	return clientIDPattern.MatchString(req.ClientID) && req.ClientSecret != "" &&
+		strings.TrimSpace(req.ClientSecret) == req.ClientSecret && !strings.ContainsAny(req.ClientSecret, "\x00\r\n")
 }
 
 func (req Credentials) DriveConfig(ctx context.Context, client *http.Client, verifier string) (string, error) {
@@ -244,6 +245,18 @@ func (req Credentials) RcloneConfig(ctx context.Context, client *http.Client, ve
 }
 
 func (req Credentials) Build(ctx context.Context, client *http.Client, verifier string) (map[string][]byte, string, error) {
+	if IsVaultPath(req.Folder) || IsVaultPath(req.Prefix) {
+		return nil, "", backups.ErrInvalid
+	}
+	if req.Mode == "custom_rclone" {
+		remote := req.Remote
+		if remote == "" {
+			remote = PrimaryRemote
+		}
+		if !validBackupDestination(req.Config, remote) {
+			return nil, "", backups.ErrInvalid
+		}
+	}
 	config, remote, err := req.RcloneConfig(ctx, client, verifier, "backops-restic", "primary-crypt")
 	if err != nil {
 		return nil, "", err
@@ -252,6 +265,64 @@ func (req Credentials) Build(ctx context.Context, client *http.Client, verifier 
 		req.Password = rand.Text() + rand.Text()
 	}
 	return map[string][]byte{"rclone.conf": []byte(config), "RESTIC_PASSWORD": []byte(req.Password)}, remote, nil
+}
+
+func IsVaultPath(path string) bool {
+	for part := range strings.SplitSeq(path, "/") {
+		if strings.EqualFold(strings.TrimSpace(part), VaultFolder) {
+			return true
+		}
+	}
+	return false
+}
+
+func validBackupDestination(config, remote string) bool {
+	name, path, _ := strings.Cut(remote, ":")
+	section := CloudSections(config)[name]
+	_, target, _ := strings.Cut(section["remote"], ":")
+	return backups.RemotePath.MatchString(remote) && section != nil && !IsVaultPath(path) && !IsVaultPath(target)
+}
+
+func (req Credentials) RefreshDrive(ctx context.Context, client *http.Client, verifier string, doc *k8s.BackupSecret, remote string) (map[string][]byte, error) {
+	config, password := string(doc.Data["rclone.conf"]), doc.Data["RESTIC_PASSWORD"]
+	sections := CloudSections(config)
+	base, crypt := sections["primary-base"], sections["primary-crypt"]
+	name, _, _ := strings.Cut(remote, ":")
+	target, folder, _ := strings.Cut(crypt["remote"], ":")
+	if name != "primary-crypt" || target != "primary-base" || base["type"] != "drive" ||
+		crypt["type"] != "crypt" || len(password) == 0 ||
+		!validBackupDestination(config, remote) || req.Folder != "" && req.Folder != folder ||
+		req.Password != "" && req.Password != string(password) {
+		return nil, backups.ErrInvalid
+	}
+	drive, err := req.DriveConfig(ctx, client, verifier)
+	if err != nil {
+		return nil, err
+	}
+	updates := CloudSections("[primary-base]\n" + drive)["primary-base"]
+	if updates == nil {
+		return nil, backups.ErrInvalid
+	}
+	values := map[string]string{"client_id": updates["client_id"], "client_secret": updates["client_secret"], "token": updates["token"]}
+	lines := strings.Split(config, "\n")
+	inBase := false
+	for i, line := range lines {
+		text := strings.TrimSpace(line)
+		if strings.HasPrefix(text, "[") && strings.HasSuffix(text, "]") {
+			inBase = text == "[primary-base]"
+		}
+		key, _, assignment := strings.Cut(text, "=")
+		if key = strings.TrimSpace(key); inBase && assignment {
+			if value, ok := values[key]; ok {
+				lines[i] = key + " = " + value
+				delete(values, key)
+			}
+		}
+	}
+	if len(values) != 0 {
+		return nil, backups.ErrInvalid
+	}
+	return map[string][]byte{"rclone.conf": []byte(strings.Join(lines, "\n")), "RESTIC_PASSWORD": password}, nil
 }
 
 // Restrict imports to self-contained cloud remotes. A worker can read

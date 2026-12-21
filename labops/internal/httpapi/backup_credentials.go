@@ -150,7 +150,14 @@ func saveCredentials(req connectors.Credentials, ctx context.Context, c *pgxpool
 		if doc != nil {
 			rv = doc.Metadata.ResourceVersion
 		}
-		data, remote, err = req.Build(ctx, client, verifier)
+		if req.Mode == "google_drive" && status.RemoteType == "google_drive" {
+			if err = tx.QueryRow(ctx, "SELECT rclone_remote FROM backup_remotes WHERE name=$1", policy.Remote).Scan(&remote); err != nil {
+				return nil, err
+			}
+			data, err = req.RefreshDrive(ctx, client, verifier, doc, remote)
+		} else {
+			data, remote, err = req.Build(ctx, client, verifier)
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -136,6 +136,7 @@ function Wizard({
     [url, link] = useState(''),
     [error, fail] = useState(''),
     [oauth, loading] = useState(false);
+  const reconnect = mode === 'Google Drive' && remote.remote_type === 'google_drive';
   const field = (key: string, label: string, type = 'text') => (
     <Field
       label={label}
@@ -195,7 +196,7 @@ function Wizard({
               {field('auth_code', 'Authorization code or redirected URL', 'password')}
             </>
           )}
-          {field('folder_name', 'Folder (optional)')}
+          {!reconnect && field('folder_name', 'Folder (optional)')}
         </>
       ) : mode === 'S3 / R2' ? (
         <>
@@ -212,16 +213,17 @@ function Wizard({
           {field('rclone_remote', 'Remote path (default primary-crypt:)')}
         </>
       )}
-      {field('restic_password', 'Restic password (blank generates a new password)', 'password')}
+      {!reconnect &&
+        field('restic_password', 'Restic password (blank generates a new password)', 'password')}
       <Toggle label="Initialize and test repository" value={init} set={initialize} />
-      {remote.exists && (
+      {remote.exists && !reconnect && (
         <div role="alert">
           Replacing credentials can prevent access to existing snapshots. Keep the previous recovery
           bundle and reuse the password for an existing repository.
         </div>
       )}
       <Commit
-        label={remote.exists ? 'Replace credentials' : 'Connect Cloud Storage'}
+        label={reconnect ? 'Reconnect Google Drive' : remote.exists ? 'Replace credentials' : 'Connect Cloud Storage'}
         disabled={
           mode === 'Google Drive'
             ? !url || !authorizationCode(values.auth_code)

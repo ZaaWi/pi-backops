@@ -185,6 +185,10 @@ func mutateBackup(ctx context.Context, c *pgxpool.Conn, r *http.Request, actor s
 			if !strictBody(r, &m) || !backups.Label.MatchString(m.Label) || !backups.RemotePath.MatchString(m.Path) || active && !m.Enabled {
 				return "", backups.ErrInvalid
 			}
+			_, path, _ := strings.Cut(m.Path, ":")
+			if connectors.IsVaultPath(path) {
+				return "", backups.ErrInvalid
+			}
 			m.Name = name
 			after = m
 			// Preserve the repository identity once snapshots have been taken.
