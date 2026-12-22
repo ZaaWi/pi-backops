@@ -85,7 +85,7 @@ jobs:
 
           image = re.compile(
               r"^([ \t]*image:[ \t]*)ghcr\.io/zaawi/pi-backops-labops"
-              r":[\w][\w.-]*(?=[ \t]*(?:#|$))",
+              r"(?::[\w][\w.-]*|@sha256:[a-f0-9]{64})(?=[ \t]*(?:#|$))",
               re.MULTILINE,
           )
           manifest = Path("k8s/labops.yaml")

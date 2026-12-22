@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +14,40 @@ import (
 
 	"labops/internal/dataops"
 )
+
+func TestDataOpsUpstreamBadRequest(t *testing.T) {
+	const token = "internal-operations-token"
+	const generic = "DataOps rejected the settings. Check scheduler values and source configuration."
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"detail", `{"error":"invalid Prometheus interval"}`, "invalid Prometheus interval"},
+		{"credential", `{"error":"invalid token: ` + token + `"}`, generic},
+		{"blank", `{"error":"  "}`, generic},
+		{"malformed", `{"error":`, generic},
+		{"oversized", `{"error":"` + strings.Repeat("x", 4<<10) + `"}`, generic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer upstream.Close()
+
+			client := dataops.New(upstream.URL, token)
+			_, err := client.Save(context.Background(), dataops.Update{})
+			w := httptest.NewRecorder()
+			writeDataopsError(w, err, "")
+			var response map[string]string
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusBadRequest || response["error"] != tc.want {
+				t.Fatalf("got status %d and body %s, want HTTP 400 with error %q", w.Code, w.Body, tc.want)
+			}
+		})
+	}
+}
 
 func TestDataOpsRuntimeRoutes(t *testing.T) {
 	const path = "/api/v2/runtimes/dataops"

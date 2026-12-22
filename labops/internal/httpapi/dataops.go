@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"strings"
 
 	"labops/internal/audit"
 	"labops/internal/dataops"
@@ -132,6 +133,11 @@ func writeDataopsError(w http.ResponseWriter, err error, conflict string) {
 	case errors.Is(err, dataops.ErrConflict):
 		writeJSONError(w, http.StatusConflict, conflict)
 	case errors.Is(err, dataops.ErrInvalid):
+		var invalid dataops.InvalidError
+		if errors.As(err, &invalid) && strings.TrimSpace(invalid.Message) != "" {
+			writeJSONError(w, http.StatusBadRequest, invalid.Message)
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, "DataOps rejected the settings. Check scheduler values and source configuration.")
 	default:
 		writeJSONError(w, http.StatusBadGateway, "DataOps operations unavailable.")

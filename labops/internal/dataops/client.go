@@ -25,6 +25,14 @@ var (
 	ErrConflict    = errors.New("DataOps operation conflicts with current state")
 )
 
+type InvalidError struct {
+	Message string
+}
+
+func (e InvalidError) Error() string { return e.Message }
+
+func (e InvalidError) Unwrap() error { return ErrInvalid }
+
 type Source struct {
 	Enabled bool   `json:"enabled"`
 	URL     string `json:"url"`
@@ -157,6 +165,14 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte, wan
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusBadRequest:
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		var detail struct {
+			Error string `json:"error"`
+		}
+		if err == nil && json.Unmarshal(data, &detail) == nil &&
+			strings.TrimSpace(detail.Error) != "" && !c.ContainsCredential(detail.Error) {
+			return InvalidError{Message: detail.Error}
+		}
 		return ErrInvalid
 	case http.StatusConflict:
 		return ErrConflict
