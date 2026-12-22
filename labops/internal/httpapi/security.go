@@ -89,7 +89,8 @@ func (s *server) guard(next http.Handler, internal bool) http.Handler {
 			r.Method = "GET"
 		}
 		if r.Method != "GET" {
-			if !s.mutations || !sameOrigin(r) {
+			dataopsMutation := r.URL.Path == dataopsPath || r.URL.Path == dataopsPath+"/run"
+			if !s.mutations || (dataopsMutation && !s.dataopsMutations) || !sameOrigin(r) {
 				writeJSONError(w, 403, "mutation denied")
 				return
 			}
@@ -146,7 +147,7 @@ func prepareMutation(w http.ResponseWriter, r *http.Request) bool {
 	}
 	r.Header.Set("X-Audit-Reason", reason)
 	p := r.URL.Path
-	if strings.HasPrefix(p, "/api/ai/") || strings.HasPrefix(p, "/api/providers/") || strings.HasPrefix(p, "/api/cassetto/") || strings.HasPrefix(p, "/api/backups/") && !strings.Contains(p, "/credentials/") || strings.HasPrefix(p, "/api/jobs/") || strings.HasPrefix(p, "/api/compute/") || strings.HasPrefix(p, "/api/network/") || p == "/api/alerts/mute" {
+	if strings.HasPrefix(p, "/api/ai/") || strings.HasPrefix(p, "/api/providers/") || strings.HasPrefix(p, "/api/cassetto/") || strings.HasPrefix(p, "/api/backups/") && !strings.Contains(p, "/credentials/") || strings.HasPrefix(p, "/api/jobs/") || strings.HasPrefix(p, "/api/compute/") || strings.HasPrefix(p, "/api/network/") || p == "/api/alerts/mute" || p == dataopsPath || p == dataopsPath+"/run" {
 		delete(body, "reason")
 	} else {
 		body["reason"] = mustRaw(reason)

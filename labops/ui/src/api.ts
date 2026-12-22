@@ -15,6 +15,7 @@ export const paths = {
   vault: '/api/v2/cassetto',
   account: '/api/v2/connectors/signal/account',
   senders: '/api/v2/runtimes/signal-bot/senders',
+  dataops: '/api/v2/runtimes/dataops',
   ai: '/api/v2/connectors/ai/',
   devices: '/api/v2/network/devices',
   jobs: '/api/v2/jobs',

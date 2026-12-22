@@ -19,12 +19,20 @@ func TestConfiguration(t *testing.T) {
 	for _, k := range []string{"PROMETHEUS_URL", "IOT_API_URL", "SIGNAL_API_URL", "AI_CONTROL_URL", "OLLAMA_URL", "INTEGRATIONS_URL", "DIMORA_OPS_URL"} {
 		t.Setenv(k, "https://test.invalid")
 	}
+	t.Setenv("DATAOPS_INTERNAL_URL", "")
+	t.Setenv("DATAOPS_OPS_TOKEN", "")
 	for _, flag := range []string{"1", "true", "0", "false"} {
 		t.Setenv("LABOPS_MUTATIONS", flag)
 		c, e := Load(false)
-		if e != nil || c.Mutations != (flag == "1" || flag == "true") || c.Internal != ":8080" || c.Ingress != ":8081" || c.Timezone != "Africa/Tripoli" {
+		if e != nil || c.Mutations != (flag == "1" || flag == "true") || c.DataOpsMutations != (flag == "1") || c.DataOpsInternalURL != "" || c.DataOpsOpsToken != "" || c.Internal != ":8080" || c.Ingress != ":8081" || c.Timezone != "Africa/Tripoli" {
 			t.Fatal("invalid configuration defaults")
 		}
+	}
+	t.Setenv("DATAOPS_INTERNAL_URL", "http://dataops.test")
+	token := rand.Text()
+	t.Setenv("DATAOPS_OPS_TOKEN", token)
+	if c, err := Load(false); err != nil || c.DataOpsInternalURL != "http://dataops.test" || c.DataOpsOpsToken != token {
+		t.Fatal("optional DataOps settings were not loaded")
 	}
 	t.Setenv("TZ", "UTC")
 	if Timezone() != "UTC" {

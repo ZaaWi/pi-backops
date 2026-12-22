@@ -14,7 +14,8 @@ import (
 type Config struct {
 	Internal, Ingress, Timezone              string
 	DSN, RedisAddr, RedisUser, RedisPassword string
-	Mutations                                bool
+	Mutations, DataOpsMutations              bool
+	DataOpsInternalURL, DataOpsOpsToken      string
 }
 
 func Env(k, d string) string {
@@ -63,7 +64,11 @@ func Load(worker bool) (Config, error) {
 			return Config{}, fmt.Errorf("invalid %s", k)
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("LABOPS_MUTATIONS"))) {
+	c.DataOpsInternalURL = os.Getenv("DATAOPS_INTERNAL_URL")
+	c.DataOpsOpsToken = os.Getenv("DATAOPS_OPS_TOKEN")
+	mutations := os.Getenv("LABOPS_MUTATIONS")
+	c.DataOpsMutations = mutations == "1"
+	switch strings.ToLower(strings.TrimSpace(mutations)) {
 	case "1", "true":
 		c.Mutations = true
 	case "", "0", "false":

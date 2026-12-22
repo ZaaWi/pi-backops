@@ -1,4 +1,5 @@
 import { cloudProviders, gateway, type Alias, type Models, type Item, type Profile } from './Providers';
+import { DataOps } from './DataOps';
 import { CatalogButton } from './ModelCatalog';
 import { ReusableProfiles } from './TaskProfiles';
 import { useState } from 'preact/hooks';
@@ -178,6 +179,7 @@ function Signal({ sub }: { sub: string }) {
   );
 }
 export function Runtimes({ tab, sub }: { tab: string; sub: string }) {
+  if (tab === 'dataops') return <DataOps />;
   const bot = tab === 'signal-bot',
     tabs = bot ? signalTabs : gatewayTabs,
     active = Object.hasOwn(tabs, sub) ? sub : Object.keys(tabs)[0];

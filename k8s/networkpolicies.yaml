@@ -220,6 +220,13 @@ spec:
         - {protocol: TCP, port: 8080}
   egress:
     - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: dataops}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: dataops}
+      ports:
+        - {protocol: TCP, port: 8080}
+    - to:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: integrations-receiver

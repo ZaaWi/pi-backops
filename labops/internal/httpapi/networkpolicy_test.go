@@ -105,6 +105,7 @@ func TestLabOpsAndIntegrationsPolicyPeers(t *testing.T) {
 		{"backops-platform-apis", "egress", "dimora", "app.kubernetes.io/name", "home-keep", 8080},
 		{"backops-platform-apis", "egress", "pi-mix", "app", "api-server", 8080},
 		{"labops", "ingress", "backops", "app.kubernetes.io/name", "signal-bot", 8080},
+		{"labops", "egress", "dataops", "app.kubernetes.io/name", "dataops", 8080},
 		{"signal-bot", "egress", "backops", "app.kubernetes.io/name", "labops", 8080},
 		{"backops-redis", "egress", "database", "app", "redis", 6379},
 	} {

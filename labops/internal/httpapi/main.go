@@ -19,6 +19,7 @@ import (
 	assets "labops"
 	"labops/internal/cassetto"
 	"labops/internal/compute"
+	"labops/internal/dataops"
 	"labops/internal/db"
 	"labops/internal/k8s"
 	alarm "labops/internal/watchdog"
@@ -48,6 +49,8 @@ type server struct {
 	root              context.Context
 	background        sync.WaitGroup
 	cassetto          *cassetto.Client
+	dataops           *dataops.Client
+	dataopsMutations  bool
 	cassettoMu        sync.Mutex
 	verifying         atomic.Bool
 	backups           *db.Store
@@ -164,6 +167,9 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	s.domains(mux)
+	mux.HandleFunc("GET "+dataopsPath, s.dataopsStatus)
+	mux.HandleFunc("PUT "+dataopsPath, s.dataopsUpdate)
+	mux.HandleFunc("POST "+dataopsPath+"/run", s.dataopsRun)
 	backupRoutes(mux, s)
 	mux.HandleFunc("GET /api/jobs", s.jobsHandler)
 	mux.HandleFunc("GET /api/jobs/{id}", s.jobDetails)

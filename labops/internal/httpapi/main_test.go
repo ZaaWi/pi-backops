@@ -127,6 +127,8 @@ func TestEmbeddedUIExposesSafeOperatorSurface(t *testing.T) {
 	}
 	for _, marker := range []string{
 		"Cluster at a glance",
+		"/api/v2/runtimes/dataops",
+		"Run Pipeline Now",
 		"Read-only mode",
 		"Operator mode",
 		"searchInput",

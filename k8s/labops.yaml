@@ -79,6 +79,15 @@ spec:
             - name: AI_CONTROL_TOKEN
               valueFrom:
                 secretKeyRef: {name: ai-control-client, key: AI_CONTROL_TOKEN}
+            # Optional DataOps operations settings. Point the ConfigMap key in
+            # backops/labops-dataops at the dataops-internal Service on port 8080.
+            # Provision the same bearer token as DataOps in backops/labops-dataops.
+            - name: DATAOPS_INTERNAL_URL
+              valueFrom:
+                configMapKeyRef: {name: labops-dataops, key: DATAOPS_INTERNAL_URL, optional: true}
+            - name: DATAOPS_OPS_TOKEN
+              valueFrom:
+                secretKeyRef: {name: labops-dataops, key: DATAOPS_OPS_TOKEN, optional: true}
             - name: SIGNAL_API_URL
               value: http://signal-api.backops.svc.cluster.local:8080
             - name: DIMORA_OPS_URL

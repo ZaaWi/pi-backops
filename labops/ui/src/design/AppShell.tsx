@@ -62,7 +62,7 @@ const pages: Record<string, Workspace> = {
     'Live configuration and routing',
     'M3 7h6m4 0h8M3 17h9m4 0h5M9 4h4v6H9zM12 14h4v6h-4z',
     Runtimes,
-    { 'signal-bot': 'Signal Bot', 'ai-gateway': 'AI Gateway' },
+    { 'signal-bot': 'Signal Bot', 'ai-gateway': 'AI Gateway', dataops: 'DataOps' },
   ],
   jobs: [
     'Jobs',

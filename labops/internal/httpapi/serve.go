@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"labops/internal/config"
+	"labops/internal/dataops"
 	"labops/internal/db"
 	"labops/internal/k8s"
 
@@ -16,6 +17,8 @@ import (
 
 func Serve(parent context.Context, c config.Config, api *k8s.Client, store *db.Store) error {
 	s := newServer(api, store, c.Mutations)
+	s.dataops = dataops.New(c.DataOpsInternalURL, c.DataOpsOpsToken)
+	s.dataopsMutations = c.DataOpsMutations
 	g, ctx := errgroup.WithContext(parent)
 	s.root = ctx
 	for _, run := range []func(context.Context){s.runBackups, s.trackCassetto, s.runWatchdog} {
