@@ -25,7 +25,7 @@ func (s *server) domains(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/network/devices/{mac}", s.devices)
 	m.HandleFunc("DELETE /api/network/devices/{mac}", s.devices)
 	m.HandleFunc("GET /api/connectors/webhooks", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, connectors.Webhooks(r.Context(), s.httpClient(), os.Getenv("INTEGRATIONS_URL"), s.backups.Redis, os.Getenv("TRELLO_CALLBACK_ORIGIN") != ""))
+		writeJSON(w, 200, connectors.Webhooks(r.Context(), s.httpClient(), os.Getenv("INTEGRATIONS_URL"), os.Getenv("TRELLO_CALLBACK_ORIGIN") != ""))
 	})
 	m.HandleFunc("GET /api/connectors/signal/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]bool{"healthy": connectors.Probe(r.Context(), s.httpClient(), s.signalURL+"/v1/about", "")})
