@@ -50,6 +50,7 @@ type server struct {
 	background        sync.WaitGroup
 	cassetto          *cassetto.Client
 	dataops           *dataops.Client
+	dataopsStore      dataops.Store
 	dataopsMutations  bool
 	cassettoMu        sync.Mutex
 	verifying         atomic.Bool

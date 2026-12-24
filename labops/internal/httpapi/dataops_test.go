@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,31 @@ import (
 	"time"
 
 	"labops/internal/dataops"
+	"labops/internal/db"
 )
+
+type dataopsMemoryStore struct {
+	watchdogMemoryStore
+}
+
+func (s *dataopsMemoryStore) LoadDurable(_ context.Context, scope string) ([]byte, int64, error) {
+	if scope != dataops.Scope || s.fail {
+		return nil, 0, errors.New("desired settings unavailable")
+	}
+	return s.payload, s.version, nil
+}
+
+func (s *dataopsMemoryStore) UpdateDurable(ctx context.Context, scope string, apply func(context.Context, []byte, int64) (*db.ConfigChange, error)) error {
+	payload, version, err := s.LoadDurable(ctx, scope)
+	if err != nil {
+		return err
+	}
+	change, err := apply(ctx, payload, version)
+	if err != nil || change == nil {
+		return err
+	}
+	return s.SaveWithAudit(ctx, scope, change.Payload, change.Version, change.Actor, change.Reason, change.Entries)
+}
 
 func TestDataOpsUpstreamBadRequest(t *testing.T) {
 	const token = "internal-operations-token"
@@ -52,6 +77,7 @@ func TestDataOpsUpstreamBadRequest(t *testing.T) {
 func TestDataOpsRuntimeRoutes(t *testing.T) {
 	const path = "/api/v2/runtimes/dataops"
 	token := rand.Text()
+	aiToken := rand.Text()
 	var mu sync.Mutex
 	var updates, runs int
 	cfg := dataops.Runtime{
@@ -83,8 +109,13 @@ func TestDataOpsRuntimeRoutes(t *testing.T) {
 				w.WriteHeader(http.StatusConflict)
 				return
 			}
+			if next.QueryTimeoutSeconds == 0 {
+				writeJSONError(w, http.StatusBadRequest, "invalid query timeout")
+				return
+			}
 			updates++
 			next.Version++
+			next.MaxHistoryRuns = 30
 			cfg.Update = next
 			writeJSON(w, http.StatusOK, cfg)
 		case "POST /api/internal/pipelines/run":
@@ -101,8 +132,15 @@ func TestDataOpsRuntimeRoutes(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	store := &watchdogMemoryStore{}
-	s := &server{st: store, mutations: true, dataopsMutations: true}
+	store := &dataopsMemoryStore{}
+	store.afterSave = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if updates != 1 {
+			t.Error("desired settings saved before upstream acceptance")
+		}
+	}
+	s := &server{st: store, dataopsStore: store, mutations: true, dataopsMutations: true}
 	routes := s.routes()
 	call := func(method, path, body string, internal bool, user, origin, site string, want int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -132,13 +170,14 @@ func TestDataOpsRuntimeRoutes(t *testing.T) {
 	next := cfg.Update
 	next.PipelineEnabled = true
 	next.PipelineIntervalSeconds = 120
+	next.MaxHistoryRuns = 31
 	update := string(mustRaw(struct {
 		dataops.Update
 		Reason string `json:"reason"`
 	}{Update: next, Reason: "Enable scheduled collection"}))
-	s.dataops = dataops.New(upstream.URL, token)
+	s.dataops = dataops.New(upstream.URL, token, aiToken)
 	w = operator(http.MethodGet, path, "", http.StatusOK)
-	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || !view.Configured || view.Config == nil || view.Status != "paused" {
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || !view.Configured || view.Config == nil || view.Status != "paused" || view.SyncStatus != dataops.SyncUnconfigured {
 		t.Fatal("unexpected paused response")
 	}
 	call(http.MethodPut, path, update, true, "operator", "", "", http.StatusForbidden)
@@ -146,6 +185,12 @@ func TestDataOpsRuntimeRoutes(t *testing.T) {
 	call(http.MethodPut, path, update, false, "operator", "https://other.test", "same-origin", http.StatusForbidden)
 	call(http.MethodPut, path, update, false, "operator", "https://labops.test", "cross-site", http.StatusForbidden)
 	operator(http.MethodPut, path, `{"reason":"bad"}`, http.StatusBadRequest)
+	unsafe := next
+	unsafe.Sources.AIControl = dataops.Source{Enabled: true, URL: "http://ai-control.test/" + aiToken}
+	operator(http.MethodPut, path, string(mustRaw(struct {
+		dataops.Update
+		Reason string `json:"reason"`
+	}{unsafe, "Set AI connector"})), http.StatusBadRequest)
 	s.dataopsMutations = false
 	operator(http.MethodPut, path, update, http.StatusForbidden)
 	s.dataopsMutations = true
@@ -162,8 +207,22 @@ func TestDataOpsRuntimeRoutes(t *testing.T) {
 	operator(http.MethodPut, path, update, http.StatusOK)
 	operator(http.MethodPut, path, update, http.StatusConflict)
 	w = operator(http.MethodGet, path, "", http.StatusOK)
-	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.Config == nil || view.Config.Version != 2 || view.Status != "active" {
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.Config == nil || view.Config.Version != 2 || view.Status != "active" || view.SyncStatus != dataops.SyncInSync {
 		t.Fatal("unexpected active response")
+	}
+	var desired dataops.Settings
+	if err := json.Unmarshal(store.payload, &desired); err != nil || desired != view.Config.Settings || store.version != 2 {
+		t.Fatal("stored document differs from upstream acceptance")
+	}
+	payload := string(store.payload)
+	rejected := view.Config.Update
+	rejected.QueryTimeoutSeconds = 0
+	w = operator(http.MethodPut, path, string(mustRaw(struct {
+		dataops.Update
+		Reason string `json:"reason"`
+	}{rejected, "Invalid scheduler settings"})), http.StatusBadRequest)
+	if !strings.Contains(w.Body.String(), "invalid query timeout") || string(store.payload) != payload || store.version != 2 || len(store.rows) != 3 {
+		t.Fatal("upstream rejection should preserve desired settings and audit history")
 	}
 	if len(store.rows) != 3 {
 		t.Fatalf("expected two settings diffs and a version diff, got %d", len(store.rows))
@@ -183,7 +242,8 @@ func TestDataOpsRuntimeRoutes(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if updates != 1 || runs != 2 || strings.Contains(string(mustRaw(store.rows)), token) {
+	if updates != 1 || runs != 2 || strings.Contains(string(mustRaw(store.rows)), token) ||
+		strings.Contains(payload, token) || strings.Contains(payload, aiToken) {
 		t.Fatal("unexpected upstream mutations or unsafe audit rows")
 	}
 }

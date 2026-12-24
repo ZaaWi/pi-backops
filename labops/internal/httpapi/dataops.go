@@ -1,14 +1,17 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
 	"strings"
+	"time"
 
 	"labops/internal/audit"
 	"labops/internal/dataops"
+	"labops/internal/db"
 )
 
 const dataopsPath = "/api/runtimes/dataops"
@@ -16,6 +19,7 @@ const dataopsPath = "/api/runtimes/dataops"
 type dataopsView struct {
 	Configured bool             `json:"configured"`
 	Status     string           `json:"status"`
+	SyncStatus string           `json:"sync_status"`
 	ReadOnly   bool             `json:"readOnly"`
 	Config     *dataops.Runtime `json:"config,omitempty"`
 }
@@ -24,13 +28,16 @@ func (s *server) dataopsStatus(w http.ResponseWriter, r *http.Request) {
 	view := dataopsView{
 		Configured: s.dataops != nil,
 		Status:     "unconfigured",
+		SyncStatus: dataops.SyncUnconfigured,
 		ReadOnly:   !s.mutations || !s.dataopsMutations,
 	}
 	if view.Configured {
 		cfg, err := s.dataops.Config(r.Context())
 		if err != nil {
 			view.Status = "unavailable"
+			view.SyncStatus = dataops.SyncUnreachable
 		} else {
+			view.SyncStatus = s.dataops.SyncStatus(r.Context(), s.dataopsStore, cfg.Settings)
 			view.Config = &cfg
 			view.Status = "paused"
 			if cfg.PipelineEnabled && cfg.PipelineIntervalSeconds > 0 {
@@ -54,30 +61,56 @@ func (s *server) dataopsUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "Check the DataOps version and source URLs.")
 		return
 	}
-	current, err := s.dataops.Config(r.Context())
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, "DataOps operations unavailable.")
-		return
-	}
 	const conflict = "DataOps settings changed. Discard this draft to load the latest settings."
-	if next.Version != current.Version || next.Version == math.MaxInt64 {
+	if next.Version == math.MaxInt64 {
 		writeJSONError(w, http.StatusConflict, conflict)
 		return
 	}
-
-	var before, after map[string]any
-	_ = json.Unmarshal(mustRaw(current.Settings), &before)
-	_ = json.Unmarshal(mustRaw(next.Settings), &after)
-	entries := diffDocs(before, after)
-	entries = append(entries, audit.Entry{
-		Field: "version", Before: mustRaw(current.Version), After: mustRaw(current.Version + 1),
-	})
-	if !s.dataopsAudit(w, r, entries) {
+	if s.dataopsStore == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "DataOps configuration storage unavailable.")
 		return
 	}
-	saved, err := s.dataops.Save(r.Context(), *next)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	var saved dataops.Runtime
+	err := s.dataopsStore.UpdateDurable(ctx, dataops.Scope, func(ctx context.Context, payload []byte, version int64) (*db.ConfigChange, error) {
+		desired, err := s.dataops.DecodeDesired(payload)
+		if err != nil {
+			return nil, err
+		}
+		current, err := s.dataops.Config(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if next.Version != current.Version {
+			return nil, dataops.ErrConflict
+		}
+		saved, err = s.dataops.Save(ctx, *next)
+		if err != nil {
+			return nil, err
+		}
+
+		if desired == nil {
+			desired, version = &current.Settings, current.Version
+		}
+		accepted := mustRaw(saved.Settings)
+		var before, after map[string]any
+		_ = json.Unmarshal(mustRaw(desired), &before)
+		_ = json.Unmarshal(accepted, &after)
+		entries := append(diffDocs(before, after), audit.Entry{
+			Field: "version", Before: mustRaw(version), After: mustRaw(saved.Version),
+		})
+		return &db.ConfigChange{
+			Payload: accepted, Version: saved.Version, Entries: entries,
+			Actor: actorOf(r), Reason: r.Header.Get("X-Audit-Reason"),
+		}, nil
+	})
 	if err != nil {
-		writeDataopsError(w, err, conflict)
+		if errors.Is(err, dataops.ErrUnavailable) || errors.Is(err, dataops.ErrInvalid) || errors.Is(err, dataops.ErrConflict) {
+			writeDataopsError(w, err, conflict)
+		} else {
+			writeJSONError(w, http.StatusServiceUnavailable, "DataOps configuration storage unavailable.")
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, saved)
@@ -121,7 +154,7 @@ func (s *server) dataopsReady(w http.ResponseWriter, r *http.Request) bool {
 
 func (s *server) dataopsAudit(w http.ResponseWriter, r *http.Request, entries []audit.Entry) bool {
 	// Record intent before crossing the service boundary, as with Cassetto and AI Gateway.
-	if s.st == nil || s.st.AuditOnly(r.Context(), actorOf(r), "dataops", r.Header.Get("X-Audit-Reason"), entries) != nil {
+	if s.st == nil || s.st.AuditOnly(r.Context(), actorOf(r), dataops.Scope, r.Header.Get("X-Audit-Reason"), entries) != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "Audit unavailable.")
 		return false
 	}

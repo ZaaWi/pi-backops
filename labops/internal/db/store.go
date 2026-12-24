@@ -106,11 +106,15 @@ func (s *Store) loadPostgres(ctx context.Context, scope string) ([]byte, int64, 
 	}
 	defer conn.Release()
 
+	return readConfig(conn.QueryRow(ctx, selectConfig, scope))
+}
+
+const selectConfig = `SELECT payload::text, version FROM gateway_config WHERE scope = $1`
+
+func readConfig(row pgx.Row) ([]byte, int64, error) {
 	var payload []byte
 	var version int64
-	err = conn.QueryRow(ctx,
-		`SELECT payload::text, version FROM gateway_config WHERE scope = $1`,
-		scope).Scan(&payload, &version)
+	err := row.Scan(&payload, &version)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, 0, errScopeMissing
@@ -118,6 +122,49 @@ func (s *Store) loadPostgres(ctx context.Context, scope string) ([]byte, int64, 
 		return nil, 0, fmt.Errorf("pg select: %w", err)
 	}
 	return payload, version, nil
+}
+
+// LoadDurable reads the authoritative document directly from PostgreSQL.
+// An absent scope returns a nil payload.
+func (s *Store) LoadDurable(ctx context.Context, scope string) ([]byte, int64, error) {
+	payload, version, err := s.loadPostgres(ctx, scope)
+	if errors.Is(err, errScopeMissing) {
+		err = nil
+	}
+	return payload, version, err
+}
+
+type ConfigChange struct {
+	Payload       []byte
+	Version       int64
+	Actor, Reason string
+	Entries       []audit.Entry
+}
+
+// UpdateDurable serializes read/apply/save operations on a PostgreSQL-only
+// scope, including its first save. A nil change releases the lock without
+// writing a document or audit entries.
+func (s *Store) UpdateDurable(ctx context.Context, scope string, apply func(context.Context, []byte, int64) (*ConfigChange, error)) error {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "labops:gateway_config:"+scope); err != nil {
+		return err
+	}
+	payload, version, err := readConfig(tx.QueryRow(ctx, selectConfig, scope))
+	if err != nil && !errors.Is(err, errScopeMissing) {
+		return err
+	}
+	change, err := apply(ctx, payload, version)
+	if err != nil || change == nil {
+		return err
+	}
+	if err := writeConfig(ctx, tx, scope, *change); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // saveWithAudit durably records a scope document change and its audit trail
@@ -137,15 +184,8 @@ func (s *Store) SaveWithAudit(ctx context.Context, scope string, payload []byte,
 	}
 	defer tx.Rollback(ctx)
 
-	query := `INSERT INTO gateway_config (scope, payload, version, updated_at)
-	 VALUES ($1, $2::jsonb, $3, now())
-	 ON CONFLICT (scope) DO UPDATE SET payload = EXCLUDED.payload,
-	                                       version = EXCLUDED.version,
-	                                       updated_at = now()`
-	if _, err := tx.Exec(ctx, query, scope, string(payload), version); err != nil {
-		return fmt.Errorf("pg write gateway_config: %w", err)
-	}
-	if err := audit.Append(ctx, tx, actor, scope, reason, entries); err != nil {
+	change := ConfigChange{Payload: payload, Version: version, Actor: actor, Reason: reason, Entries: entries}
+	if err := writeConfig(ctx, tx, scope, change); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -157,6 +197,18 @@ func (s *Store) SaveWithAudit(ctx context.Context, scope string, payload []byte,
 	}
 	s.setSource(SourceRedis)
 	return nil
+}
+
+func writeConfig(ctx context.Context, tx pgx.Tx, scope string, change ConfigChange) error {
+	query := `INSERT INTO gateway_config (scope, payload, version, updated_at)
+	 VALUES ($1, $2::jsonb, $3, now())
+	 ON CONFLICT (scope) DO UPDATE SET payload = EXCLUDED.payload,
+	                                       version = EXCLUDED.version,
+	                                       updated_at = now()`
+	if _, err := tx.Exec(ctx, query, scope, string(change.Payload), change.Version); err != nil {
+		return fmt.Errorf("pg write gateway_config: %w", err)
+	}
+	return audit.Append(ctx, tx, change.Actor, scope, change.Reason, change.Entries)
 }
 
 func (s *Store) saveRedis(ctx context.Context, scope string, payload []byte, version int64) error {

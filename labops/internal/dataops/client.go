@@ -66,18 +66,19 @@ type Runtime struct {
 }
 
 type Client struct {
-	base  *url.URL
-	token string
-	http  *http.Client
+	base        *url.URL
+	token       string
+	credentials []string
+	http        *http.Client
 }
 
 // New returns nil when either optional setting is missing.
-func New(base, token string) *Client {
+func New(base, token string, connectorTokens ...string) *Client {
 	if strings.TrimSpace(base) == "" || strings.TrimSpace(token) == "" {
 		return nil
 	}
 	return &Client{
-		base: parseBase(base), token: token,
+		base: parseBase(base), token: token, credentials: append([]string{token}, connectorTokens...),
 		http: &http.Client{
 			Timeout: 5 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -97,7 +98,12 @@ func parseBase(raw string) *url.URL {
 }
 
 func (c *Client) ContainsCredential(text string) bool {
-	return strings.Contains(text, c.token)
+	for _, token := range c.credentials {
+		if token != "" && strings.Contains(text, token) {
+			return true
+		}
+	}
+	return false
 }
 
 // SafeSettings checks the URL contract before settings enter the UI or audit

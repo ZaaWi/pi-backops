@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
 	"labops/internal/config"
@@ -17,12 +18,19 @@ import (
 
 func Serve(parent context.Context, c config.Config, api *k8s.Client, store *db.Store) error {
 	s := newServer(api, store, c.Mutations)
-	s.dataops = dataops.New(c.DataOpsInternalURL, c.DataOpsOpsToken)
+	s.dataops = dataops.New(c.DataOpsInternalURL, c.DataOpsOpsToken, os.Getenv("DATAOPS_AI_CONTROL_TOKEN"), os.Getenv("AI_CONTROL_TOKEN"))
+	s.dataopsStore = store
 	s.dataopsMutations = c.DataOpsMutations
 	g, ctx := errgroup.WithContext(parent)
 	s.root = ctx
 	for _, run := range []func(context.Context){s.runBackups, s.trackCassetto, s.runWatchdog} {
 		g.Go(func() error { run(ctx); return nil })
+	}
+	if s.dataops != nil {
+		g.Go(func() error {
+			s.dataops.RunReconciler(ctx, store)
+			return nil
+		})
 	}
 	mux := s.routes()
 	for _, side := range []struct {
